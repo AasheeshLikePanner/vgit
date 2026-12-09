@@ -1,0 +1,88 @@
+{
+  "OTIO_SCHEMA": "Timeline.1",
+  "name": "Interview cut",
+  "global_start_time": {"OTIO_SCHEMA": "RationalTime.1", "rate": 23.976023976023978, "value": 86400.0},
+  "metadata": {"Resolve_OTIO": {"Resolve OTIO Meta Version": "1.0"}},
+  "tracks": {
+    "OTIO_SCHEMA": "Stack.1",
+    "name": "",
+    "metadata": {},
+    "children": [
+      {
+        "OTIO_SCHEMA": "Track.1",
+        "name": "Video 1",
+        "kind": "Video",
+        "metadata": {"Resolve_OTIO": {"Locked": false}},
+        "children": [
+          {
+            "OTIO_SCHEMA": "Clip.2",
+            "name": "A001.mov",
+            "enabled": true,
+            "effects": [],
+            "markers": [{"OTIO_SCHEMA": "Marker.2", "name": "laugh", "color": "RED", "marked_range": {"OTIO_SCHEMA": "TimeRange.1", "start_time": {"OTIO_SCHEMA": "RationalTime.1", "rate": 23.976023976023978, "value": 30.0}, "duration": {"OTIO_SCHEMA": "RationalTime.1", "rate": 23.976023976023978, "value": 0.0}}, "metadata": {}, "comment": ""}],
+            "metadata": {"Resolve_OTIO": {"Clip Color": "Orange"}},
+            "source_range": {"OTIO_SCHEMA": "TimeRange.1",
+              "start_time": {"OTIO_SCHEMA": "RationalTime.1", "rate": 23.976023976023978, "value": 24.0},
+              "duration": {"OTIO_SCHEMA": "RationalTime.1", "rate": 23.976023976023978, "value": 96.0}},
+            "media_references": {"DEFAULT_MEDIA": {"OTIO_SCHEMA": "ExternalReference.1", "name": "A001.mov", "target_url": "file:///footage/A001.mov",
+              "available_range": {"OTIO_SCHEMA": "TimeRange.1", "start_time": {"OTIO_SCHEMA": "RationalTime.1", "rate": 23.976023976023978, "value": 0.0}, "duration": {"OTIO_SCHEMA": "RationalTime.1", "rate": 23.976023976023978, "value": 2400.0}},
+              "available_image_bounds": null, "metadata": {}}},
+            "active_media_reference_key": "DEFAULT_MEDIA"
+          },
+          {
+            "OTIO_SCHEMA": "Transition.1", "name": "Cross Dissolve", "transition_type": "SMPTE_Dissolve", "metadata": {},
+            "in_offset": {"OTIO_SCHEMA": "RationalTime.1", "rate": 23.976023976023978, "value": 6.0},
+            "out_offset": {"OTIO_SCHEMA": "RationalTime.1", "rate": 23.976023976023978, "value": 6.0}
+          },
+          {
+            "OTIO_SCHEMA": "Clip.2", "name": "B002.mov", "enabled": true, "effects": [], "markers": [], "metadata": {},
+            "source_range": {"OTIO_SCHEMA": "TimeRange.1",
+              "start_time": {"OTIO_SCHEMA": "RationalTime.1", "rate": 23.976023976023978, "value": 100.0},
+              "duration": {"OTIO_SCHEMA": "RationalTime.1", "rate": 23.976023976023978, "value": 48.0}},
+            "media_references": {"DEFAULT_MEDIA": {"OTIO_SCHEMA": "ExternalReference.1", "name": "B002.mov", "target_url": "file:///footage/B002.mov", "available_range": null, "metadata": {}}},
+            "active_media_reference_key": "DEFAULT_MEDIA"
+          },
+          {"OTIO_SCHEMA": "Gap.1", "name": "", "effects": [], "markers": [], "metadata": {},
+           "source_range": {"OTIO_SCHEMA": "TimeRange.1", "start_time": {"OTIO_SCHEMA": "RationalTime.1", "rate": 23.976023976023978, "value": 0.0}, "duration": {"OTIO_SCHEMA": "RationalTime.1", "rate": 23.976023976023978, "value": 24.0}}},
+          {
+            "OTIO_SCHEMA": "Clip.2", "name": "A001.mov", "enabled": true, "effects": [], "markers": [], "metadata": {},
+            "source_range": {"OTIO_SCHEMA": "TimeRange.1",
+              "start_time": {"OTIO_SCHEMA": "RationalTime.1", "rate": 23.976023976023978, "value": 500.0},
+              "duration": {"OTIO_SCHEMA": "RationalTime.1", "rate": 23.976023976023978, "value": 72.0}},
+            "media_references": {"DEFAULT_MEDIA": {"OTIO_SCHEMA": "ExternalReference.1", "name": "A001.mov", "target_url": "file:///footage/A001.mov", "available_range": null, "metadata": {}}},
+            "active_media_reference_key": "DEFAULT_MEDIA"
+          }
+        ]
+      },
+      {
+        "OTIO_SCHEMA": "Track.1", "name": "Video 2", "kind": "Video", "metadata": {},
+        "children": [
+          {"OTIO_SCHEMA": "Gap.1", "name": "", "metadata": {},
+           "source_range": {"OTIO_SCHEMA": "TimeRange.1", "start_time": {"OTIO_SCHEMA": "RationalTime.1", "rate": 23.976023976023978, "value": 0.0}, "duration": {"OTIO_SCHEMA": "RationalTime.1", "rate": 23.976023976023978, "value": 110.0}}},
+          {"OTIO_SCHEMA": "Clip.2", "name": "Lower third", "metadata": {},
+           "source_range": {"OTIO_SCHEMA": "TimeRange.1", "start_time": {"OTIO_SCHEMA": "RationalTime.1", "rate": 23.976023976023978, "value": 0.0}, "duration": {"OTIO_SCHEMA": "RationalTime.1", "rate": 23.976023976023978, "value": 24.0}},
+           "media_references": {"DEFAULT_MEDIA": {"OTIO_SCHEMA": "GeneratorReference.1", "name": "Text+", "generator_kind": "Fusion Title", "parameters": {"text": "Jane Doe"}, "available_range": null, "metadata": {}}},
+           "active_media_reference_key": "DEFAULT_MEDIA"}
+        ]
+      },
+      {
+        "OTIO_SCHEMA": "Track.1", "name": "Audio 1", "kind": "Audio", "metadata": {},
+        "children": [
+          {"OTIO_SCHEMA": "Clip.2", "name": "A001.mov", "metadata": {},
+           "source_range": {"OTIO_SCHEMA": "TimeRange.1", "start_time": {"OTIO_SCHEMA": "RationalTime.1", "rate": 23.976023976023978, "value": 24.0}, "duration": {"OTIO_SCHEMA": "RationalTime.1", "rate": 23.976023976023978, "value": 96.0}},
+           "media_references": {"DEFAULT_MEDIA": {"OTIO_SCHEMA": "ExternalReference.1", "name": "A001.mov", "target_url": "file:///footage/A001.mov", "available_range": null, "metadata": {}}},
+           "active_media_reference_key": "DEFAULT_MEDIA"}
+        ]
+      },
+      {
+        "OTIO_SCHEMA": "Track.1", "name": "Music", "kind": "Audio", "metadata": {},
+        "children": [
+          {"OTIO_SCHEMA": "Clip.2", "name": "song.wav", "metadata": {},
+           "source_range": {"OTIO_SCHEMA": "TimeRange.1", "start_time": {"OTIO_SCHEMA": "RationalTime.1", "rate": 48000.0, "value": 0.0}, "duration": {"OTIO_SCHEMA": "RationalTime.1", "rate": 48000.0, "value": 480480.0}},
+           "media_references": {"DEFAULT_MEDIA": {"OTIO_SCHEMA": "ExternalReference.1", "name": "song.wav", "target_url": "file:///music/song.wav", "available_range": null, "metadata": {}}},
+           "active_media_reference_key": "DEFAULT_MEDIA"}
+        ]
+      }
+    ]
+  }
+}
