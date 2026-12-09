@@ -11,7 +11,7 @@ vgit switch -c tighter        # try an idea on a branch
 vgit status                   # "trimmed end of A001, everything after rippled -0.92s"
 vgit merge agent/music        # bring in an agent's branch
 vgit checkout HEAD            # write the merged cut back for your app
-vgit serve                    # play any version: /api/play/<rev>/index.m3u8
+vgit serve                    # review UI at http://localhost:7878, plus the HTTP API
 ```
 
 ## What makes it different
@@ -67,6 +67,10 @@ Set `VGIT_DEBUG=1` to see every ffmpeg command and a stack trace for any interna
 - Audio plays from audio lanes. Video lanes contribute audio only when the timeline has no audio lanes.
 - Windows builds, with a real cross-process lock (`LockFileEx`) and `file:///C:/` and UNC paths, but it hasn't been run on Windows yet.
 - The media registry is one JSON file. That's fine to about 100k files.
+
+## Review UI (`vgit serve`)
+
+Built into the binary, no install step. It is a review surface, not an editor: pick a branch and a version, play it, see and play what changed ("▶ Play change" runs the same moment before, then after), merge branches, and decide conflicts. Editing stays in your editor. Design rules and how it was checked are in [DESIGN.md](DESIGN.md).
 
 ## HTTP API (`vgit serve`)
 
