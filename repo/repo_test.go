@@ -1,0 +1,303 @@
+package repo
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/AasheeshLikePanner/vgit/store"
+	tl "github.com/AasheeshLikePanner/vgit/timeline"
+)
+
+func f(n int64) tl.Rat { return tl.R(n, 24) }
+
+func base() *tl.Timeline {
+	t := tl.New("cut", tl.I(24))
+	t.Media["m"] = &tl.Media{ID: "m", URL: "file:///m.mov", Rate: tl.I(24)}
+	t.Lanes[0] = tl.Lane{Name: "V1", Kind: "Video"}
+	t.Lanes[-1] = tl.Lane{Name: "A1", Kind: "Audio"}
+	for i, l := range []int64{48, 48, 48} {
+		id := tl.ItemID(fmt.Sprintf("c%d", i+1))
+		t.Items[id] = &tl.Item{ID: id, Kind: tl.KClip, Name: string(id), Media: "m", In: f(int64(i) * 100), Out: f(int64(i)*100 + l), Rate: tl.I(24)}
+		t.Storyline = append(t.Storyline, id)
+	}
+	return t
+}
+
+func newRepo(t *testing.T) *Repo {
+	r, err := Init(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Author = "tester"
+	tick := time.Unix(1_700_000_000, 0)
+	r.Now = func() time.Time { tick = tick.Add(time.Second); return tick }
+	return r
+}
+
+func tip(t *testing.T, r *Repo, b string) store.Hash {
+	h, err := r.S.Ref("heads/" + b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
+func TestCommitBasics(t *testing.T) {
+	r := newRepo(t)
+	if _, err := r.Commit(base(), "", CommitOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Commit(base(), "", CommitOpts{}); !errors.Is(err, ErrNothingToCommit) {
+		t.Fatal("empty commit accepted", err)
+	}
+	x, _ := base().Apply([]tl.Edit{{Op: "trim", ID: "c1", Out: ptr(f(36))}})
+	h, err := r.Commit(x, "", CommitOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, _ := r.S.ReadCommit(h)
+	if !strings.Contains(c.Message, "trim") || c.Author != "tester" {
+		t.Fatalf("auto message %q", c.Message)
+	}
+	bad := base()
+	bad.Storyline = nil
+	if _, err := r.Commit(bad, "x", CommitOpts{}); err == nil {
+		t.Fatal("invalid timeline committed")
+	}
+	if _, err := r.Commit(base(), "x", CommitOpts{Expect: "0000000000000000000000000000000000000000000000000000000000000000"}); !errors.Is(err, store.ErrStale) {
+		t.Fatal("stale expect accepted", err)
+	}
+}
+
+func ptr(x tl.Rat) *tl.Rat { return &x }
+
+func TestBranchMergeResolveFlow(t *testing.T) {
+	r := newRepo(t)
+	r.Commit(base(), "rough cut", CommitOpts{})
+	if _, err := r.Branch("agent/sfx", "main"); err != nil {
+		t.Fatal(err)
+	}
+	// agent adds a sound effect anchored inside c3
+	sfx := &tl.Item{ID: "sfx", Kind: tl.KClip, Media: "m", In: f(0), Out: f(6), Rate: tl.I(24),
+		Anchor: &tl.Anchor{Parent: "c3", Offset: f(210), Lane: -1, How: "explicit"}}
+	if _, _, err := r.Apply("agent/sfx", tip(t, r, "agent/sfx"), []tl.Edit{{Op: "insert", Item: sfx}}, ""); err != nil {
+		t.Fatal(err)
+	}
+	// main: editor removes a pause (everything after c1 ripples)
+	x, _, _ := r.Load("main")
+	y, _ := x.Apply([]tl.Edit{{Op: "trim", ID: "c1", Out: ptr(f(24))}})
+	r.Commit(y, "tighten intro", CommitOpts{})
+
+	m, err := r.Merge("agent/sfx", "", "")
+	if err != nil || m.FastForward || len(m.Conflicts) != 0 {
+		t.Fatalf("%+v %v", m, err)
+	}
+	got, _, _ := r.Load("main")
+	sp := got.Derive()
+	if !sp["sfx"].Start.Eq(sp["c3"].Start.Add(f(10))) {
+		t.Fatal("sfx out of sync after merge")
+	}
+	if _, err := r.Merge("agent/sfx", "", ""); !errors.Is(err, ErrUpToDate) {
+		t.Fatal("re-merge", err)
+	}
+
+	// conflicting trims on the same edge
+	r.Branch("alt", "main")
+	a, _, _ := r.Load("main")
+	a1, _ := a.Apply([]tl.Edit{{Op: "trim", ID: "c2", Out: ptr(f(140))}})
+	r.Commit(a1, "", CommitOpts{})
+	a2, _ := a.Apply([]tl.Edit{{Op: "trim", ID: "c2", Out: ptr(f(130))}})
+	r.Commit(a2, "", CommitOpts{Branch: "alt"})
+	m, err = r.Merge("alt", "", "")
+	if err != nil || len(m.Conflicts) != 1 {
+		t.Fatalf("%+v %v", m, err)
+	}
+	r.Branch("later", "main")
+	if _, err := r.Merge("later", "", ""); !errors.Is(err, ErrConflicts) && !errors.Is(err, ErrUpToDate) {
+		t.Fatal("merge on top of conflicts allowed", err)
+	}
+	other, _ := r.Branch("other", "alt")
+	_ = other
+	if _, err := r.Merge("other", "", ""); !errors.Is(err, ErrConflicts) {
+		t.Fatal("merge on top of conflicts allowed", err)
+	}
+	// a regular commit keeps the conflict listed
+	z, _, _ := r.Load("main")
+	z2, _ := z.Apply([]tl.Edit{{Op: "rename", ID: "c1", Name: "intro"}})
+	h, _ := r.Commit(z2, "", CommitOpts{})
+	if c, _ := r.S.ReadCommit(h); len(c.Conflicts) != 1 {
+		t.Fatal("conflict dropped by an unrelated commit")
+	}
+	if _, _, err := r.Resolve("", "nope", "ours"); err == nil {
+		t.Fatal("unknown conflict resolved")
+	}
+	if _, _, err := r.Resolve("", m.Conflicts[0].ID, "sideways"); err == nil {
+		t.Fatal("bad choice accepted")
+	}
+	_, left, err := r.Resolve("", m.Conflicts[0].ID, "theirs")
+	if err != nil || len(left) != 0 {
+		t.Fatal(err, left)
+	}
+	fin, _, _ := r.Load("main")
+	if !fin.Items["c2"].Out.Eq(f(130)) || fin.Items["c1"].Name != "intro" {
+		t.Fatal("resolution not applied")
+	}
+	if _, err := r.Merge("other", "", ""); err != nil && !errors.Is(err, ErrUpToDate) {
+		t.Fatal("merge after resolving", err)
+	}
+}
+
+func TestFastForwardAndUnrelatedHistories(t *testing.T) {
+	r := newRepo(t)
+	r.Commit(base(), "", CommitOpts{})
+	r.Branch("f", "main")
+	x, _, _ := r.Load("f")
+	x2, _ := x.Apply([]tl.Edit{{Op: "delete", ID: "c2"}})
+	h, _ := r.Commit(x2, "", CommitOpts{Branch: "f"})
+	m, err := r.Merge("f", "", "")
+	if err != nil || !m.FastForward || tip(t, r, "main") != h {
+		t.Fatal(m, err)
+	}
+	// a branch with its own root (imported separately) still merges
+	other := tl.New("other", tl.I(24))
+	other.Media["m"] = &tl.Media{ID: "m", Rate: tl.I(24)}
+	other.Items["z"] = &tl.Item{ID: "z", Kind: tl.KGap, In: f(0), Out: f(10), Rate: tl.I(24)}
+	other.Storyline = []tl.ItemID{"z"}
+	if _, err := r.Commit(other, "", CommitOpts{Branch: "orphan", ExpectNone: true}); err != nil {
+		t.Fatal(err)
+	}
+	m, err = r.Merge("orphan", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _, _ := r.Load("main")
+	if got.Items["z"] == nil || got.Items["c1"] == nil {
+		t.Fatal("unrelated merge lost items")
+	}
+	if err := r.DeleteBranch("main"); err == nil {
+		t.Fatal("deleted checked-out branch")
+	}
+	if err := r.DeleteBranch("f"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Ten agents edit the same branch at once. Each retries on ErrStale by
+// re-applying its edit to the new tip. Every edit must land exactly once.
+func TestConcurrentAgentsNoLostUpdates(t *testing.T) {
+	r := newRepo(t)
+	r.Commit(base(), "", CommitOpts{})
+	var wg sync.WaitGroup
+	stale := 0
+	var mu sync.Mutex
+	for i := 0; i < 10; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			r2, _ := Open(r.S.Root) // own handle, like a separate process
+			r2.Author = fmt.Sprintf("agent%d", i)
+			id := tl.ItemID(fmt.Sprintf("n%d", i))
+			for tries := 0; tries < 100; tries++ {
+				h, _ := r2.S.Ref("heads/main")
+				_, _, err := r2.Apply("main", h, []tl.Edit{{Op: "insert", After: "c1", Item: &tl.Item{ID: id, Kind: tl.KClip, Media: "m", In: f(0), Out: f(5), Rate: tl.I(24)}}}, "")
+				if err == nil {
+					return
+				}
+				if !errors.Is(err, store.ErrStale) {
+					t.Error(err)
+					return
+				}
+				mu.Lock()
+				stale++
+				mu.Unlock()
+			}
+			t.Error("agent starved")
+		}(i)
+	}
+	wg.Wait()
+	got, _, _ := r.Load("main")
+	for i := 0; i < 10; i++ {
+		if got.Items[tl.ItemID(fmt.Sprintf("n%d", i))] == nil {
+			t.Fatalf("agent %d's edit lost", i)
+		}
+	}
+	lg, _ := r.S.Log(tip(t, r, "main"), 0)
+	if len(lg) != 11 {
+		t.Fatalf("want 11 commits, got %d", len(lg))
+	}
+	t.Logf("%d stale retries, 0 lost updates", stale)
+}
+
+func TestExportNeverClobbersUnsavedWork(t *testing.T) {
+	r := newRepo(t)
+	r.Commit(base(), "", CommitOpts{})
+	p := filepath.Join(t.TempDir(), "cut.otio")
+	os.WriteFile(p, []byte("the editor's own file"), 0o644)
+	if err := r.Export("main", p, false); !errors.Is(err, ErrWouldOverwrite) {
+		t.Fatal("overwrote a file vgit never wrote", err)
+	}
+	os.Remove(p)
+	if err := r.Export("main", p, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Export("main", p, false); err != nil {
+		t.Fatal("re-export of an untouched file", err)
+	}
+	// the app saves changes into the file
+	x, err := r.ReadOTIO(p)
+	if err != nil || !tl.Equal(x, base()) {
+		t.Fatalf("read back: %v", err)
+	}
+	y, _ := x.Apply([]tl.Edit{{Op: "rename", ID: "c1", Name: "edited in app"}})
+	r.Commit(y, "", CommitOpts{Branch: "tmp", ExpectNone: true})
+	r.Export("tmp", p, true)
+	r.S.UpdateRef("heads/tmp", tip(t, r, "tmp"), "")
+	os.WriteFile(p, append([]byte(" "), mustRead(p)...), 0o644) // app touched it after export
+	if err := r.Export("main", p, false); !errors.Is(err, ErrWouldOverwrite) {
+		t.Fatal("clobbered edited file", err)
+	}
+	ch, err := r.Status(p)
+	if err != nil || len(ch) != 1 || ch[0].Kind != "rename" {
+		t.Fatalf("status %v %v", ch, err)
+	}
+	if err := r.Export("main", p, true); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func mustRead(p string) []byte {
+	b, _ := os.ReadFile(p)
+	return b
+}
+
+func TestLabelsAndSwitch(t *testing.T) {
+	r := newRepo(t)
+	h, _ := r.Commit(base(), "", CommitOpts{})
+	if err := r.Label("v1-client", "main", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Label("v1-client", "main", false); err == nil {
+		t.Fatal("label silently moved")
+	}
+	if got, _ := r.S.ResolveRev("v1-client"); got != h {
+		t.Fatal("label")
+	}
+	if err := r.Switch("nope", false, ""); err == nil {
+		t.Fatal("switched to missing branch")
+	}
+	if err := r.Switch("cut2", true, "v1-client"); err != nil {
+		t.Fatal(err)
+	}
+	if b, _, _, _ := r.Head(); b != "cut2" {
+		t.Fatal("head", b)
+	}
+	if err := r.Switch("../evil", true, "main"); err == nil {
+		t.Fatal("bad branch name")
+	}
+}

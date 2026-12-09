@@ -1,0 +1,519 @@
+// Package media identifies footage by content, finds it again when it moves,
+// probes it, and builds lightweight proxies for instant playback.
+//
+// Footage is never copied into the repository. A media id is the sha256 of
+// the file's bytes, so the same file at two paths is one media, a re-encoded
+// file is a different one, and a moved drive is fixed by "relink".
+package media
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	tl "github.com/AasheeshLikePanner/vgit/timeline"
+)
+
+// Entry is what the registry knows about one media file.
+type Entry struct {
+	ID    tl.MediaID `json:"id"`
+	Size  int64      `json:"size"`
+	Quick string     `json:"quick"` // hash of size + first and last MiB
+	Paths []string   `json:"paths"` // last known locations, newest first
+	Probe *Probe     `json:"probe,omitempty"`
+}
+
+type seen struct {
+	Size  int64      `json:"size"`
+	Mtime int64      `json:"mtime"`
+	ID    tl.MediaID `json:"id"`
+}
+
+// Registry is persisted as one JSON file (normally .vgit/media.json).
+type Registry struct {
+	path string
+	mu   sync.Mutex
+	// ponytail: one JSON file rewritten on change; fine to ~100k files, move to sqlite past that
+	Entries map[tl.MediaID]*Entry `json:"entries"`
+	Seen    map[string]seen       `json:"seen"` // path -> size/mtime it had when hashed
+}
+
+func OpenRegistry(path string) (*Registry, error) {
+	r := &Registry{path: path, Entries: map[tl.MediaID]*Entry{}, Seen: map[string]seen{}}
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return r, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(b, r); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if r.Entries == nil {
+		r.Entries = map[tl.MediaID]*Entry{}
+	}
+	if r.Seen == nil {
+		r.Seen = map[string]seen{}
+	}
+	return r, nil
+}
+
+func (r *Registry) Save() error {
+	r.mu.Lock()
+	b, err := json.MarshalIndent(r, "", " ")
+	r.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	tmp := r.path + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, r.path)
+}
+
+// PathOf turns a file:// URL or plain path into a local path.
+func PathOf(u string) string {
+	if strings.HasPrefix(u, "file://") {
+		if p, err := url.Parse(u); err == nil {
+			return filepath.FromSlash(p.Path)
+		}
+	}
+	return u
+}
+
+// HashFile returns the content id of a file.
+func HashFile(p string) (tl.MediaID, int64, error) {
+	f, err := os.Open(p)
+	if err != nil {
+		return "", 0, err
+	}
+	defer f.Close()
+	h := sha256.New()
+	n, err := io.CopyBuffer(h, f, make([]byte, 1<<20))
+	if err != nil {
+		return "", 0, err
+	}
+	return tl.MediaID("sha256:" + hex.EncodeToString(h.Sum(nil))), n, nil
+}
+
+const quickChunk = 1 << 20
+
+// QuickHash reads at most 2 MiB, enough to shortlist relink candidates.
+func QuickHash(p string) (string, int64, error) {
+	f, err := os.Open(p)
+	if err != nil {
+		return "", 0, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return "", 0, err
+	}
+	h := sha256.New()
+	fmt.Fprintf(h, "%d|", fi.Size())
+	buf := make([]byte, quickChunk)
+	n, _ := io.ReadFull(f, buf)
+	h.Write(buf[:n])
+	if fi.Size() > 2*quickChunk {
+		if _, err := f.Seek(-quickChunk, io.SeekEnd); err == nil {
+			n, _ = io.ReadFull(f, buf)
+			h.Write(buf[:n])
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil)), fi.Size(), nil
+}
+
+// ID returns the media id for a URL from an OTIO file: the content hash if
+// the file is reachable (cached by path+size+mtime, so unchanged files are
+// never re-read), otherwise "path:<url>" until it is relinked.
+func (r *Registry) ID(u string) tl.MediaID {
+	p := PathOf(u)
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return tl.MediaID("path:" + u)
+	}
+	fi, err := os.Stat(abs)
+	if err != nil || fi.IsDir() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		// known by path from an earlier hash? keep its id
+		for _, e := range r.Entries {
+			for _, q := range e.Paths {
+				if q == abs {
+					return e.ID
+				}
+			}
+		}
+		return tl.MediaID("path:" + u)
+	}
+	r.mu.Lock()
+	if s, ok := r.Seen[abs]; ok && s.Size == fi.Size() && s.Mtime == fi.ModTime().UnixNano() {
+		r.mu.Unlock()
+		return s.ID
+	}
+	r.mu.Unlock()
+	id, err := r.Add(abs)
+	if err != nil {
+		return tl.MediaID("path:" + u)
+	}
+	return id
+}
+
+// Add hashes a file and records it.
+func (r *Registry) Add(p string) (tl.MediaID, error) {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return "", err
+	}
+	fi, err := os.Stat(abs)
+	if err != nil {
+		return "", err
+	}
+	id, size, err := HashFile(abs)
+	if err != nil {
+		return "", err
+	}
+	q, _, err := QuickHash(abs)
+	if err != nil {
+		return "", err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	e := r.Entries[id]
+	if e == nil {
+		e = &Entry{ID: id, Size: size, Quick: q}
+		r.Entries[id] = e
+	}
+	e.Paths = append([]string{abs}, without(e.Paths, abs)...)
+	r.Seen[abs] = seen{Size: fi.Size(), Mtime: fi.ModTime().UnixNano(), ID: id}
+	return id, nil
+}
+
+func without(ps []string, x string) []string {
+	var out []string
+	for _, p := range ps {
+		if p != x {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// Locate returns a readable path whose content still matches id.
+func (r *Registry) Locate(id tl.MediaID) (string, error) {
+	if strings.HasPrefix(string(id), "path:") {
+		p := PathOf(strings.TrimPrefix(string(id), "path:"))
+		if _, err := os.Stat(p); err == nil {
+			return p, nil
+		}
+		return "", fmt.Errorf("media %s is offline", id)
+	}
+	r.mu.Lock()
+	e := r.Entries[id]
+	var paths []string
+	if e != nil {
+		paths = append(paths, e.Paths...)
+	}
+	r.mu.Unlock()
+	for _, p := range paths {
+		fi, err := os.Stat(p)
+		if err != nil || fi.Size() != e.Size {
+			continue
+		}
+		r.mu.Lock()
+		s, ok := r.Seen[p]
+		r.mu.Unlock()
+		if ok && s.ID == id && s.Mtime == fi.ModTime().UnixNano() {
+			return p, nil
+		}
+		if got, _, err := HashFile(p); err == nil && got == id { // touched but same bytes
+			r.mu.Lock()
+			r.Seen[p] = seen{Size: fi.Size(), Mtime: fi.ModTime().UnixNano(), ID: id}
+			r.mu.Unlock()
+			return p, nil
+		}
+	}
+	return "", fmt.Errorf("media %s is offline (run vgit relink <folder>)", short(id))
+}
+
+func short(id tl.MediaID) string {
+	s := string(id)
+	if len(s) > 19 {
+		return s[:19]
+	}
+	return s
+}
+
+// Relink searches dirs for offline media. Candidates must match size, then
+// quick hash, then the full hash, so a different file with the same name is
+// never accepted. Returns the ids found.
+func (r *Registry) Relink(want []tl.MediaID, dirs ...string) (map[tl.MediaID]string, error) {
+	need := map[int64][]*Entry{}
+	r.mu.Lock()
+	for _, id := range want {
+		if e := r.Entries[id]; e != nil {
+			need[e.Size] = append(need[e.Size], e)
+		}
+	}
+	r.mu.Unlock()
+	found := map[tl.MediaID]string{}
+	for _, d := range dirs {
+		err := filepath.WalkDir(d, func(p string, de os.DirEntry, err error) error {
+			if err != nil {
+				return nil // unreadable folder: skip, keep looking
+			}
+			if de.IsDir() || len(need) == 0 {
+				return nil
+			}
+			fi, err := de.Info()
+			if err != nil || len(need[fi.Size()]) == 0 {
+				return nil
+			}
+			q, _, err := QuickHash(p)
+			if err != nil {
+				return nil
+			}
+			for _, e := range need[fi.Size()] {
+				if e.Quick != q || found[e.ID] != "" {
+					continue
+				}
+				if id, err := r.Add(p); err == nil && id == e.ID {
+					found[e.ID] = p
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return found, err
+		}
+	}
+	return found, nil
+}
+
+// MissingURL handles media imported while offline ("path:<url>"): when the
+// file shows up at that url later it is hashed and the caller can swap ids.
+func (r *Registry) Entry(id tl.MediaID) *Entry {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.Entries[id]
+}
+
+// ---- probe ----
+
+type Probe struct {
+	Duration float64 `json:"duration"`
+	Width    int     `json:"width,omitempty"`
+	Height   int     `json:"height,omitempty"`
+	Rate     tl.Rat  `json:"rate,omitempty"`
+	Video    bool    `json:"video"`
+	Audio    bool    `json:"audio"`
+	// StillImage is true for pictures (png, jpg): they last as long as a clip says.
+	StillImage bool `json:"still,omitempty"`
+}
+
+func ProbeFile(ctx context.Context, p string) (*Probe, error) {
+	out, err := exec.CommandContext(ctx, "ffprobe", "-v", "error", "-print_format", "json",
+		"-show_entries", "format=duration:stream=codec_type,width,height,avg_frame_rate,r_frame_rate,nb_frames,codec_name", p).Output()
+	if err != nil {
+		return nil, fmt.Errorf("ffprobe %s: %w", filepath.Base(p), err)
+	}
+	var v struct {
+		Format struct {
+			Duration string `json:"duration"`
+		} `json:"format"`
+		Streams []struct {
+			Type       string `json:"codec_type"`
+			Name       string `json:"codec_name"`
+			W          int    `json:"width"`
+			Height     int    `json:"height"`
+			Avg        string `json:"avg_frame_rate"`
+			RFrameRate string `json:"r_frame_rate"`
+		} `json:"streams"`
+	}
+	if err := json.Unmarshal(out, &v); err != nil {
+		return nil, err
+	}
+	pr := &Probe{}
+	fmt.Sscan(v.Format.Duration, &pr.Duration)
+	for _, s := range v.Streams {
+		switch s.Type {
+		case "video":
+			if pr.Video {
+				continue
+			}
+			pr.Video, pr.Width, pr.Height = true, s.W, s.Height
+			for _, fr := range []string{s.RFrameRate, s.Avg} {
+				if r, err := tl.ParseRat(fr); err == nil && r.N > 0 {
+					pr.Rate = r
+					break
+				}
+			}
+			switch s.Name {
+			case "png", "mjpeg", "jpeg", "webp", "bmp", "tiff":
+				if pr.Duration == 0 || pr.Duration < 0.05 {
+					pr.StillImage = true
+				}
+			}
+		case "audio":
+			pr.Audio = true
+		}
+	}
+	return pr, nil
+}
+
+// ---- proxies ----
+
+// Proxies builds and caches playback proxies: 540p all-intra H.264 (every
+// frame a keyframe, so any frame decodes instantly) and 48 kHz stereo WAV.
+type Proxies struct {
+	Dir string
+	Reg *Registry
+
+	mu       sync.Mutex
+	inflight map[string]*call
+	sem      chan struct{}
+}
+
+type call struct {
+	done chan struct{}
+	err  error
+}
+
+func NewProxies(dir string, reg *Registry, parallel int) *Proxies {
+	if parallel < 1 {
+		parallel = 1
+	}
+	os.MkdirAll(dir, 0o755)
+	return &Proxies{Dir: dir, Reg: reg, inflight: map[string]*call{}, sem: make(chan struct{}, parallel)}
+}
+
+func key(id tl.MediaID) string {
+	h := sha256.Sum256([]byte(id))
+	return hex.EncodeToString(h[:12])
+}
+
+func (p *Proxies) VideoPath(id tl.MediaID) string { return filepath.Join(p.Dir, key(id)+".mp4") }
+func (p *Proxies) AudioPath(id tl.MediaID) string { return filepath.Join(p.Dir, key(id)+".wav") }
+
+// Ensure builds whichever proxies are missing. Concurrent calls for the same
+// media share one ffmpeg run; at most `parallel` run at once.
+func (p *Proxies) Ensure(ctx context.Context, id tl.MediaID) (video, audio string, err error) {
+	src, err := p.Reg.Locate(id)
+	if err != nil {
+		return "", "", err
+	}
+	pr, err := p.probe(ctx, id, src)
+	if err != nil {
+		return "", "", err
+	}
+	if pr.Video {
+		if err := p.once(ctx, p.VideoPath(id), func(tmp string) []string {
+			args := []string{"-i", src}
+			if pr.StillImage {
+				args = []string{"-loop", "1", "-t", "1", "-i", src}
+			}
+			return append(append([]string{"-hide_banner", "-loglevel", "error", "-y"}, args...),
+				"-map", "0:v:0", "-an", "-vf", "scale=-2:540:flags=bilinear,format=yuv420p",
+				"-c:v", "libx264", "-preset", "ultrafast", "-tune", "fastdecode", "-g", "1", "-crf", "23",
+				"-movflags", "+faststart", "-f", "mp4", tmp)
+		}); err != nil {
+			return "", "", err
+		}
+		video = p.VideoPath(id)
+	}
+	if pr.Audio {
+		if err := p.once(ctx, p.AudioPath(id), func(tmp string) []string {
+			return []string{"-hide_banner", "-loglevel", "error", "-y", "-i", src, "-map", "0:a:0", "-vn",
+				"-ac", "2", "-ar", "48000", "-c:a", "pcm_s16le", "-f", "wav", tmp}
+		}); err != nil {
+			return "", "", err
+		}
+		audio = p.AudioPath(id)
+	}
+	return video, audio, nil
+}
+
+func (p *Proxies) probe(ctx context.Context, id tl.MediaID, src string) (*Probe, error) {
+	if e := p.Reg.Entry(id); e != nil && e.Probe != nil {
+		return e.Probe, nil
+	}
+	pr, err := ProbeFile(ctx, src)
+	if err != nil {
+		return nil, err
+	}
+	if e := p.Reg.Entry(id); e != nil {
+		p.Reg.mu.Lock()
+		e.Probe = pr
+		p.Reg.mu.Unlock()
+	}
+	return pr, nil
+}
+
+func (p *Proxies) once(ctx context.Context, out string, args func(tmp string) []string) error {
+	if _, err := os.Stat(out); err == nil {
+		return nil
+	}
+	p.mu.Lock()
+	if c := p.inflight[out]; c != nil {
+		p.mu.Unlock()
+		select {
+		case <-c.done:
+			return c.err
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	c := &call{done: make(chan struct{})}
+	p.inflight[out] = c
+	p.mu.Unlock()
+
+	c.err = func() error {
+		select {
+		case p.sem <- struct{}{}:
+			defer func() { <-p.sem }()
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		tmp := out + ".part" + fmt.Sprint(time.Now().UnixNano())
+		var stderr bytes.Buffer
+		cmd := exec.CommandContext(context.WithoutCancel(ctx), "ffmpeg", args(tmp)...) // finish for other waiters
+		cmd.Stderr = &stderr
+		if err := cmd.Run(); err != nil {
+			os.Remove(tmp)
+			return fmt.Errorf("proxy %s: %v: %s", filepath.Base(out), err, strings.TrimSpace(stderr.String()))
+		}
+		return os.Rename(tmp, out)
+	}()
+	p.mu.Lock()
+	delete(p.inflight, out)
+	p.mu.Unlock()
+	close(c.done)
+	return c.err
+}
+
+// IDs lists every registered media id, sorted.
+func (r *Registry) IDs() []tl.MediaID {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var ids []tl.MediaID
+	for id := range r.Entries {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	return ids
+}

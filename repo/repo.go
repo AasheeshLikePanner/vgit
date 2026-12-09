@@ -1,0 +1,526 @@
+// Package repo is vgit's porcelain: commit, branch, merge, resolve, label,
+// export. Every command the CLI, the HTTP server and AI agents run goes
+// through here, and every ref move is a compare-and-swap, so two people or
+// agents racing on one branch can never silently overwrite each other.
+package repo
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/user"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/AasheeshLikePanner/vgit/media"
+	"github.com/AasheeshLikePanner/vgit/otio"
+	"github.com/AasheeshLikePanner/vgit/store"
+	tl "github.com/AasheeshLikePanner/vgit/timeline"
+)
+
+var (
+	ErrNothingToCommit = errors.New("nothing to commit (timeline unchanged)")
+	ErrConflicts       = errors.New("unresolved conflicts")
+	ErrUpToDate        = errors.New("already up to date")
+	ErrWouldOverwrite  = errors.New("file changed since vgit last wrote it")
+)
+
+type Repo struct {
+	S      *store.Store
+	Media  *media.Registry
+	Author string
+	Now    func() time.Time
+
+	mu sync.Mutex // serialises registry saves within one process
+}
+
+func Init(dir string) (*Repo, error) {
+	s, err := store.Init(dir)
+	if err != nil {
+		return nil, err
+	}
+	return open(s)
+}
+
+func Open(dir string) (*Repo, error) {
+	s, err := store.Open(dir)
+	if err != nil {
+		return nil, err
+	}
+	return open(s)
+}
+
+func open(s *store.Store) (*Repo, error) {
+	reg, err := media.OpenRegistry(s.Path("media.json"))
+	if err != nil {
+		return nil, err
+	}
+	r := &Repo{S: s, Media: reg, Now: time.Now}
+	r.Author = os.Getenv("VGIT_AUTHOR")
+	if r.Author == "" {
+		if u, err := user.Current(); err == nil {
+			r.Author = u.Username
+		}
+	}
+	return r, nil
+}
+
+// Load returns the timeline and commit a revision points at.
+func (r *Repo) Load(rev string) (*tl.Timeline, *store.Commit, error) {
+	h, err := r.S.ResolveRev(rev)
+	if err != nil {
+		return nil, nil, err
+	}
+	c, err := r.S.ReadCommit(h)
+	if err != nil {
+		return nil, nil, err
+	}
+	t, err := r.S.ReadTree(c.Tree)
+	return t, c, err
+}
+
+// Head returns the checked-out branch, its commit and timeline (nil before
+// the first commit).
+func (r *Repo) Head() (string, *store.Commit, *tl.Timeline, error) {
+	b, h, err := r.S.Head()
+	if err != nil || h == "" {
+		return b, nil, nil, err
+	}
+	c, err := r.S.ReadCommit(h)
+	if err != nil {
+		return b, nil, nil, err
+	}
+	t, err := r.S.ReadTree(c.Tree)
+	return b, c, t, err
+}
+
+type CommitOpts struct {
+	Branch string // default: current branch
+	// Expect is the commit the caller based its work on. The commit fails
+	// with store.ErrStale if the branch moved since. Empty = current tip.
+	Expect     store.Hash
+	ExpectNone bool // branch must not exist yet
+	AllowEmpty bool
+	Parents    []store.Hash // extra parents (merges)
+	Conflicts  []tl.Conflict
+	Warnings   []tl.SyncWarning
+	keepConf   bool
+}
+
+// Commit records t on a branch. With no message one is written from the
+// diff ("trim_out c3 -12f, insert 2 clips; ripple -0.5s").
+func (r *Repo) Commit(t *tl.Timeline, msg string, o CommitOpts) (store.Hash, error) {
+	if err := t.Err(); err != nil {
+		return "", err
+	}
+	branch := o.Branch
+	if branch == "" {
+		var err error
+		if branch, _, err = r.S.Head(); err != nil {
+			return "", err
+		}
+	}
+	tip, err := r.S.Ref("heads/" + branch)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return "", err
+	}
+	expect := o.Expect
+	if o.ExpectNone {
+		expect = ""
+		if tip != "" {
+			return "", fmt.Errorf("branch %s: %w", branch, store.ErrExists)
+		}
+	} else if expect == "" {
+		expect = tip
+	} else if expect != tip {
+		return "", fmt.Errorf("branch %s moved (you started from %s, it is now at %s): %w", branch, short(expect), short(tip), store.ErrStale)
+	}
+	var parent *tl.Timeline
+	var parentC *store.Commit
+	if expect != "" {
+		if parentC, err = r.S.ReadCommit(expect); err != nil {
+			return "", err
+		}
+		if parent, err = r.S.ReadTree(parentC.Tree); err != nil {
+			return "", err
+		}
+	}
+	tree, err := r.S.WriteTree(t)
+	if err != nil {
+		return "", err
+	}
+	if parentC != nil && tree == parentC.Tree && !o.AllowEmpty && len(o.Parents) == 0 {
+		return "", ErrNothingToCommit
+	}
+	if msg == "" {
+		if parent == nil {
+			msg = fmt.Sprintf("first commit: %d items, %s", len(t.Items), fmtDur(t.Duration()))
+		} else {
+			msg = tl.Summarize(tl.Diff(parent, t))
+		}
+	}
+	conf := o.Conflicts
+	if !o.keepConf && parentC != nil && len(o.Parents) == 0 {
+		// unresolved conflicts stay listed until resolved
+		conf = stillOpen(parentC.Conflicts, t)
+	}
+	c := &store.Commit{Tree: tree, Author: r.Author, Time: r.Now(), Message: msg, Conflicts: conf, Warnings: o.Warnings}
+	if expect != "" {
+		c.Parents = append(c.Parents, expect)
+	}
+	c.Parents = append(c.Parents, o.Parents...)
+	h, err := r.S.WriteCommit(c)
+	if err != nil {
+		return "", err
+	}
+	if err := r.S.UpdateRef("heads/"+branch, expect, h); err != nil {
+		return "", err
+	}
+	return h, nil
+}
+
+// stillOpen drops conflicts whose item is gone.
+func stillOpen(cs []tl.Conflict, t *tl.Timeline) []tl.Conflict {
+	var out []tl.Conflict
+	for _, c := range cs {
+		if c.Item == "" || t.Items[c.Item] != nil || c.Kind == "delete_vs_modify" {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func short(h store.Hash) string {
+	if len(h) > 10 {
+		return string(h[:10])
+	}
+	if h == "" {
+		return "(nothing)"
+	}
+	return string(h)
+}
+
+func fmtDur(d tl.Rat) string { return fmt.Sprintf("%.2fs", d.Float()) }
+
+// ---- the editing app <-> vgit ----
+
+// ReadOTIO imports an .otio file against the current branch (so clip ids
+// survive apps that drop metadata) and registers its media.
+func (r *Repo) ReadOTIO(path string) (*tl.Timeline, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	_, _, prev, err := r.Head()
+	if err != nil {
+		return nil, err
+	}
+	base := filepath.Dir(path)
+	t, err := otio.Import(b, prev, func(u string) tl.MediaID {
+		p := media.PathOf(u)
+		if !filepath.IsAbs(p) && !strings.Contains(u, "://") {
+			p = filepath.Join(base, p) // relative paths are relative to the .otio file
+		}
+		return r.Media.ID(p)
+	})
+	if err != nil {
+		return nil, err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return t, r.Media.Save()
+}
+
+// Status compares the editing app's current export with the branch tip.
+func (r *Repo) Status(path string) ([]tl.Change, error) {
+	t, err := r.ReadOTIO(path)
+	if err != nil {
+		return nil, err
+	}
+	_, _, head, err := r.Head()
+	if err != nil {
+		return nil, err
+	}
+	if head == nil {
+		head = tl.New(t.Name, t.Rate)
+	}
+	return tl.Diff(head, t), nil
+}
+
+type exportLog map[string]string // abs path -> sha256 of bytes vgit wrote
+
+func (r *Repo) exports() exportLog {
+	m := exportLog{}
+	b, _ := os.ReadFile(r.S.Path("exports.json"))
+	json.Unmarshal(b, &m)
+	return m
+}
+
+func hashBytes(b []byte) string {
+	h := sha256.Sum256(b)
+	return hex.EncodeToString(h[:])
+}
+
+// Export writes a revision as .otio for the editing app to open. It refuses
+// to overwrite a file vgit did not write, or one changed since vgit wrote
+// it (unsaved work in the app), unless force is set.
+func (r *Repo) Export(rev, path string, force bool) error {
+	t, _, err := r.Load(rev)
+	if err != nil {
+		return err
+	}
+	b, err := otio.Export(t)
+	if err != nil {
+		return err
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return err
+	}
+	unlock, err := r.S.Lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	log := r.exports()
+	if cur, err := os.ReadFile(abs); err == nil && !force {
+		h := hashBytes(cur)
+		if h != log[abs] && h != hashBytes(b) {
+			return fmt.Errorf("%s: %w (commit it first, or use --force to discard those changes)", path, ErrWouldOverwrite)
+		}
+	}
+	tmp := abs + ".vgit-tmp"
+	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, abs); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	log[abs] = hashBytes(b)
+	lb, _ := json.MarshalIndent(log, "", " ")
+	return os.WriteFile(r.S.Path("exports.json"), lb, 0o644)
+}
+
+// ---- branches, labels ----
+
+func (r *Repo) Branch(name, from string) (store.Hash, error) {
+	h, err := r.S.ResolveRev(from)
+	if err != nil {
+		return "", err
+	}
+	return h, r.S.UpdateRef("heads/"+name, "", h)
+}
+
+func (r *Repo) DeleteBranch(name string) error {
+	cur, _, err := r.S.Head()
+	if err != nil {
+		return err
+	}
+	if cur == name {
+		return fmt.Errorf("cannot delete the checked-out branch %s", name)
+	}
+	h, err := r.S.Ref("heads/" + name)
+	if err != nil {
+		return err
+	}
+	return r.S.UpdateRef("heads/"+name, h, "")
+}
+
+// Switch makes branch the current one (it must exist, unless create).
+func (r *Repo) Switch(branch string, create bool, from string) error {
+	if create {
+		if _, err := r.Branch(branch, from); err != nil {
+			return err
+		}
+	} else if _, err := r.S.Ref("heads/" + branch); err != nil {
+		return err
+	}
+	return r.S.SetHead(branch)
+}
+
+func (r *Repo) Label(name, rev string, move bool) error {
+	h, err := r.S.ResolveRev(rev)
+	if err != nil {
+		return err
+	}
+	old := store.Hash("")
+	if move {
+		old, _ = r.S.Ref("labels/" + name)
+	}
+	return r.S.UpdateRef("labels/"+name, old, h)
+}
+
+// ---- merge ----
+
+type MergeResult struct {
+	Commit      store.Hash
+	FastForward bool
+	Conflicts   []tl.Conflict
+	Warnings    []tl.SyncWarning
+	Changes     []tl.Change // what theirs brought into ours
+}
+
+// Merge merges rev into branch (default current) and commits the result,
+// conflicts included, as data on the commit. Provisional values are ours,
+// so the merged timeline always plays.
+func (r *Repo) Merge(rev, branch, msg string) (*MergeResult, error) {
+	if branch == "" {
+		var err error
+		if branch, _, err = r.S.Head(); err != nil {
+			return nil, err
+		}
+	}
+	ours, err := r.S.Ref("heads/" + branch)
+	if err != nil {
+		return nil, err
+	}
+	theirs, err := r.S.ResolveRev(rev)
+	if err != nil {
+		return nil, err
+	}
+	oc, err := r.S.ReadCommit(ours)
+	if err != nil {
+		return nil, err
+	}
+	tc, err := r.S.ReadCommit(theirs)
+	if err != nil {
+		return nil, err
+	}
+	if len(oc.Conflicts) > 0 {
+		return nil, fmt.Errorf("%s has %d %w: resolve them before merging again", branch, len(oc.Conflicts), ErrConflicts)
+	}
+	if len(tc.Conflicts) > 0 {
+		return nil, fmt.Errorf("%s has %d %w: resolve them there first", rev, len(tc.Conflicts), ErrConflicts)
+	}
+	if ok, err := r.S.IsAncestor(theirs, ours); err != nil {
+		return nil, err
+	} else if ok {
+		return nil, ErrUpToDate
+	}
+	ot, err := r.S.ReadTree(oc.Tree)
+	if err != nil {
+		return nil, err
+	}
+	tt, err := r.S.ReadTree(tc.Tree)
+	if err != nil {
+		return nil, err
+	}
+	if ok, err := r.S.IsAncestor(ours, theirs); err != nil {
+		return nil, err
+	} else if ok {
+		if err := r.S.UpdateRef("heads/"+branch, ours, theirs); err != nil {
+			return nil, err
+		}
+		return &MergeResult{Commit: theirs, FastForward: true, Changes: tl.Diff(ot, tt)}, nil
+	}
+	bh, err := r.S.MergeBase(ours, theirs)
+	if err != nil {
+		return nil, err
+	}
+	base := tl.New(ot.Name, ot.Rate)
+	base.Lanes = map[int]tl.Lane{}
+	if bh != "" {
+		bc, err := r.S.ReadCommit(bh)
+		if err != nil {
+			return nil, err
+		}
+		if base, err = r.S.ReadTree(bc.Tree); err != nil {
+			return nil, err
+		}
+	}
+	m := tl.Merge(base, ot, tt)
+	if msg == "" {
+		msg = fmt.Sprintf("merge %s into %s", rev, branch)
+		if n := len(m.Conflicts); n > 0 {
+			msg += fmt.Sprintf(" (%d conflicts)", n)
+		}
+	}
+	h, err := r.Commit(m.T, msg, CommitOpts{Branch: branch, Expect: ours, Parents: []store.Hash{theirs},
+		Conflicts: m.Conflicts, Warnings: m.Warnings, keepConf: true, AllowEmpty: true})
+	if err != nil {
+		return nil, err
+	}
+	return &MergeResult{Commit: h, Conflicts: m.Conflicts, Warnings: m.Warnings, Changes: tl.Diff(ot, m.T)}, nil
+}
+
+// Resolve settles conflicts on the branch tip ("all" = every one) by taking
+// ours, theirs or base, and commits.
+func (r *Repo) Resolve(branch, id, choice string) (store.Hash, []tl.Conflict, error) {
+	if branch == "" {
+		var err error
+		if branch, _, err = r.S.Head(); err != nil {
+			return "", nil, err
+		}
+	}
+	tip, err := r.S.Ref("heads/" + branch)
+	if err != nil {
+		return "", nil, err
+	}
+	c, err := r.S.ReadCommit(tip)
+	if err != nil {
+		return "", nil, err
+	}
+	t, err := r.S.ReadTree(c.Tree)
+	if err != nil {
+		return "", nil, err
+	}
+	var left []tl.Conflict
+	n := 0
+	for _, cf := range c.Conflicts {
+		if id == "all" || cf.ID == id || strings.HasPrefix(cf.ID, id) && len(id) >= 4 {
+			if err := t.Resolve(cf, choice); err != nil {
+				return "", nil, err
+			}
+			n++
+			continue
+		}
+		left = append(left, cf)
+	}
+	if n == 0 {
+		return "", c.Conflicts, fmt.Errorf("no conflict %q on %s", id, branch)
+	}
+	msg := fmt.Sprintf("resolve %d conflict(s) with %s", n, choice)
+	h, err := r.Commit(t, msg, CommitOpts{Branch: branch, Expect: tip, Conflicts: left, keepConf: true, AllowEmpty: true})
+	return h, left, err
+}
+
+// Apply runs edits on a branch for an agent or script: it loads the commit
+// the caller saw (expect), applies the edits all-or-nothing, and commits only
+// if the branch has not moved. Nothing is half-applied, nothing overwritten.
+func (r *Repo) Apply(branch string, expect store.Hash, edits []tl.Edit, msg string) (store.Hash, []tl.Change, error) {
+	c, err := r.S.ReadCommit(expect)
+	if err != nil {
+		return "", nil, err
+	}
+	t, err := r.S.ReadTree(c.Tree)
+	if err != nil {
+		return "", nil, err
+	}
+	nt, err := t.Apply(edits)
+	if err != nil {
+		return "", nil, err
+	}
+	h, err := r.Commit(nt, msg, CommitOpts{Branch: branch, Expect: expect})
+	if err != nil {
+		return "", nil, err
+	}
+	return h, tl.Diff(t, nt), nil
+}
+
+// Branches lists branches with their tips, sorted.
+func (r *Repo) Branches() ([]string, map[string]store.Hash, error) {
+	m, err := r.S.Refs("heads")
+	var names []string
+	for n := range m {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	return names, m, err
+}
