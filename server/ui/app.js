@@ -69,6 +69,7 @@ class Player {
     const gen = ++this.gen;
     this.commit = commit;
     this.sb = null;
+    this.busy = this.again = false; // a pump of the old version may never clear these itself
     const { pieces } = await api(`/api/play/${commit}/pieces.json`);
     if (gen !== this.gen) return;
     this.pieces = pieces;
@@ -181,9 +182,12 @@ function tag(t) {
 }
 
 $("#playBtn").addEventListener("click", () => (video.paused ? video.play() : video.pause()));
-video.addEventListener("play", () => { $("#playBtn").textContent = "❚❚"; $("#playBtn").ariaLabel = "Pause"; });
-video.addEventListener("pause", () => { $("#playBtn").textContent = "▶"; $("#playBtn").ariaLabel = "Play"; });
-video.addEventListener("timeupdate", () => { $("#time").value = tc(video.currentTime); drawStrip(); });
+video.addEventListener("play", () => { document.body.dataset.playing = ""; $("#playBtn").ariaLabel = "Pause"; });
+video.addEventListener("pause", () => { delete document.body.dataset.playing; $("#playBtn").ariaLabel = "Play"; });
+const step = (n) => { video.pause(); player.seek(video.currentTime + n / state.rate); };
+$("#prevBtn").addEventListener("click", () => step(-1));
+$("#nextBtn").addEventListener("click", () => step(1));
+video.addEventListener("timeupdate", () => { $("#time").value = tc(video.currentTime); redraw(); });
 document.addEventListener("keydown", (e) => {
   if (e.target.closest("input, select, textarea, dialog")) return;
   if (e.code === "Space") { e.preventDefault(); $("#playBtn").click(); }
@@ -195,71 +199,136 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
-// ---------- timeline strip ----------
+// ---------- timeline: ruler, track heads, filmstrip clips, playhead ----------
 
-const strip = $("#strip");
-let lanes = [];
+const strip = $("#strip"), scroller = $("#scroller");
+const RULER = 24, LH = 38;
+let lanes = [], zoom = 1, raf = 0;
+const redraw = () => raf || (raf = requestAnimationFrame(() => { raf = 0; drawStrip(); }));
+
+const laneName = (l) => (l < 0 ? `A${-l}` : `V${l + 1}`);
 
 function layout() {
   const t = state.tl;
   lanes = [];
-  if (!t) return;
-  const by = new Map();
-  for (const [id, it] of Object.entries(t.timeline.items)) {
-    const sp = t.spans[id];
-    if (!sp || it.kind === "gap") continue;
-    const lane = it.anchor ? it.anchor.lane : 0;
-    if (!by.has(lane)) by.set(lane, []);
-    by.get(lane).push({ id, it, s: sp.start, e: sp.end });
+  if (t) {
+    const by = new Map();
+    for (const [id, it] of Object.entries(t.timeline.items)) {
+      const sp = t.spans[id];
+      if (!sp || it.kind === "gap") continue;
+      const lane = it.anchor ? it.anchor.lane : 0;
+      if (!by.has(lane)) by.set(lane, []);
+      by.get(lane).push({ id, it, s: rat(sp.start), e: rat(sp.end) });
+    }
+    lanes = [...by.keys()].sort((a, b) => b - a).map((l) => ({ lane: l, items: by.get(l), audio: l < 0 }));
   }
-  const order = [...by.keys()].sort((a, b) => b - a); // V2 above V1, audio below
-  lanes = order.map((l) => ({ lane: l, items: by.get(l), kind: t.timeline.lanes?.[l]?.kind || (l < 0 ? "Audio" : "Video") }));
+  $("#heads").replaceChildren(...lanes.map((l) => el("div", {}, laneName(l.lane))));
+}
+
+// thumbnails come from the frame endpoint; two at a time, cached
+const thumbs = new Map(), queue = [];
+let loading = 0;
+function thumb(t) {
+  const key = `${state.commit}:${t.toFixed(1)}`;
+  const hit = thumbs.get(key);
+  if (hit) return hit.complete && hit.naturalWidth ? hit : null;
+  const img = new Image();
+  thumbs.set(key, img);
+  queue.push([img, `/api/frame/${state.commit}?t=${t.toFixed(1)}`]);
+  pumpThumbs();
+  return null;
+}
+function pumpThumbs() {
+  while (loading < 2 && queue.length) {
+    const [img, src] = queue.shift();
+    loading++;
+    img.onload = img.onerror = () => { loading--; redraw(); pumpThumbs(); };
+    img.src = src;
+  }
 }
 
 function drawStrip() {
+  const dur = state.tl?.duration || 0;
+  const vw = scroller.clientWidth, w = Math.max(vw, vw * zoom);
+  const h = RULER + Math.max(1, lanes.length) * LH + 6;
+  strip.style.width = `${w}px`; strip.style.height = `${h}px`;
   const dpr = devicePixelRatio || 1;
-  const w = strip.clientWidth, h = strip.clientHeight;
-  if (strip.width !== w * dpr || strip.height !== h * dpr) { strip.width = w * dpr; strip.height = h * dpr; }
+  if (strip.width !== Math.round(w * dpr) || strip.height !== Math.round(h * dpr)) {
+    strip.width = Math.round(w * dpr); strip.height = Math.round(h * dpr);
+  }
   const g = strip.getContext("2d");
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
   g.clearRect(0, 0, w, h);
-  const dur = state.tl?.duration || 0;
-  if (!dur || !lanes.length) return;
+  if (!dur) return;
   const css = getComputedStyle(document.documentElement);
   const col = (n) => css.getPropertyValue(n).trim();
-  const lh = Math.min(26, (h - 8) / lanes.length);
   const x = (s) => (s / dur) * w;
-  g.font = "11px system-ui";
+  g.textBaseline = "middle";
+
+  // ruler
+  const steps = [1, 2, 5, 10, 15, 30, 60, 120, 300];
+  const stepS = steps.find((v) => x(v) >= 72) || 600;
+  g.font = `10px ${col("--mono")}`;
+  g.fillStyle = col("--faint"); g.strokeStyle = "#ffffff12"; g.lineWidth = 1;
+  for (let t = 0; t <= dur; t += stepS) {
+    const px = Math.round(x(t)) + .5;
+    g.beginPath(); g.moveTo(px, RULER - 8); g.lineTo(px, RULER); g.stroke();
+    g.fillText(`${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`, px + 4, 10);
+  }
+
   lanes.forEach((ln, r) => {
-    const y = 4 + r * lh;
+    const y = RULER + r * LH;
     for (const c of ln.items) {
-      const x0 = x(c.s), x1 = Math.max(x0 + 1, x(c.e));
-      if (c.it.kind === "transition") {
-        g.fillStyle = "#fff8";
-        g.fillRect(x0 - 2, y, 4, lh - 3);
-        continue;
+      const x0 = x(c.s), x1 = Math.max(x0 + 2, x(c.e)), cw = x1 - x0 - 1, ch = LH - 4;
+      if (c.it.kind === "transition") { g.fillStyle = "#ffffff55"; g.fillRect(x0 - 2, y + 2, 4, ch); continue; }
+      const isTitle = String(c.it.media || "").startsWith("ref:");
+      g.save();
+      g.beginPath(); g.roundRect(x0, y + 2, cw, ch, 6); g.clip();
+      g.fillStyle = ln.audio ? col("--audio") : isTitle ? col("--title") : col("--video");
+      g.fillRect(x0, y + 2, cw, ch);
+      if (!ln.audio && !isTitle) {
+        const tw = Math.round(ch * 16 / 9);               // filmstrip: one frame per tile
+        const span = c.e - c.s;
+        for (let tx = x0; tx < x1; tx += tw) {
+          const t = c.s + Math.min(span - .05, Math.max(0, ((tx + tw / 2 - x0) / (x1 - x0)) * span));
+          const img = thumb(Math.max(0, t));
+          if (img) g.drawImage(img, tx, y + 2, tw, ch);
+        }
       }
-      g.fillStyle = state.changed.has(c.id) ? col("--change")
-        : ln.kind === "Audio" ? col("--audio") : c.it.media?.startsWith?.("ref:") ? col("--title") : col("--video");
-      g.fillRect(x0, y, x1 - x0 - 1, lh - 3);
-      if (x1 - x0 > 40) {
-        g.fillStyle = "#fff";
-        g.save(); g.beginPath(); g.rect(x0, y, x1 - x0 - 4, lh); g.clip();
-        g.fillText(c.it.name || "", x0 + 4, y + lh / 2 + 1);
-        g.restore();
+      if (cw > 36) {
+        const gr = g.createLinearGradient(0, y + 2, 0, y + 20);
+        gr.addColorStop(0, "#000a"); gr.addColorStop(1, "#0000");
+        g.fillStyle = gr; g.fillRect(x0, y + 2, cw, 18);
+        g.fillStyle = "#fff"; g.font = "500 11px system-ui";
+        g.fillText(c.it.name || "", x0 + 6, y + 11, cw - 10);
+      }
+      g.restore();
+      if (state.changed.has(c.id)) {
+        g.strokeStyle = col("--change"); g.lineWidth = 2;
+        g.beginPath(); g.roundRect(x0 + 1, y + 3, cw - 2, ch - 2, 5); g.stroke();
       }
     }
   });
-  g.textBaseline = "middle";
-  const px = x(video.currentTime);
-  g.fillStyle = "#fff";
-  g.fillRect(px - 1, 0, 2, h);
+
+  // playhead: line + handle on the ruler; follow it while playing
+  const px = x(Math.min(video.currentTime, dur));
+  g.fillStyle = "#fff"; g.fillRect(px - .75, 0, 1.5, h);
+  g.beginPath(); g.roundRect(px - 5, 2, 10, 14, 3); g.fill();
+  if (!video.paused && !dragging) {
+    if (px < scroller.scrollLeft + 20 || px > scroller.scrollLeft + vw - 40) scroller.scrollLeft = Math.max(0, px - vw * .2);
+  }
 }
 
-new ResizeObserver(drawStrip).observe(strip);
+new ResizeObserver(redraw).observe(scroller);
+$("#zoom").addEventListener("input", (e) => {
+  const mid = (scroller.scrollLeft + scroller.clientWidth / 2) / strip.clientWidth;
+  zoom = Number(e.target.value);
+  drawStrip();
+  scroller.scrollLeft = mid * strip.clientWidth - scroller.clientWidth / 2;
+});
 
-// hover / drag shows the exact frame at once (a JPEG); release seeks the player
-let dragging = false, scrubT = -1, scrubBusy = false;
+// hover shows the exact frame at once (a JPEG); click or drag seeks the player
+let dragging = false, hovering = false, scrubT = -1, scrubBusy = false;
 const timeAt = (e) => {
   const r = strip.getBoundingClientRect();
   return Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * (state.tl?.duration || 0);
@@ -268,12 +337,11 @@ function preview(t) {
   scrubT = t;
   if (scrubBusy || !state.commit) return;
   scrubBusy = true;
-  const want = t;
-  const img = new Image();
+  const want = t, img = new Image();
   img.onload = img.onerror = () => {
     scrubBusy = false;
-    if (dragging && img.naturalWidth) { $("#scrub").src = img.src; $("#scrub").hidden = false; }
-    if (dragging && scrubT !== want) preview(scrubT);
+    if ((dragging || hovering) && img.naturalWidth) { $("#scrub").src = img.src; $("#scrub").hidden = false; }
+    if ((dragging || hovering) && scrubT !== want) preview(scrubT);
   };
   img.src = `/api/frame/${state.commit}?t=${want.toFixed(3)}`;
 }
@@ -286,10 +354,15 @@ strip.addEventListener("pointerdown", (e) => {
   preview(t);
 });
 strip.addEventListener("pointermove", (e) => {
-  if (!dragging) return;
+  if (!dragging && !video.paused) return;     // don't fight playback
+  hovering = !dragging;
   const t = timeAt(e);
-  $("#time").value = tc(t);
+  if (dragging) $("#time").value = tc(t);
   preview(t);
+});
+strip.addEventListener("pointerleave", () => {
+  hovering = false;
+  if (!dragging) $("#scrub").hidden = true;
 });
 strip.addEventListener("pointerup", (e) => {
   dragging = false;
@@ -369,7 +442,7 @@ async function pickCommit(h) {
   $("#subtitle").textContent = `${c.message} · ${short(h)}`;
   $("#dur").textContent = `/ ${tc(tlj.duration)}`;
   layout();
-  drawStrip();
+  redraw();
   renderDetail(c, tlj, diff);
   tag("");
   await player.load(h, video.currentTime || 0).catch((e) => showMsg(`Playback: ${e.message}`));
@@ -385,14 +458,13 @@ function renderDetail(c, tlj, diff) {
 
   if (c.conflicts?.length) {
     const tip = state.branches[state.branch] === c.hash;
-    kids.push(el("h3", {}, `${c.conflicts.length} decision${c.conflicts.length > 1 ? "s" : ""} to make`),
-      el("p", { class: "muted" }, tip
-        ? "The cut plays with this branch's choice for each one. Keep it, or take the other side."
+    kids.push(el("div", { class: "callout" }, el("strong", {}, `${c.conflicts.length} decision${c.conflicts.length > 1 ? "s" : ""} to make. `),
+      tip ? "The cut already plays with this branch's choice for each. Keep it, or take the other side."
         : "Decisions are made on the newest version of a branch."),
       el("ul", { class: "conflicts" }, c.conflicts.map((cf) => conflictRow(cf, items, tip))));
   }
   if (c.warnings?.length) {
-    kids.push(el("h3", {}, "Sync warnings"), el("ul", { class: "changes" }, c.warnings.map((w) =>
+    kids.push(el("div", { class: "section" }, "Sync warnings"), el("ul", { class: "changes" }, c.warnings.map((w) =>
       el("li", {}, el("span", { class: "what warn" },
         `${items[w.item]?.name || w.item} ${w.lost ? "lost what it was lined up with" : `drifted ${rat(w.drift).toFixed(2)}s`} (${w.side})`),
         el("button", { type: "button", onclick: () => player.seek(rat(w.at)) }, "Go")))));
@@ -401,13 +473,13 @@ function renderDetail(c, tlj, diff) {
   if (!diff) {
     kids.push(el("p", { class: "muted" }, "First version."));
   } else {
-    kids.push(el("h3", {}, "What changed"), el("p", { class: "muted" }, diff.summary || "no changes"));
+    kids.push(el("div", { class: "section" }, `What changed · ${diff.summary || "nothing"}`));
     const regions = diff.regions || [];
     if (regions.length) {
       kids.push(el("ul", { class: "changes" }, regions.slice(0, 300).map((r) =>
         el("li", {},
           el("span", { class: "what" }, el("span", { class: "kind" }, r.kind), r.what),
-          el("button", { type: "button", onclick: () => playChange(diff, r) }, "▶ Play the change")))));
+          el("button", { type: "button", class: "ghost", onclick: () => playChange(diff, r) }, "▶ Play change")))));
       if (regions.length > 300) kids.push(el("p", { class: "muted" }, `and ${regions.length - 300} more`));
     }
   }
@@ -416,15 +488,15 @@ function renderDetail(c, tlj, diff) {
 
 // before, then after: the same moment in both versions, with a little context
 async function playChange(diff, r) {
-  const pad = 1.5;
+  const pad = 1.5, cap = 8; // a long clip plays its first 8 s, not all of it
   try {
     if (r.before) {
       tag("BEFORE");
-      await player.range(diff.a, r.before.start - pad, r.before.end + pad);
+      await player.range(diff.a, r.before.start - pad, Math.min(r.before.end + pad, r.before.start + cap));
     }
     if (r.after) {
       tag("AFTER");
-      await player.range(diff.b, r.after.start - pad, r.after.end + pad);
+      await player.range(diff.b, r.after.start - pad, Math.min(r.after.end + pad, r.after.start + cap));
     }
   } finally {
     tag("");
@@ -452,8 +524,8 @@ function conflictRow(cf, items, tip) {
     invalid_combination: "both edits together leave nothing",
     meta: `both changed ${cf.field}`,
   }[cf.kind] || cf.kind;
-  const act = (choice, label) => el("button", {
-    type: "button", class: choice === "ours" ? "" : "", disabled: !tip,
+  const act = (choice, label, cls = "") => el("button", {
+    type: "button", class: cls, disabled: !tip,
     onclick: async (e) => {
       e.target.closest("li").querySelectorAll("button").forEach((b) => (b.disabled = true));
       try {
@@ -461,7 +533,8 @@ function conflictRow(cf, items, tip) {
         state.sig = "";
         await refresh();
       } catch (err) {
-        alertIn(e.target.closest("li"), err.message);
+        e.target.closest("li").querySelectorAll("button").forEach((b) => (b.disabled = false));
+        alertIn(e.target.closest("li"), `${err.message}. Decide the other one first, then come back to this.`);
       }
     },
   }, label);
@@ -474,7 +547,7 @@ function conflictRow(cf, items, tip) {
       el("span", {}, "before both"), el("code", {}, fmtVal(cf.base))),
     el("div", { class: "acts" },
       sp ? el("button", { type: "button", class: "ghost", onclick: () => { player.seek(Math.max(0, sp.start - 1)); video.play(); } }, "▶ Watch") : null,
-      act("ours", "Keep this branch's"), act("theirs", "Take merged-in"), act("base", "Use original")));
+      act("ours", "Keep this branch's", "primary"), act("theirs", "Take merged-in"), act("base", "Use original")));
 }
 
 function alertIn(node, text) {

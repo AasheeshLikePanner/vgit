@@ -19,13 +19,13 @@
   </nav>
 </aside>
 
-<main>
+<main id="center">
   <header id="bar">
     <div>
       <h1 id="title">Loading…</h1>
       <p id="subtitle" class="muted"></p>
     </div>
-    <button type="button" id="mergeBtn">Merge…</button>
+    <button type="button" id="mergeBtn" class="primary">Merge…</button>
   </header>
 
   <section id="stage" aria-label="Player">
@@ -35,22 +35,37 @@
       <div id="tag" hidden></div>
       <div id="msg" hidden></div>
     </div>
-    <div id="controls">
-      <button type="button" id="playBtn" aria-label="Play">▶</button>
-      <output id="time">00:00:00:00</output>
-      <span class="muted" id="dur"></span>
-    </div>
-    <canvas id="strip" aria-label="Timeline: click to jump, drag to scrub"></canvas>
   </section>
 
-  <div id="lower">
-    <section id="history" aria-labelledby="hHist">
-      <h2 id="hHist">History</h2>
-      <ol id="commits"></ol>
-    </section>
-    <section id="detail" aria-live="polite"></section>
+  <div id="transport">
+    <div class="tc"><output id="time">00:00:00:00</output> <span id="dur"></span></div>
+    <div class="play">
+      <button type="button" class="ghost icon" id="prevBtn" aria-label="Previous frame">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 3v10M13 3 6 8l7 5z" fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg></button>
+      <button type="button" id="playBtn" aria-label="Play">
+        <svg viewBox="0 0 16 16" aria-hidden="true" class="i-play"><path d="M4.5 2.8v10.4L13 8z" fill="currentColor"/></svg>
+        <svg viewBox="0 0 16 16" aria-hidden="true" class="i-pause"><path d="M4 3h3v10H4zM9 3h3v10H9z" fill="currentColor"/></svg></button>
+      <button type="button" class="ghost icon" id="nextBtn" aria-label="Next frame">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M12 3v10M3 3l7 5-7 5z" fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg></button>
+    </div>
+    <label class="zoom"><span class="sr">Timeline zoom</span>
+      <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M10.5 10.5 14 14" stroke="currentColor" stroke-width="1.4"/></svg>
+      <input type="range" id="zoom" min="1" max="12" step="0.25" value="1"></label>
   </div>
 </main>
+
+<aside id="panel">
+  <section id="history" aria-labelledby="hHist">
+    <h2 id="hHist">History</h2>
+    <ol id="commits"></ol>
+  </section>
+  <section id="detail" aria-live="polite"></section>
+</aside>
+
+<section id="tl" aria-label="Timeline">
+  <div id="heads"></div>
+  <div id="scroller"><canvas id="strip" aria-label="Timeline: hover to preview a frame, click to jump, drag to scrub"></canvas></div>
+</section>
 
 <dialog id="mergeDlg" closedby="any" aria-labelledby="mergeTitle">
   <form method="dialog" id="mergeForm">
@@ -61,7 +76,7 @@
     <p class="err" hidden></p>
     <menu>
       <button type="submit" value="cancel" formnovalidate class="ghost">Cancel</button>
-      <button type="submit" value="ok" autofocus>Merge</button>
+      <button type="submit" value="ok" class="primary" autofocus>Merge</button>
     </menu>
   </form>
 </dialog>
@@ -74,7 +89,7 @@
     <p class="err" hidden></p>
     <menu>
       <button type="submit" value="cancel" formnovalidate class="ghost">Cancel</button>
-      <button type="submit" value="ok">Create</button>
+      <button type="submit" value="ok" class="primary">Create</button>
     </menu>
   </form>
 </dialog>
