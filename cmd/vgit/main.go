@@ -65,7 +65,7 @@ func main() {
 		pprof.StartCPUProfile(f)
 		defer pprof.StopCPUProfile()
 	}
-	if err := run(os.Args[1], os.Args[2:]); err != nil {
+	if err := tl.Safe(func() error { return run(os.Args[1], os.Args[2:]) }); err != nil {
 		pprof.StopCPUProfile()
 		fmt.Fprintln(os.Stderr, "vgit:", err)
 		os.Exit(1)
@@ -212,7 +212,15 @@ func run(cmd string, args []string) error {
 			return err
 		}
 		names := refNames(r)
-		out(*asJSON, cs, func() {
+		type entry struct {
+			Hash store.Hash `json:"hash"`
+			*store.Commit
+		}
+		js := []entry{}
+		for _, c := range cs {
+			js = append(js, entry{c.Hash, c})
+		}
+		out(*asJSON, js, func() {
 			for _, c := range cs {
 				tag := ""
 				if ns := names[c.Hash]; len(ns) > 0 {

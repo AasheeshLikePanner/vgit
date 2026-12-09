@@ -226,7 +226,7 @@ func (r *Renderer) source(id tl.MediaID, video bool) (path string, still bool, o
 	if err != nil {
 		return "", false, false
 	}
-	go r.Proxies.Ensure(context.Background(), id)
+	go tl.Safe(func() error { _, _, err := r.Proxies.Ensure(context.Background(), id); return err })
 	return src, still, true
 }
 
@@ -325,7 +325,7 @@ func (r *Renderer) Render(ctx context.Context, p *Piece) (string, error) {
 		f = &flight{done: make(chan struct{}), cancel: cancel}
 		r.inflight[out] = f
 		go func() {
-			f.err = r.run(fctx, p, out)
+			f.err = tl.Safe(func() error { return r.run(fctx, p, out) })
 			cancel()
 			r.mu.Lock()
 			delete(r.inflight, out)

@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"math/bits"
+	"os"
+	"runtime/debug"
 	"strconv"
 	"strings"
 )
@@ -17,6 +19,20 @@ type Rat struct{ N, D int64 }
 var ErrOverflow = errors.New("vgit: rational overflow")
 
 // Try runs f and converts an ErrOverflow panic into an error.
+// Safe runs f and turns any panic into an error, so one bad input can never
+// take a process (or a server) down.
+func Safe(f func() error) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("internal error: %v", r)
+			if os.Getenv("VGIT_DEBUG") != "" {
+				os.Stderr.Write(debug.Stack())
+			}
+		}
+	}()
+	return f()
+}
+
 func Try(f func()) (err error) {
 	defer func() {
 		if r := recover(); r != nil {

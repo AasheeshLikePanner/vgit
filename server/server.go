@@ -69,7 +69,9 @@ func (s *Server) guard(next http.Handler) http.Handler {
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 32<<20)
-		next.ServeHTTP(w, r)
+		if err := tl.Safe(func() error { next.ServeHTTP(w, r); return nil }); err != nil {
+			fail(w, http.StatusInternalServerError, "%v", err) // ponytail: no-op if headers already went out
+		}
 	})
 }
 
@@ -241,7 +243,7 @@ func (s *Server) frame(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sec, err := strconv.ParseFloat(revOr(r, "t", "0"), 64)
-	if err != nil || sec < 0 || sec > 1e7 {
+	if err != nil || !(sec >= 0 && sec <= 1e7) { // also rejects NaN
 		fail(w, http.StatusBadRequest, "t must be seconds")
 		return
 	}

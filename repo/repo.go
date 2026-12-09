@@ -387,6 +387,9 @@ type MergeResult struct {
 // conflicts included, as data on the commit. Provisional values are ours,
 // so the merged timeline always plays.
 func (r *Repo) Merge(rev, branch, msg string) (*MergeResult, error) {
+	if rev == "" {
+		return nil, errors.New("merge what? name a branch, label or commit")
+	}
 	if branch == "" {
 		var err error
 		if branch, _, err = r.S.Head(); err != nil {

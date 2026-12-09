@@ -324,7 +324,8 @@ func importTimeline(top imp, prev *tl.Timeline, mf MediaFunc) (*tl.Timeline, err
 		}
 		var vm vgitMeta
 		into(tr.sub("metadata")["vgit"], &vm)
-		if vm.Lane != nil && *vm.Lane > -1000 && *vm.Lane < 1000 {
+		// tracks may share a lane (packed overlaps), but only one is the storyline
+		if vm.Lane != nil && *vm.Lane > -1000 && *vm.Lane < 1000 && !(*vm.Lane == 0 && story >= 0) {
 			lanes[i] = *vm.Lane
 			if *vm.Lane == 0 && story < 0 {
 				story = i
@@ -860,9 +861,22 @@ func Export(t *tl.Timeline) ([]byte, error) {
 	}
 
 	byLane := map[int][]tl.ItemID{}
+	spare := 1 // lane 0 is the storyline: anything else stored there goes above every lane
+	for l := range t.Lanes {
+		spare = max(spare, l+1)
+	}
+	for _, it := range t.Items {
+		if it.Anchor != nil {
+			spare = max(spare, it.Anchor.Lane+1)
+		}
+	}
 	for _, id := range t.SortedIDs() {
 		if a := t.Items[id].Anchor; a != nil {
-			byLane[a.Lane] = append(byLane[a.Lane], id)
+			l := a.Lane
+			if l == 0 {
+				l = spare
+			}
+			byLane[l] = append(byLane[l], id)
 		}
 	}
 	laneSet := map[int]bool{0: true}

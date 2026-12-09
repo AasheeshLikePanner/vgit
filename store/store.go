@@ -471,16 +471,20 @@ func (s *Store) loadIndex() {
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 1<<20), 64<<20)
 	for sc.Scan() {
-		var l idxLine
-		if json.Unmarshal(sc.Bytes(), &l) != nil || l.H == "" {
-			continue // torn tail after a crash: ignore, objects are the truth
+		// one entry per line; a line may also hold several entries (indexes
+		// written before entries ended in a newline)
+		d := json.NewDecoder(bytes.NewReader(sc.Bytes()))
+		for {
+			var l idxLine
+			if d.Decode(&l) != nil {
+				break // torn tail after a crash: ignore, objects are the truth
+			}
+			c := l.C
+			c.Hash = l.H
+			if l.H != "" && sum(tl.Canon(&c)) == l.H {
+				s.index[l.H] = &c
+			}
 		}
-		c := l.C
-		c.Hash = l.H
-		if sum(tl.Canon(&c)) != l.H {
-			continue
-		}
-		s.index[l.H] = &c
 	}
 }
 
@@ -496,7 +500,7 @@ func (s *Store) indexAdd(c *Commit) error {
 		return err
 	}
 	defer f.Close()
-	line := tl.Canon(idxLine{c.Hash, *c})
+	line := append(tl.Canon(idxLine{c.Hash, *c}), '\n')
 	if _, err := f.Write(line); err != nil {
 		return err
 	}
@@ -513,7 +517,11 @@ func (s *Store) commit(h Hash) (*Commit, error) {
 	if c != nil {
 		return c, nil
 	}
-	return s.ReadCommit(h)
+	c, err := s.ReadCommit(h)
+	if err == nil {
+		s.indexAdd(c) // self-heal a lost or torn index; best effort
+	}
+	return c, err
 }
 
 // Log walks first-and-merge parents newest first (by time, then hash), at
@@ -798,6 +806,19 @@ func (s *Store) resolveBase(rev string) (Hash, error) {
 			if _, err := s.ReadCommit(Hash(rev)); err == nil {
 				return Hash(rev), nil
 			}
+		}
+		// not in the index (lost or torn): walk everything reachable
+		s.Reachable(func(c *Commit) bool {
+			if strings.HasPrefix(string(c.Hash), rev) {
+				match = append(match, c.Hash)
+			}
+			return len(match) > 1
+		})
+		if len(match) == 1 {
+			return match[0], nil
+		}
+		if len(match) > 1 {
+			return "", fmt.Errorf("%q is ambiguous", rev)
 		}
 	}
 	return "", fmt.Errorf("unknown revision %q", rev)
