@@ -127,7 +127,9 @@ What makes UI look like slop, which we never do:
 
 ## Status
 
-Built: the layout above, ruler, track heads (V1, V2, A1…), filmstrip clips, amber outline on changed clips, zoom, frame stepping, hover/drag frame preview, play-the-change (each side capped at 8 s), merge and conflict decisions. Still open: waveforms on audio clips, J/K/L and I/O keys, the BEFORE/AFTER blur crossfade, and the `/emil:review-animations` and `/emil:break-ui` passes.
+Built and checked in a browser: the layout above, ruler, track heads, filmstrip clips, audio waveforms (`/api/waveform`), amber outline on changed clips, zoom, frame stepping, hover and drag frame preview, play-the-change (each side capped at 8 s, BEFORE→AFTER blur swap), J/K/L shuttle, I/O range marks (`\` plays the range, `X` clears), merge and conflict decisions.
+
+Reviewed with Emil's `review-animations` and `break-ui` standards. `break-ui` ran against a real worst-case repo (1,500 clips; long, emoji, Arabic, CJK and one-letter names; a 90-character branch name) and the fixes are in. Not run: `fix-layout-shift` (needs its recorder), and Safari/Firefox.
 
 ## Done means
 

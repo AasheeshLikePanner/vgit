@@ -176,9 +176,13 @@ function showMsg(t) {
 }
 
 function tag(t) {
-  $("#tag").hidden = !t;
-  $("#tag").textContent = t || "";
-  $("#tag").classList.toggle("after", t === "AFTER");
+  const e = $("#tag");
+  const set = () => { e.textContent = t || ""; e.classList.toggle("after", t === "AFTER"); e.classList.remove("swap"); };
+  if (t && !e.hidden && e.textContent !== t) {   // BEFORE -> AFTER: blur bridges the two states
+    e.classList.add("swap");
+    setTimeout(set, 110);
+  } else set();
+  e.hidden = !t;
 }
 
 $("#playBtn").addEventListener("click", () => (video.paused ? video.play() : video.pause()));
@@ -199,14 +203,16 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
-// ---------- timeline: ruler, track heads, filmstrip clips, playhead ----------
+// ---------- timeline: ruler, track heads, filmstrip + waveform clips, playhead ----------
+// The canvas is only as wide as the viewport and draws at the scroll offset, so zoom
+// never makes a huge canvas, and only clips on screen are drawn (1,000+ items stay fast).
 
-const strip = $("#strip"), scroller = $("#scroller");
+const strip = $("#strip"), scroller = $("#scroller"), inner = $("#inner");
 const RULER = 24, LH = 38;
 let lanes = [], zoom = 1, raf = 0;
 const redraw = () => raf || (raf = requestAnimationFrame(() => { raf = 0; drawStrip(); }));
-
 const laneName = (l) => (l < 0 ? `A${-l}` : `V${l + 1}`);
+const fullW = () => Math.max(scroller.clientWidth, scroller.clientWidth * zoom);
 
 function layout() {
   const t = state.tl;
@@ -225,52 +231,69 @@ function layout() {
   $("#heads").replaceChildren(...lanes.map((l) => el("div", {}, laneName(l.lane))));
 }
 
-// thumbnails come from the frame endpoint; two at a time, cached
-const thumbs = new Map(), queue = [];
-let loading = 0;
-function thumb(t) {
-  const key = `${state.commit}:${t.toFixed(1)}`;
-  const hit = thumbs.get(key);
-  if (hit) return hit.complete && hit.naturalWidth ? hit : null;
-  const img = new Image();
-  thumbs.set(key, img);
-  queue.push([img, `/api/frame/${state.commit}?t=${t.toFixed(1)}`]);
-  pumpThumbs();
+// thumbnails and waveforms load through one small queue; caches are bounded
+const cache = new Map(), jobs = [];
+let running = 0;
+function fetchJob(key, load) {
+  if (cache.has(key)) return cache.get(key);
+  cache.set(key, null);
+  for (const k of cache.keys()) { if (cache.size <= 600) break; cache.delete(k); } // oldest first
+  jobs.push({ key, load });
+  runJobs();
   return null;
 }
-function pumpThumbs() {
-  while (loading < 2 && queue.length) {
-    const [img, src] = queue.shift();
-    loading++;
-    img.onload = img.onerror = () => { loading--; redraw(); pumpThumbs(); };
-    img.src = src;
+function runJobs() {
+  while (running < 3 && jobs.length) {
+    const { key, load } = jobs.shift();
+    running++;
+    load().then((v) => cache.set(key, v), () => cache.set(key, false)).finally(() => { running--; redraw(); runJobs(); });
   }
 }
+const thumb = (t) => fetchJob(`t:${state.commit}:${t.toFixed(1)}`, () => new Promise((res, rej) => {
+  const img = new Image();
+  img.onload = () => res(img); img.onerror = rej;
+  img.src = `/api/frame/${state.commit}?t=${t.toFixed(1)}`;
+}));
+const peaks = (id, n) => fetchJob(`p:${state.commit}:${id}`, async () => {
+  const r = await fetch(`/api/waveform/${state.commit}?item=${encodeURIComponent(id)}&n=${n}`);
+  if (!r.ok) throw new Error("no audio");
+  return new Uint8Array(await r.arrayBuffer());
+});
 
 function drawStrip() {
   const dur = state.tl?.duration || 0;
-  const vw = scroller.clientWidth, w = Math.max(vw, vw * zoom);
+  const vw = scroller.clientWidth, w = fullW(), sl = scroller.scrollLeft;
   const h = RULER + Math.max(1, lanes.length) * LH + 6;
-  strip.style.width = `${w}px`; strip.style.height = `${h}px`;
+  inner.style.width = `${w}px`; inner.style.height = `${h}px`;
+  strip.style.width = `${vw}px`; strip.style.height = `${h}px`;
   const dpr = devicePixelRatio || 1;
-  if (strip.width !== Math.round(w * dpr) || strip.height !== Math.round(h * dpr)) {
-    strip.width = Math.round(w * dpr); strip.height = Math.round(h * dpr);
+  if (strip.width !== Math.round(vw * dpr) || strip.height !== Math.round(h * dpr)) {
+    strip.width = Math.round(vw * dpr); strip.height = Math.round(h * dpr);
   }
   const g = strip.getContext("2d");
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
-  g.clearRect(0, 0, w, h);
+  g.clearRect(0, 0, vw, h);
   if (!dur) return;
   const css = getComputedStyle(document.documentElement);
   const col = (n) => css.getPropertyValue(n).trim();
-  const x = (s) => (s / dur) * w;
+  const x = (s) => (s / dur) * w - sl;           // screen x of a time
   g.textBaseline = "middle";
 
+  // marked range (I / O)
+  if (state.markIn != null || state.markOut != null) {
+    const a = x(state.markIn ?? 0), b = x(state.markOut ?? dur);
+    g.fillStyle = "#ffffff14"; g.fillRect(a, 0, b - a, h);
+    g.fillStyle = "#fff";
+    if (state.markIn != null) g.fillRect(a, 0, 1.5, RULER);
+    if (state.markOut != null) g.fillRect(b - 1.5, 0, 1.5, RULER);
+  }
+
   // ruler
-  const steps = [1, 2, 5, 10, 15, 30, 60, 120, 300];
-  const stepS = steps.find((v) => x(v) >= 72) || 600;
+  const steps = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800, 3600];
+  const stepS = steps.find((v) => (v / dur) * w >= 72) || 7200;
   g.font = `10px ${col("--mono")}`;
   g.fillStyle = col("--faint"); g.strokeStyle = "#ffffff12"; g.lineWidth = 1;
-  for (let t = 0; t <= dur; t += stepS) {
+  for (let t = Math.floor(Math.max(0, (sl / w) * dur) / stepS) * stepS; t <= dur && x(t) < vw; t += stepS) {
     const px = Math.round(x(t)) + .5;
     g.beginPath(); g.moveTo(px, RULER - 8); g.lineTo(px, RULER); g.stroke();
     g.fillText(`${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`, px + 4, 10);
@@ -279,20 +302,35 @@ function drawStrip() {
   lanes.forEach((ln, r) => {
     const y = RULER + r * LH;
     for (const c of ln.items) {
-      const x0 = x(c.s), x1 = Math.max(x0 + 2, x(c.e)), cw = x1 - x0 - 1, ch = LH - 4;
+      const x0 = x(c.s), x1 = Math.max(x0 + 2, x(c.e));
+      if (x1 < -4 || x0 > vw + 4) continue;       // off screen: skip
+      const cw = x1 - x0 - 1, ch = LH - 4;
       if (c.it.kind === "transition") { g.fillStyle = "#ffffff55"; g.fillRect(x0 - 2, y + 2, 4, ch); continue; }
       const isTitle = String(c.it.media || "").startsWith("ref:");
       g.save();
       g.beginPath(); g.roundRect(x0, y + 2, cw, ch, 6); g.clip();
       g.fillStyle = ln.audio ? col("--audio") : isTitle ? col("--title") : col("--video");
       g.fillRect(x0, y + 2, cw, ch);
-      if (!ln.audio && !isTitle) {
-        const tw = Math.round(ch * 16 / 9);               // filmstrip: one frame per tile
-        const span = c.e - c.s;
-        for (let tx = x0; tx < x1; tx += tw) {
+      const span = c.e - c.s;
+      if (!ln.audio && !isTitle && cw > 12) {
+        const tw = Math.round(ch * 16 / 9);         // filmstrip: one frame per tile, visible tiles only
+        for (let tx = x0 + Math.floor(Math.max(0, -x0) / tw) * tw; tx < Math.min(x1, vw); tx += tw) {
           const t = c.s + Math.min(span - .05, Math.max(0, ((tx + tw / 2 - x0) / (x1 - x0)) * span));
           const img = thumb(Math.max(0, t));
           if (img) g.drawImage(img, tx, y + 2, tw, ch);
+        }
+      }
+      if (ln.audio && cw > 8) {
+        const n = Math.max(16, Math.min(1500, Math.round(span * 20)));
+        const pk = peaks(c.id, n);
+        if (pk) {
+          g.fillStyle = col("--good");
+          const mid = y + 2 + ch / 2;
+          for (let px = Math.max(x0, 0); px < Math.min(x1, vw); px += 2) {
+            const v = Math.sqrt(pk[Math.min(n - 1, Math.floor(((px - x0) / (x1 - x0)) * n))] / 255); // sqrt: quiet audio stays readable
+            const bh = Math.max(1, v * (ch - 4));
+            g.fillRect(px, mid - bh / 2, 1.2, bh);
+          }
         }
       }
       if (cw > 36) {
@@ -300,7 +338,7 @@ function drawStrip() {
         gr.addColorStop(0, "#000a"); gr.addColorStop(1, "#0000");
         g.fillStyle = gr; g.fillRect(x0, y + 2, cw, 18);
         g.fillStyle = "#fff"; g.font = "500 11px system-ui";
-        g.fillText(c.it.name || "", x0 + 6, y + 11, cw - 10);
+        g.fillText(c.it.name || "", Math.max(x0, 0) + 6, y + 11, Math.max(0, Math.min(x1, vw) - Math.max(x0, 0) - 10));
       }
       g.restore();
       if (state.changed.has(c.id)) {
@@ -314,24 +352,25 @@ function drawStrip() {
   const px = x(Math.min(video.currentTime, dur));
   g.fillStyle = "#fff"; g.fillRect(px - .75, 0, 1.5, h);
   g.beginPath(); g.roundRect(px - 5, 2, 10, 14, 3); g.fill();
-  if (!video.paused && !dragging) {
-    if (px < scroller.scrollLeft + 20 || px > scroller.scrollLeft + vw - 40) scroller.scrollLeft = Math.max(0, px - vw * .2);
-  }
+  if (!video.paused && !dragging && (px < 20 || px > vw - 40)) scroller.scrollLeft = Math.max(0, sl + px - vw * .2);
 }
 
 new ResizeObserver(redraw).observe(scroller);
+scroller.addEventListener("scroll", redraw, { passive: true });
 $("#zoom").addEventListener("input", (e) => {
-  const mid = (scroller.scrollLeft + scroller.clientWidth / 2) / strip.clientWidth;
+  const mid = (scroller.scrollLeft + scroller.clientWidth / 2) / fullW();
   zoom = Number(e.target.value);
+  inner.style.width = `${fullW()}px`;            // widen first so scrollLeft can move
+  scroller.scrollLeft = mid * fullW() - scroller.clientWidth / 2;
   drawStrip();
-  scroller.scrollLeft = mid * strip.clientWidth - scroller.clientWidth / 2;
 });
 
 // hover shows the exact frame at once (a JPEG); click or drag seeks the player
 let dragging = false, hovering = false, scrubT = -1, scrubBusy = false;
 const timeAt = (e) => {
   const r = strip.getBoundingClientRect();
-  return Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * (state.tl?.duration || 0);
+  const f = Math.max(0, Math.min(1, (e.clientX - r.left + scroller.scrollLeft) / fullW()));
+  return f * (state.tl?.duration || 0);
 };
 function preview(t) {
   scrubT = t;
@@ -370,6 +409,32 @@ strip.addEventListener("pointerup", (e) => {
   video.addEventListener("seeked", () => { $("#scrub").hidden = true; }, { once: true });
 });
 
+// keys (instant: no animation on keyboard actions). J/K/L shuttle, I/O mark a range, \ plays it.
+let shuttle = 0, shuttleTimer = 0;
+function setShuttle(dir) {
+  clearInterval(shuttleTimer);
+  shuttle = dir;
+  if (dir < 0) {                                  // browsers can't play backwards: step back
+    video.pause();
+    shuttleTimer = setInterval(() => player.seek(video.currentTime + dir * 0.1 * Math.abs(dir)), 100);
+  } else if (dir > 0) { video.playbackRate = dir; video.play(); }
+  else { video.playbackRate = 1; video.pause(); }
+}
+document.addEventListener("keydown", (e) => {
+  if (e.target.closest("input, select, textarea, dialog") || e.metaKey || e.ctrlKey || e.altKey) return;
+  const k = e.key.toLowerCase();
+  if (k === "k") setShuttle(0);
+  else if (k === "l") setShuttle(shuttle > 0 ? Math.min(shuttle * 2, 4) : 1);
+  else if (k === "j") setShuttle(shuttle < 0 ? Math.max(shuttle * 2, -4) : -1);
+  else if (k === "i") { state.markIn = video.currentTime; redraw(); }
+  else if (k === "o") { state.markOut = video.currentTime; redraw(); }
+  else if (k === "x") { state.markIn = state.markOut = null; redraw(); }
+  else if (e.key === "\\" && state.markIn != null) {
+    e.preventDefault();
+    player.range(state.commit, state.markIn, state.markOut ?? state.tl.duration);
+  }
+});
+
 // ---------- branches, history, detail ----------
 
 async function refresh() {
@@ -396,7 +461,7 @@ function renderSide() {
     el("li", {
       tabindex: 0, "aria-current": String(b === state.branch),
       onclick: () => pickBranch(b), onkeydown: (e) => e.key === "Enter" && pickBranch(b),
-    }, el("span", {}, b), el("small", {}, short(state.branches[b]).slice(0, 7)))));
+    }, el("span", { title: b }, b), el("small", {}, short(state.branches[b]).slice(0, 7)))));
   $("#labels").replaceChildren(...Object.keys(state.labels).sort().map((l) =>
     el("li", { tabindex: 0, onclick: () => pickCommit(state.labels[l]) }, el("span", {}, `🏷 ${l}`))));
   if (!Object.keys(state.labels).length) $("#labels").append(el("li", { class: "muted" }, "none"));
@@ -414,14 +479,15 @@ async function loadLog(selectTip) {
   const refs = {};
   for (const [b, h] of Object.entries(state.branches)) (refs[h] ||= []).push(b);
   for (const [l, h] of Object.entries(state.labels)) (refs[h] ||= []).push(`🏷 ${l}`);
+  if (!state.log.length) { $("#commits").replaceChildren(el("li", { class: "empty" }, "No versions on this branch yet.")); return; }
   $("#commits").replaceChildren(...state.log.map((c) =>
     el("li", {
       tabindex: 0, "data-h": c.hash, "aria-current": String(c.hash === state.commit),
       onclick: () => pickCommit(c.hash), onkeydown: (e) => e.key === "Enter" && pickCommit(c.hash),
     },
-    el("span", { class: "msg" }, c.message, c.conflicts?.length ? el("span", { class: "badge" }, ` ${c.conflicts.length} ` ) : null),
+    el("span", { class: "msg", title: c.message }, c.message, c.conflicts?.length ? el("span", { class: "badge" }, ` ${c.conflicts.length} ` ) : null),
     el("span", { class: "meta" }, `${c.author} · ${ago(c.time)} · ${short(c.hash).slice(0, 7)} `,
-      refs[c.hash] ? el("span", { class: "refs" }, refs[c.hash].join(", ")) : null))));
+      refs[c.hash] ? el("span", { class: "refs", title: refs[c.hash].join(", ") }, refs[c.hash][0] + (refs[c.hash].length > 1 ? ` +${refs[c.hash].length - 1}` : "")) : null))));
   if (selectTip && state.log.length) await pickCommit(state.log[0].hash);
 }
 
@@ -478,7 +544,7 @@ function renderDetail(c, tlj, diff) {
     if (regions.length) {
       kids.push(el("ul", { class: "changes" }, regions.slice(0, 300).map((r) =>
         el("li", {},
-          el("span", { class: "what" }, el("span", { class: "kind" }, r.kind), r.what),
+          el("span", { class: "what", title: r.what }, el("span", { class: "kind" }, r.kind), r.what),
           el("button", { type: "button", class: "ghost", onclick: () => playChange(diff, r) }, "▶ Play change")))));
       if (regions.length > 300) kids.push(el("p", { class: "muted" }, `and ${regions.length - 300} more`));
     }

@@ -710,3 +710,51 @@ func (r *Registry) IDs() []tl.MediaID {
 	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
 	return ids
 }
+
+var mediaExt = map[string]bool{".mov": true, ".mp4": true, ".m4v": true, ".mxf": true, ".avi": true, ".mkv": true,
+	".webm": true, ".mp3": true, ".wav": true, ".aif": true, ".aiff": true, ".m4a": true, ".flac": true, ".r3d": true, ".braw": true}
+
+// RelinkNew finds files for ids this machine has never seen (a repository
+// cloned from elsewhere has footage no one registered here). Without a
+// stored hash the only proof is the content id, so each candidate media file
+// is hashed once; r.ID caches by path, size and mtime, so repeat runs are cheap.
+func (r *Registry) RelinkNew(want []tl.MediaID, dirs ...string) (map[tl.MediaID]string, error) {
+	need := map[tl.MediaID]bool{}
+	for _, id := range want {
+		if strings.HasPrefix(string(id), "sha256:") {
+			need[id] = true
+		}
+	}
+	found := map[tl.MediaID]string{}
+	for _, d := range dirs {
+		err := filepath.WalkDir(d, func(p string, de os.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			if de.IsDir() {
+				if p != d && strings.HasPrefix(de.Name(), ".") {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if len(need) == 0 {
+				return filepath.SkipAll
+			}
+			if !mediaExt[strings.ToLower(filepath.Ext(p))] {
+				return nil
+			}
+			id := r.ID(p)
+			if need[id] {
+				if _, err := r.Add(p); err == nil {
+					found[id] = p
+					delete(need, id)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return found, err
+		}
+	}
+	return found, nil
+}

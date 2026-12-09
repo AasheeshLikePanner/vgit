@@ -717,3 +717,66 @@ func TrimCache(dir string, max int64) (int64, error) {
 	}
 	return freed, nil
 }
+
+// Peaks returns n loudness values (0..1) across one item's audio, for
+// drawing a waveform on the timeline. The result is cached on disk.
+func (r *Renderer) Peaks(ctx context.Context, t *tl.Timeline, id tl.ItemID, n int) ([]byte, error) {
+	it := t.Items[id]
+	if it == nil || it.Media == "" || it.Kind == tl.KTransition {
+		return nil, fmt.Errorf("item %s has no audio", id)
+	}
+	if n < 8 || n > 2000 {
+		return nil, fmt.Errorf("n must be 8..2000")
+	}
+	pr, _ := r.Proxies.Probe(ctx, it.Media)
+	if pr != nil && !pr.Audio {
+		return nil, fmt.Errorf("item %s has no audio", id)
+	}
+	path, _, ok := r.source(it.Media, false)
+	if !ok {
+		return nil, fmt.Errorf("media of %s is offline", id)
+	}
+	start := fileTime(it.In.Sub(mediaStart(t.Media[it.Media])), pr).Float()
+	dur := it.Dur().Float()
+	if !(dur > 0) {
+		return nil, fmt.Errorf("item %s is empty", id)
+	}
+	sum := sha256.Sum256([]byte(fmt.Sprintf("pk1|%s|%.6f|%.6f|%d", path, start, dur, n)))
+	cache := filepath.Join(r.Dir, hex.EncodeToString(sum[:8])+".pk")
+	if b, err := os.ReadFile(cache); err == nil && len(b) == n {
+		touch(cache)
+		return b, nil
+	}
+	r.sem <- struct{}{}
+	defer func() { <-r.sem }()
+	var out, stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, "ffmpeg", "-hide_banner", "-loglevel", "error", "-ss", fmt.Sprintf("%.6f", start),
+		"-t", fmt.Sprintf("%.6f", dur), "-i", path, "-vn", "-ac", "1", "-ar", "8000", "-f", "s16le", "-")
+	debugCmd(cmd)
+	cmd.Stdout, cmd.Stderr = &out, &stderr
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("waveform: %v: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	raw := out.Bytes()
+	samples := len(raw) / 2
+	peaks := make([]byte, n)
+	for i := 0; i < n && samples > 0; i++ {
+		lo, hi := i*samples/n, (i+1)*samples/n
+		if hi <= lo {
+			hi = lo + 1
+		}
+		var m int
+		for j := lo; j < hi && j < samples; j++ {
+			v := int(int16(uint16(raw[2*j]) | uint16(raw[2*j+1])<<8))
+			if v < 0 {
+				v = -v
+			}
+			if v > m {
+				m = v
+			}
+		}
+		peaks[i] = byte(m * 255 / 32768)
+	}
+	os.WriteFile(cache, peaks, 0o644)
+	return peaks, nil
+}

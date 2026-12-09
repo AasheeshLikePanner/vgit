@@ -445,7 +445,26 @@ func run(cmd string, args []string) error {
 				offline = append(offline, id)
 			}
 		}
-		if len(offline) == 0 {
+		// footage that versions use but this machine never registered (a clone)
+		_, tips, _ := r.Branches()
+		seen := map[tl.MediaID]bool{}
+		for _, id := range offline {
+			seen[id] = true
+		}
+		var unknown []tl.MediaID
+		for _, h := range tips {
+			t, _, err := r.Load(string(h))
+			if err != nil {
+				continue
+			}
+			for id := range t.Media {
+				if !seen[id] && r.Media.Entry(id) == nil && strings.HasPrefix(string(id), "sha256:") {
+					seen[id] = true
+					unknown = append(unknown, id)
+				}
+			}
+		}
+		if len(offline)+len(unknown) == 0 {
 			fmt.Println("all footage is online")
 			return nil
 		}
@@ -453,6 +472,16 @@ func run(cmd string, args []string) error {
 		if err != nil {
 			return err
 		}
+		if len(unknown) > 0 {
+			more, err := r.Media.RelinkNew(unknown, pos...)
+			if err != nil {
+				return err
+			}
+			for id, p := range more {
+				found[id] = p
+			}
+		}
+		offline = append(offline, unknown...)
 		if err := r.Media.Save(); err != nil {
 			return err
 		}

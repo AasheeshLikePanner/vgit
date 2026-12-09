@@ -50,6 +50,7 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("GET /api/diff", s.diff)
 	m.HandleFunc("GET /api/play/{rev}/{file}", s.play)
 	m.HandleFunc("GET /api/frame/{rev}", s.frame)
+	m.HandleFunc("GET /api/waveform/{rev}", s.waveform)
 	m.HandleFunc("POST /api/apply", s.apply)
 	m.HandleFunc("POST /api/merge", s.merge)
 	m.HandleFunc("POST /api/resolve", s.resolve)
@@ -272,6 +273,30 @@ func (s *Server) frame(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "image/jpeg")
+	w.Write(b)
+}
+
+// waveform serves n loudness bytes (0..255) for one item's audio.
+func (s *Server) waveform(w http.ResponseWriter, r *http.Request) {
+	t, c, err := s.R.Load(r.PathValue("rev"))
+	if err != nil {
+		s.failErr(w, err)
+		return
+	}
+	n, err := strconv.Atoi(revOr(r, "n", "200"))
+	if err != nil {
+		fail(w, http.StatusBadRequest, "n must be a number")
+		return
+	}
+	b, err := s.Play.Peaks(r.Context(), t, tl.ItemID(r.URL.Query().Get("item")), n)
+	if err != nil {
+		fail(w, http.StatusNotFound, "%v", err)
+		return
+	}
+	if string(c.Hash) == r.PathValue("rev") {
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Write(b)
 }
 
