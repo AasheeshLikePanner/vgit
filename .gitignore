@@ -1,0 +1,4 @@
+.vgit/
+*.test
+/bin/
+/vgit

@@ -1,0 +1,299 @@
+package timeline
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"sort"
+	"strings"
+)
+
+// Change is one editorial operation between two timelines.
+type Change struct {
+	Kind  string          `json:"kind"` // insert delete trim_in trim_out move set anchor rename media_swap
+	Item  ItemID          `json:"item"`
+	Name  string          `json:"name,omitempty"`
+	Field string          `json:"field,omitempty"`
+	Old   json.RawMessage `json:"old,omitempty"`
+	New   json.RawMessage `json:"new,omitempty"`
+	// Ripple is how much the item's length changed. Every storyline item
+	// after it shifted by this much.
+	Ripple Rat `json:"ripple"`
+	// At is the item's start on the timeline in the new version (or the old
+	// version for deletes): where to point a "play the change" preview.
+	At Rat `json:"at"`
+}
+
+func cell(it *Item, f string) []byte {
+	switch f {
+	case "kind":
+		return Canon(it.Kind)
+	case "name":
+		return Canon(it.Name)
+	case "media":
+		return Canon(it.Media)
+	case "in":
+		return Canon(it.In)
+	case "out":
+		return Canon(it.Out)
+	case "rate":
+		return Canon(it.Rate)
+	case "anchor":
+		if it.Anchor == nil {
+			return []byte("null")
+		}
+		return Canon(it.Anchor)
+	}
+	if k, ok := strings.CutPrefix(f, "props."); ok {
+		if v, ok := it.Props[k]; ok {
+			return v
+		}
+		return nil
+	}
+	panic("unknown field " + f)
+}
+
+func setCell(it *Item, f string, v []byte) error {
+	switch f {
+	case "kind":
+		return json.Unmarshal(v, &it.Kind)
+	case "name":
+		return json.Unmarshal(v, &it.Name)
+	case "media":
+		return json.Unmarshal(v, &it.Media)
+	case "in":
+		return json.Unmarshal(v, &it.In)
+	case "out":
+		return json.Unmarshal(v, &it.Out)
+	case "rate":
+		return json.Unmarshal(v, &it.Rate)
+	case "anchor":
+		if string(v) == "null" || len(v) == 0 {
+			it.Anchor = nil
+			return nil
+		}
+		var a Anchor
+		if err := json.Unmarshal(v, &a); err != nil {
+			return err
+		}
+		it.Anchor = &a
+		return nil
+	}
+	if k, ok := strings.CutPrefix(f, "props."); ok {
+		if len(v) == 0 {
+			delete(it.Props, k)
+			return nil
+		}
+		if it.Props == nil {
+			it.Props = map[string]json.RawMessage{}
+		}
+		it.Props[k] = append(json.RawMessage(nil), v...)
+		return nil
+	}
+	return fmt.Errorf("unknown field %q", f)
+}
+
+var baseFields = []string{"kind", "name", "media", "in", "out", "rate", "anchor"}
+
+// fieldsOf lists every cell of the given items, props keys sorted.
+func fieldsOf(items ...*Item) []string {
+	fs := append([]string(nil), baseFields...)
+	keys := map[string]bool{}
+	for _, it := range items {
+		if it == nil {
+			continue
+		}
+		for k := range it.Props {
+			keys[k] = true
+		}
+	}
+	ks := make([]string, 0, len(keys))
+	for k := range keys {
+		ks = append(ks, "props."+k)
+	}
+	sort.Strings(ks)
+	return append(fs, ks...)
+}
+
+func (t *Timeline) name(id ItemID) string {
+	if it := t.Items[id]; it != nil {
+		if it.Name != "" {
+			return it.Name
+		}
+	}
+	return string(id)
+}
+
+// lisKeep returns the base-members of seq that form a longest chain in base
+// order. Everything else in seq (that is also in base) was moved.
+func lisKeep(seq []ItemID, basePos map[ItemID]int) map[ItemID]bool {
+	var ids []ItemID
+	var pos []int
+	for _, id := range seq {
+		if p, ok := basePos[id]; ok {
+			ids = append(ids, id)
+			pos = append(pos, p)
+		}
+	}
+	tails := []int{} // index into pos of smallest tail per length
+	prev := make([]int, len(pos))
+	for i, p := range pos {
+		lo, hi := 0, len(tails)
+		for lo < hi {
+			m := (lo + hi) / 2
+			if pos[tails[m]] < p {
+				lo = m + 1
+			} else {
+				hi = m
+			}
+		}
+		if lo > 0 {
+			prev[i] = tails[lo-1]
+		} else {
+			prev[i] = -1
+		}
+		if lo == len(tails) {
+			tails = append(tails, i)
+		} else {
+			tails[lo] = i
+		}
+	}
+	keep := map[ItemID]bool{}
+	if len(tails) == 0 {
+		return keep
+	}
+	for i := tails[len(tails)-1]; i >= 0; i = prev[i] {
+		keep[ids[i]] = true
+	}
+	return keep
+}
+
+func posMap(s []ItemID) map[ItemID]int {
+	m := make(map[ItemID]int, len(s))
+	for i, id := range s {
+		m[id] = i
+	}
+	return m
+}
+
+// Diff lists the editorial operations that turn a into b, in timeline order.
+func Diff(a, b *Timeline) []Change {
+	var out []Change
+	sa, sb := a.Derive(), b.Derive()
+	bpos := posMap(a.Storyline)
+	moved := map[ItemID]bool{}
+	keep := lisKeep(b.Storyline, bpos)
+	for _, id := range b.Storyline {
+		if _, ok := bpos[id]; ok && !keep[id] {
+			moved[id] = true
+		}
+	}
+	for _, id := range b.SortedIDs() {
+		nb := b.Items[id]
+		na := a.Items[id]
+		if na == nil {
+			out = append(out, Change{Kind: "insert", Item: id, Name: b.name(id), Ripple: nb.Dur(), At: sb[id].Start})
+			continue
+		}
+		for _, f := range fieldsOf(na, nb) {
+			o, n := cell(na, f), cell(nb, f)
+			if bytes.Equal(o, n) {
+				continue
+			}
+			c := Change{Item: id, Name: b.name(id), Field: f, Old: o, New: n, At: sb[id].Start}
+			switch {
+			case f == "in":
+				c.Kind = "trim_in"
+				c.Ripple = nb.Dur().Sub(na.Dur())
+			case f == "out":
+				c.Kind = "trim_out"
+				c.Ripple = nb.Dur().Sub(na.Dur())
+			case f == "name":
+				c.Kind = "rename"
+			case f == "anchor":
+				c.Kind = "anchor"
+			case f == "media":
+				c.Kind = "media_swap"
+			default:
+				c.Kind = "set"
+			}
+			out = append(out, c)
+		}
+		if moved[id] {
+			out = append(out, Change{Kind: "move", Item: id, Name: b.name(id), At: sb[id].Start})
+		}
+	}
+	for _, id := range a.SortedIDs() {
+		if b.Items[id] == nil {
+			out = append(out, Change{Kind: "delete", Item: id, Name: a.name(id), Ripple: a.Items[id].Dur().Neg(), At: sa[id].Start})
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if c := out[i].At.Cmp(out[j].At); c != 0 {
+			return c < 0
+		}
+		return out[i].Item < out[j].Item
+	})
+	return out
+}
+
+func secs(r Rat) string {
+	f := r.Float()
+	s := fmt.Sprintf("%+.2fs", f)
+	return s
+}
+
+// Describe renders a change the way an editor would say it.
+func (c Change) Describe() string {
+	rip := ""
+	if !c.Ripple.IsZero() {
+		rip = fmt.Sprintf(", everything after rippled %s", secs(c.Ripple))
+	}
+	switch c.Kind {
+	case "insert":
+		return fmt.Sprintf("added %s at %.2fs", c.Name, c.At.Float())
+	case "delete":
+		return fmt.Sprintf("removed %s%s", c.Name, rip)
+	case "trim_in":
+		return fmt.Sprintf("trimmed start of %s%s", c.Name, rip)
+	case "trim_out":
+		return fmt.Sprintf("trimmed end of %s%s", c.Name, rip)
+	case "move":
+		return fmt.Sprintf("moved %s to %.2fs", c.Name, c.At.Float())
+	case "rename":
+		return fmt.Sprintf("renamed %s", c.Name)
+	case "anchor":
+		return fmt.Sprintf("re-anchored %s", c.Name)
+	case "media_swap":
+		return fmt.Sprintf("replaced media of %s", c.Name)
+	}
+	return fmt.Sprintf("changed %s on %s", strings.TrimPrefix(c.Field, "props."), c.Name)
+}
+
+// Summarize is the automatic commit message: counts by kind plus net ripple.
+func Summarize(cs []Change) string {
+	if len(cs) == 0 {
+		return "no changes"
+	}
+	counts := map[string]int{}
+	net := Rat{}
+	for _, c := range cs {
+		counts[c.Kind]++
+		if c.Kind == "insert" || c.Kind == "delete" || c.Kind == "trim_in" || c.Kind == "trim_out" {
+			net = net.Add(c.Ripple)
+		}
+	}
+	label := map[string]string{"insert": "added", "delete": "removed", "trim_in": "trimmed in", "trim_out": "trimmed out",
+		"move": "moved", "set": "changed", "rename": "renamed", "anchor": "re-anchored", "media_swap": "swapped media"}
+	var parts []string
+	for _, k := range []string{"insert", "delete", "trim_in", "trim_out", "move", "set", "rename", "anchor", "media_swap"} {
+		if n := counts[k]; n > 0 {
+			parts = append(parts, fmt.Sprintf("%s %d", label[k], n))
+		}
+	}
+	s := strings.Join(parts, ", ")
+	if !net.IsZero() {
+		s += fmt.Sprintf(" (net %s)", secs(net))
+	}
+	return s
+}
