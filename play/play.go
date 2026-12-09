@@ -44,6 +44,17 @@ type Layer struct {
 	Lane  int        `json:"l"`
 	Video bool       `json:"v,omitempty"`
 	Audio bool       `json:"au,omitempty"`
+	Fades []Fade     `json:"f,omitempty"`
+}
+
+// Fade ramps a layer in or out over [St, St+D) in timeline seconds: picture
+// by alpha (a dissolve over what lies below), sound by gain.
+type Fade struct {
+	Out   bool   `json:"o,omitempty"`
+	Video bool   `json:"v,omitempty"`
+	Audio bool   `json:"a,omitempty"`
+	St    tl.Rat `json:"s"`
+	D     tl.Rat `json:"d"`
 }
 
 // Piece is everything needed to render one stretch of timeline. Its hash is
@@ -59,7 +70,7 @@ type Piece struct {
 
 // renderVer is part of every cache key: bump it whenever the output of a
 // render changes for the same piece, so stale cached pieces are never served.
-const renderVer = "2"
+const renderVer = "5"
 
 func (p *Piece) Hash() string {
 	b, _ := json.Marshal(p)
@@ -91,6 +102,74 @@ func debugCmd(c *exec.Cmd) {
 	if os.Getenv("VGIT_DEBUG") != "" {
 		fmt.Fprintln(os.Stderr, "vgit:", strings.Join(c.Args, " "))
 	}
+}
+
+// holdFor is how long a layer that fades out runs past the end of its file.
+func holdFor(l Layer, pr *media.Probe) float64 {
+	if pr == nil || pr.Duration <= 0 {
+		return 0
+	}
+	out := false
+	for _, f := range l.Fades {
+		out = out || f.Out
+	}
+	if !out {
+		return 0
+	}
+	return l.Dur.Float() - (pr.Duration - fileTime(l.Src, pr).Float())
+}
+
+// transitionOffsets splits a transition's length into the part before the
+// cut (in_offset) and after it (out_offset); centred unless the OTIO said so.
+func transitionOffsets(tr *tl.Item) (in, out tl.Rat) {
+	in = tr.Out.Div(tl.I(2))
+	var rt struct{ Value, Rate float64 }
+	if json.Unmarshal(tr.Props["otio.in_offset"], &rt) == nil && rt.Rate > 0 && rt.Value >= 0 {
+		var x tl.Rat
+		if tl.Try(func() {
+			x = tl.R(int64(math.Round(rt.Value*1000)), 1000).Div(tl.R(int64(math.Round(rt.Rate*1000)), 1000))
+		}) == nil && !tr.Out.Less(x) {
+			in = x
+		}
+	}
+	return in, tr.Out.Sub(in)
+}
+
+// fadeChain builds the filters for a layer's fades. ffmpeg fades cannot start
+// before a stream does, so the clock is shifted by k (so every fade starts at
+// or after zero), faded, and shifted back.
+func fadeChain(l Layer, layerStart tl.Rat, video bool) string {
+	var fs []Fade
+	for _, f := range l.Fades {
+		if (video && f.Video) || (!video && f.Audio) {
+			fs = append(fs, f)
+		}
+	}
+	if len(fs) == 0 {
+		return ""
+	}
+	k := tl.Rat{}
+	for _, f := range fs {
+		if st := f.St.Sub(layerStart); st.Less(k.Neg()) {
+			k = st.Neg()
+		}
+	}
+	pfx, name, alpha := "", "fade", ":alpha=1"
+	if !video {
+		pfx, name, alpha = "a", "afade", ""
+	}
+	parts := []string{fmt.Sprintf("%ssetpts=PTS-STARTPTS+%s/TB", pfx, secs(k))}
+	if video {
+		parts = append(parts, "format=yuva420p")
+	}
+	for _, f := range fs {
+		dir := "in"
+		if f.Out {
+			dir = "out"
+		}
+		parts = append(parts, fmt.Sprintf("%s=t=%s:st=%s:d=%s%s", name, dir, secs(f.St.Sub(layerStart).Add(k)), secs(f.D), alpha))
+	}
+	return strings.Join(parts, ",") + "," + pfx + "setpts=PTS-STARTPTS,"
 }
 
 // fileTime maps a source time to a time in the file. Cuts that give no
@@ -147,10 +226,13 @@ func Pieces(t *tl.Timeline) []*Piece {
 	}
 	kinds := audioLanes(t)
 	type span struct {
-		id   tl.ItemID
-		s, e tl.Rat
-		lane int
+		id    tl.ItemID
+		s, e  tl.Rat
+		lane  int
+		in    tl.Rat // source time at s
+		fades []Fade
 	}
+	idx := map[tl.ItemID]int{}
 	var all []span
 	for id, s := range sp {
 		it := t.Items[id]
@@ -161,7 +243,46 @@ func Pieces(t *tl.Timeline) []*Piece {
 		if it.Anchor != nil {
 			lane = it.Anchor.Lane
 		}
-		all = append(all, span{id, s.Start, s.End, lane})
+		idx[id] = len(all)
+		all = append(all, span{id: id, s: s.Start, e: s.End, lane: lane, in: it.In})
+	}
+	// transitions: clip A runs on past the cut by out_offset, clip B starts
+	// in_offset early and dissolves in over A; sound crossfades.
+	for i, id := range t.Storyline {
+		tr := t.Items[id]
+		if tr.Kind != tl.KTransition || tr.Out.IsZero() {
+			continue
+		}
+		cut := sp[id].Start
+		inOff, outOff := transitionOffsets(tr)
+		var a, b *span
+		if i > 0 {
+			if k, ok := idx[t.Storyline[i-1]]; ok {
+				a = &all[k]
+			}
+		}
+		if i+1 < len(t.Storyline) {
+			if k, ok := idx[t.Storyline[i+1]]; ok {
+				b = &all[k]
+			}
+		}
+		if b != nil { // B can only start early as far as its media has frames
+			if h := b.in.Sub(mediaStart(t.Media[t.Items[b.id].Media])); h.Less(inOff) {
+				inOff = maxR(h, tl.Rat{})
+			}
+		}
+		st, d := cut.Sub(inOff), inOff.Add(outOff)
+		if d.IsZero() {
+			continue
+		}
+		if a != nil {
+			a.e = a.e.Add(outOff) // runs past its out point on handles (clamped to the file when rendered)
+			a.fades = append(a.fades, Fade{Out: true, Audio: true, Video: b == nil, St: st, D: d})
+		}
+		if b != nil {
+			b.s, b.in = b.s.Sub(inOff), b.in.Sub(inOff)
+			b.fades = append(b.fades, Fade{Video: true, Audio: true, St: st, D: d})
+		}
 	}
 	sort.Slice(all, func(i, j int) bool {
 		if all[i].lane != all[j].lane {
@@ -186,8 +307,14 @@ func Pieces(t *tl.Timeline) []*Piece {
 			}
 			it := t.Items[a.id]
 			v, au := kinds(a.lane)
-			pc.Layers = append(pc.Layers, Layer{Media: it.Media, Src: it.In.Add(s.Sub(a.s)).Sub(mediaStart(t.Media[it.Media])),
-				Dur: e.Sub(s), At: s.Sub(p0), Lane: a.lane, Video: v, Audio: au})
+			var fades []Fade
+			for _, f := range a.fades {
+				if f.St.Less(e) && s.Less(f.St.Add(f.D)) { // only fades that touch this piece
+					fades = append(fades, f)
+				}
+			}
+			pc.Layers = append(pc.Layers, Layer{Media: it.Media, Src: a.in.Add(s.Sub(a.s)).Sub(mediaStart(t.Media[it.Media])),
+				Dur: e.Sub(s), At: s.Sub(p0), Lane: a.lane, Video: v, Audio: au, Fades: fades})
 		}
 		out = append(out, pc)
 		p0 = p1
@@ -288,10 +415,31 @@ func (r *Renderer) args(p *Piece, out string, frameOnly bool, probes map[tl.Medi
 			} else if still {
 				a = append(a, "-stream_loop", "-1", "-t", secs(l.Dur), "-i", path)
 			} else {
-				a = append(a, "-ss", secs(fileTime(l.Src, pr)), "-t", secs(l.Dur), "-i", path)
+				src := fileTime(l.Src, pr).Float()
+				if h := holdFor(l, pr); h > 0 && pr.Duration-src < 0.1 {
+					src = math.Max(0, pr.Duration-0.1) // past the last frame: start from it so there is one to hold
+				}
+				a = append(a, "-ss", fmt.Sprintf("%.6f", src), "-t", secs(l.Dur), "-i", path)
 			}
-			fg = append(fg, fmt.Sprintf("[%d:v]setpts=PTS-STARTPTS+%s/TB,scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:(ow-iw)/2:(oh-ih)/2,format=yuv420p[v%d]",
-				in, secs(l.At), W, H, W, H, li))
+			fmtOut := "format=yuv420p"
+			fc := fadeChain(l, p.Start.Add(l.At), true)
+			if hold := holdFor(l, pr); ok && !still && hold > 0 {
+				// the outgoing side of a dissolve ran out of handle: hold its last frame
+				// tpad clones the last decoded frame; trim keeps the layer exactly its length
+				fc = fmt.Sprintf("tpad=stop_mode=clone:stop_duration=%.6f,trim=duration=%s,", hold+0.1, secs(l.Dur)) + fc
+				if !strings.Contains(fc, "setpts") {
+					fc += "setpts=PTS-STARTPTS,"
+				}
+			}
+			if fc != "" {
+				fmtOut = "format=yuva420p"
+				fg = append(fg, fmt.Sprintf("[%d:v]%snull[f%d]", in, fc, li))
+				fg = append(fg, fmt.Sprintf("[f%d]setpts=PTS-STARTPTS+%s/TB,scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:(ow-iw)/2:(oh-ih)/2:color=black@0,%s[v%d]",
+					li, secs(l.At), W, H, W, H, fmtOut, li))
+			} else {
+				fg = append(fg, fmt.Sprintf("[%d:v]setpts=PTS-STARTPTS+%s/TB,scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:(ow-iw)/2:(oh-ih)/2,%s[v%d]",
+					in, secs(l.At), W, H, W, H, fmtOut, li))
+			}
 			fg = append(fg, fmt.Sprintf("%s[v%d]overlay=eof_action=pass:repeatlast=0[o%d]", vlast, li, li))
 			vlast = fmt.Sprintf("[o%d]", li)
 			in++
@@ -300,7 +448,7 @@ func (r *Renderer) args(p *Piece, out string, frameOnly bool, probes map[tl.Medi
 			if path, _, ok := r.source(l.Media, false); ok {
 				ms := int64(l.At.Float()*1000 + 0.5)
 				a = append(a, "-ss", secs(fileTime(l.Src, pr)), "-t", secs(l.Dur), "-i", path)
-				fg = append(fg, fmt.Sprintf("[%d:a]aresample=48000,aformat=channel_layouts=stereo,adelay=%d:all=1[a%d]", in, ms, li))
+				fg = append(fg, fmt.Sprintf("[%d:a]aresample=48000,aformat=channel_layouts=stereo,%sadelay=%d:all=1[a%d]", in, fadeChain(l, p.Start.Add(l.At), false), ms, li))
 				audio = append(audio, fmt.Sprintf("[a%d]", li))
 				in++
 			}
