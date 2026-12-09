@@ -23,6 +23,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/AasheeshLikePanner/vgit/media"
 	tl "github.com/AasheeshLikePanner/vgit/timeline"
@@ -496,6 +497,7 @@ func (r *Renderer) Path(p *Piece) string { return filepath.Join(r.Dir, p.Hash()+
 func (r *Renderer) Render(ctx context.Context, p *Piece) (string, error) {
 	out := r.Path(p)
 	if _, err := os.Stat(out); err == nil {
+		touch(out)
 		return out, nil
 	}
 	r.mu.Lock()
@@ -579,6 +581,7 @@ func (r *Renderer) Frame(ctx context.Context, tline *tl.Timeline, at tl.Rat) ([]
 	os.MkdirAll(r.Dir, 0o755)
 	cache := filepath.Join(r.Dir, pc.Hash()+".jpg")
 	if b, err := os.ReadFile(cache); err == nil {
+		touch(cache)
 		return b, nil
 	}
 	var out, stderr bytes.Buffer
@@ -650,4 +653,56 @@ func Same(a, b []*Piece) (shared int) {
 		}
 	}
 	return
+}
+
+// touch marks a cache file as just used, so trimming evicts the least
+// recently watched pieces first.
+func touch(p string) {
+	now := time.Now()
+	os.Chtimes(p, now, now)
+}
+
+// TrimCache deletes leftovers of killed renders and then the least recently
+// used pieces until the cache is at most max bytes. It returns bytes freed.
+func TrimCache(dir string, max int64) (int64, error) {
+	es, err := os.ReadDir(dir)
+	if os.IsNotExist(err) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	type f struct {
+		p    string
+		size int64
+		t    time.Time
+	}
+	var fs []f
+	var total, freed int64
+	for _, e := range es {
+		fi, err := e.Info()
+		if err != nil || e.IsDir() {
+			continue
+		}
+		p := filepath.Join(dir, e.Name())
+		if strings.HasSuffix(p, ".part") {
+			if time.Since(fi.ModTime()) > 10*time.Minute && os.Remove(p) == nil {
+				freed += fi.Size()
+			}
+			continue
+		}
+		fs = append(fs, f{p, fi.Size(), fi.ModTime()})
+		total += fi.Size()
+	}
+	sort.Slice(fs, func(i, j int) bool { return fs[i].t.Before(fs[j].t) })
+	for _, x := range fs {
+		if total <= max {
+			break
+		}
+		if os.Remove(x.p) == nil {
+			total -= x.size
+			freed += x.size
+		}
+	}
+	return freed, nil
 }

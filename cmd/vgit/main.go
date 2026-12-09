@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/AasheeshLikePanner/vgit/media"
+	"github.com/AasheeshLikePanner/vgit/play"
 	"github.com/AasheeshLikePanner/vgit/repo"
 	"github.com/AasheeshLikePanner/vgit/server"
 	"github.com/AasheeshLikePanner/vgit/store"
@@ -48,6 +49,7 @@ commit it, branch, merge, and play any version instantly.
   vgit proxies                      build playback proxies for all footage
   vgit serve [-addr 127.0.0.1:7878] player + API for review tools and agents
   vgit fsck                         verify every version is intact
+  vgit gc [-cache 10GB] [-grace 336h] free disk: cache, unused proxies, old unreachable data
   vgit apply -branch b -expect <commit> < edits.json   agent edits (JSON)
 
 Revisions: branch, label, commit hash prefix, HEAD, and rev~N.
@@ -477,6 +479,21 @@ func run(cmd string, args []string) error {
 		srv := &http.Server{Addr: *addr, Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 		defer stop()
+		go func() { // keep the playback cache bounded while serving
+			max, err := parseSize(os.Getenv("VGIT_CACHE_MAX"))
+			if os.Getenv("VGIT_CACHE_MAX") == "" || err != nil {
+				max = 10 << 30
+			}
+			for t := time.NewTicker(10 * time.Minute); ; {
+				play.TrimCache(r.S.Path("cache"), max)
+				select {
+				case <-ctx.Done():
+					t.Stop()
+					return
+				case <-t.C:
+				}
+			}
+		}()
 		go func() {
 			<-ctx.Done()
 			sh, c := context.WithTimeout(context.Background(), 5*time.Second)
@@ -520,6 +537,46 @@ func run(cmd string, args []string) error {
 		out(*asJSON, map[string]any{"commit": h, "changes": ch}, func() {
 			fmt.Printf("[%s %s] %s\n", *branch, h[:10], tl.Summarize(ch))
 		})
+	case "gc":
+		cacheMax := fs.String("cache", "10GB", "largest the playback cache may be")
+		grace := fs.Duration("grace", 14*24*time.Hour, "keep unreachable data younger than this")
+		parse(fs, args)
+		max, err := parseSize(*cacheMax)
+		if err != nil {
+			return err
+		}
+		n, freedObj, err := r.S.Prune(*grace)
+		if err != nil {
+			return err
+		}
+		_, live, err := r.S.Live()
+		if err != nil {
+			return err
+		}
+		px := media.NewProxies(r.S.Path("proxies"), r.Media, 1)
+		keep := map[string]bool{}
+		for id := range live {
+			keep[filepath.Base(px.VideoPath(id))], keep[filepath.Base(px.AudioPath(id))] = true, true
+		}
+		var np int
+		var freedPx int64
+		es, _ := os.ReadDir(px.Dir)
+		for _, e := range es {
+			fi, err := e.Info()
+			if err != nil || e.IsDir() || keep[e.Name()] || time.Since(fi.ModTime()) < *grace {
+				continue
+			}
+			if os.Remove(filepath.Join(px.Dir, e.Name())) == nil {
+				np++
+				freedPx += fi.Size()
+			}
+		}
+		freedCache, err := play.TrimCache(r.S.Path("cache"), max)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("freed %s: %d unreachable objects (%s), %d unused proxies (%s), playback cache (%s, now at most %s)\n",
+			human(freedObj+freedPx+freedCache), n, human(freedObj), np, human(freedPx), human(freedCache), *cacheMax)
 	case "fsck":
 		n, bad := 0, 0
 		trees := map[store.Hash]bool{}
@@ -632,4 +689,38 @@ func trunc(s string, n int) string {
 		return s
 	}
 	return s[:n-1] + "…"
+}
+
+func parseSize(s string) (int64, error) {
+	units := []struct {
+		suf string
+		n   int64
+	}{{"TB", 1 << 40}, {"GB", 1 << 30}, {"MB", 1 << 20}, {"KB", 1 << 10}, {"B", 1}}
+	u := strings.ToUpper(strings.TrimSpace(s))
+	for _, x := range units {
+		if strings.HasSuffix(u, x.suf) {
+			var f float64
+			if _, err := fmt.Sscan(strings.TrimSuffix(u, x.suf), &f); err != nil || f < 0 {
+				break
+			}
+			return int64(f * float64(x.n)), nil
+		}
+	}
+	var n int64
+	if _, err := fmt.Sscan(u, &n); err != nil || n < 0 {
+		return 0, fmt.Errorf("bad size %q (try 10GB)", s)
+	}
+	return n, nil
+}
+
+func human(b int64) string {
+	switch {
+	case b >= 1<<30:
+		return fmt.Sprintf("%.1f GB", float64(b)/(1<<30))
+	case b >= 1<<20:
+		return fmt.Sprintf("%.1f MB", float64(b)/(1<<20))
+	case b >= 1<<10:
+		return fmt.Sprintf("%.1f KB", float64(b)/(1<<10))
+	}
+	return fmt.Sprintf("%d B", b)
 }
