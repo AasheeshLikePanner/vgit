@@ -47,6 +47,7 @@ type Store struct {
 
 	mu    sync.Mutex
 	index map[Hash]*Commit // nil until loaded
+	trees map[Hash]*tl.Timeline
 }
 
 // Init creates a repository in root with an empty main branch.
@@ -310,7 +311,29 @@ func (s *Store) getJSON(h Hash, v any) error {
 	return nil
 }
 
+// ReadTree loads a timeline. Trees are immutable, so recent ones are kept
+// in memory; callers get their own copy.
 func (s *Store) ReadTree(h Hash) (*tl.Timeline, error) {
+	s.mu.Lock()
+	t := s.trees[h]
+	s.mu.Unlock()
+	if t != nil {
+		return t.Clone(), nil
+	}
+	t, err := s.readTree(h)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	if s.trees == nil || len(s.trees) >= 8 { // ponytail: drop-all eviction, LRU if hit rate matters
+		s.trees = map[Hash]*tl.Timeline{}
+	}
+	s.trees[h] = t
+	s.mu.Unlock()
+	return t.Clone(), nil
+}
+
+func (s *Store) readTree(h Hash) (*tl.Timeline, error) {
 	var tr tree
 	if err := s.getJSON(h, &tr); err != nil {
 		return nil, err

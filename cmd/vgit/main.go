@@ -13,6 +13,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"runtime/pprof"
 	"sort"
 	"strings"
@@ -58,6 +59,7 @@ func main() {
 		fmt.Print(usage)
 		return
 	}
+	debug.SetGCPercent(400) // short-lived process: trade a little memory for speed
 	if p := os.Getenv("VGIT_CPUPROFILE"); p != "" {
 		f, _ := os.Create(p)
 		pprof.StartCPUProfile(f)
@@ -241,10 +243,16 @@ func run(cmd string, args []string) error {
 			fmt.Printf("commit %s\nauthor %s\ndate   %s\n\n    %s\n\n", c.Hash, c.Author, c.Time.Local().Format(time.RFC1123), c.Message)
 			fmt.Printf("%q  %s  %d items  rate %s\n", t.Name, fmtSecs(t.Duration()), len(t.Items), t.Rate)
 			sp := t.Derive()
+			kids := map[tl.ItemID][]tl.ItemID{}
+			for _, id := range t.SortedIDs() {
+				if a := t.Items[id].Anchor; a != nil && a.Parent != "" {
+					kids[a.Parent] = append(kids[a.Parent], id)
+				}
+			}
 			for _, id := range t.Storyline {
 				it := t.Items[id]
 				fmt.Printf("  %8s  %-10s %-24s %s\n", fmtSecs(sp[id].Start), it.Kind, trunc(it.Name, 24), id)
-				for _, ch := range t.Children(id) {
+				for _, ch := range kids[id] {
 					x := t.Items[ch]
 					fmt.Printf("  %8s    └ lane %-3d %-20s %s (%s)\n", fmtSecs(sp[ch].Start), x.Anchor.Lane, trunc(x.Name, 20), ch, x.Anchor.How)
 				}

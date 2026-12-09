@@ -134,33 +134,80 @@ func rangeObj(start, dur, rate tl.Rat) json.RawMessage {
 	return raw(map[string]any{"OTIO_SCHEMA": "TimeRange.1", "start_time": timeObj(start, rate), "duration": timeObj(dur, rate)})
 }
 
-type trange struct {
-	Start rtime `json:"start_time"`
-	Dur   rtime `json:"duration"`
+// ---- import (single pass: the file is decoded once into plain values) ----
+
+type imp map[string]any
+
+func (o imp) str(k string) string { s, _ := o[k].(string); return s }
+
+func (o imp) schema() string {
+	s := o.str("OTIO_SCHEMA")
+	if i := strings.IndexByte(s, '.'); i >= 0 {
+		return s[:i]
+	}
+	return s
 }
 
-func parseRange(b json.RawMessage) (start, dur, rate tl.Rat, ok bool, err error) {
-	if len(b) == 0 || string(b) == "null" {
+func (o imp) sub(k string) imp { m, _ := o[k].(map[string]any); return m }
+
+func (o imp) list(k string) []imp {
+	l, _ := o[k].([]any)
+	out := make([]imp, 0, len(l))
+	for _, x := range l {
+		m, _ := x.(map[string]any)
+		out = append(out, m)
+	}
+	return out
+}
+
+// rawv encodes an already-decoded value canonically (same bytes raw gives).
+func rawv(v any) json.RawMessage { return bytes.TrimRight(tl.Canon(v), "\n") }
+
+// into copies a decoded value into a typed struct (small things only).
+func into(v any, dst any) {
+	if v == nil {
 		return
 	}
-	var r trange
-	if err = json.Unmarshal(b, &r); err != nil {
+	json.Unmarshal(rawv(v), dst)
+}
+
+func rtimeOf(v any) (rtime, bool) {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return rtime{}, false
+	}
+	val, ok1 := m["value"].(float64)
+	rate, ok2 := m["rate"].(float64)
+	return rtime{val, rate}, ok1 && ok2
+}
+
+func parseRange(v any) (start, dur, rate tl.Rat, ok bool, err error) {
+	m, isMap := v.(map[string]any)
+	if !isMap {
+		if v != nil {
+			err = errors.New("time range is not an object")
+		}
 		return
+	}
+	st, ok1 := rtimeOf(m["start_time"])
+	du, ok2 := rtimeOf(m["duration"])
+	if !ok2 {
+		return start, dur, rate, false, errors.New("time range without a duration")
 	}
 	var r2 tl.Rat
-	if start, rate, err = r.Start.secs(); err != nil {
+	if ok1 {
+		if start, rate, err = st.secs(); err != nil {
+			return
+		}
+	}
+	if dur, r2, err = du.secs(); err != nil {
 		return
 	}
-	if dur, r2, err = r.Dur.secs(); err != nil {
-		return
-	}
-	if r.Start.Rate == 0 {
+	if !ok1 || st.Rate == 0 {
 		rate = r2
 	}
 	return start, dur, rate, true, nil
 }
-
-// ---- import ----
 
 // MediaFunc maps a media reference's target_url to a media id (the repo
 // passes its content-hash registry). nil means "path:<url>".
@@ -175,14 +222,13 @@ type vgitMeta struct {
 
 // piece is an imported element before ids are assigned.
 type piece struct {
-	it        *tl.Item
-	want      tl.ItemID // id from metadata.vgit
-	anchor    *tl.Anchor
-	lane      int
-	start     tl.Rat
-	story     bool
-	trackIdx  int
-	transPrev json.RawMessage // a transition that preceded this clip on a non-storyline track
+	it       *tl.Item
+	want     tl.ItemID // id from metadata.vgit
+	anchor   *tl.Anchor
+	lane     int
+	start    tl.Rat
+	story    bool
+	trackIdx int
 }
 
 // Import reads OTIO JSON. prev (may be nil) is the last committed timeline:
@@ -194,13 +240,18 @@ func Import(data []byte, prev *tl.Timeline, mf MediaFunc) (out *tl.Timeline, err
 			out, err = nil, fmt.Errorf("otio: %v", r)
 		}
 	}()
-	var top obj
-	if err := json.Unmarshal(data, &top); err != nil {
+	var root any
+	if err := json.Unmarshal(data, &root); err != nil {
 		return nil, fmt.Errorf("otio: not JSON: %w", err)
 	}
-	if top.schema() != "Timeline" {
-		return nil, fmt.Errorf("otio: top-level schema is %q, want Timeline", top.str("OTIO_SCHEMA"))
+	top, _ := root.(map[string]any)
+	if imp(top).schema() != "Timeline" {
+		return nil, fmt.Errorf("otio: top-level schema is %q, want Timeline", imp(top).str("OTIO_SCHEMA"))
 	}
+	return importTimeline(imp(top), prev, mf)
+}
+
+func importTimeline(top imp, prev *tl.Timeline, mf MediaFunc) (*tl.Timeline, error) {
 	stack := top.sub("tracks")
 	if stack.schema() != "Stack" {
 		return nil, errors.New("otio: timeline has no track stack")
@@ -216,16 +267,16 @@ func Import(data []byte, prev *tl.Timeline, mf MediaFunc) (out *tl.Timeline, err
 		Media []*tl.Media `json:"media"`
 	}
 	if md := stripVgit(top.sub("metadata"), &topVM); md != nil {
-		t.Extra["otio.metadata"] = raw(md)
+		t.Extra["otio.metadata"] = rawv(md)
 	}
-	stackRest := obj{}
+	stackRest := map[string]any{}
 	for k, v := range stack {
 		if k != "children" {
 			stackRest[k] = v
 		}
 	}
-	if string(raw(stackRest)) != string(raw(defaultStack())) {
-		t.Extra["otio.stack"] = raw(stackRest)
+	if string(rawv(stackRest)) != string(raw(defaultStack())) {
+		t.Extra["otio.stack"] = rawv(stackRest)
 	}
 
 	tracks := stack.list("children")
@@ -239,8 +290,8 @@ func Import(data []byte, prev *tl.Timeline, mf MediaFunc) (out *tl.Timeline, err
 			return nil, fmt.Errorf("otio: stack child %d is %q, want Track", i, tr.str("OTIO_SCHEMA"))
 		}
 		var vm vgitMeta
-		json.Unmarshal(tr.sub("metadata")["vgit"], &vm)
-		if vm.Lane != nil {
+		into(tr.sub("metadata")["vgit"], &vm)
+		if vm.Lane != nil && *vm.Lane > -1000 && *vm.Lane < 1000 {
 			lanes[i] = *vm.Lane
 			if *vm.Lane == 0 && story < 0 {
 				story = i
@@ -257,7 +308,7 @@ func Import(data []byte, prev *tl.Timeline, mf MediaFunc) (out *tl.Timeline, err
 			}
 		}
 	}
-	if story < 0 && len(tracks) > 0 {
+	if story < 0 {
 		for i := range tracks {
 			if lanes[i] == math.MinInt32 {
 				story, lanes[i] = i, 0
@@ -294,7 +345,7 @@ func Import(data []byte, prev *tl.Timeline, mf MediaFunc) (out *tl.Timeline, err
 		extra := map[string]json.RawMessage{}
 		keepRest(tr, extra, "name", "kind", "children", "OTIO_SCHEMA", "metadata")
 		if md := stripVgit(tr.sub("metadata"), nil); md != nil {
-			extra["otio.metadata"] = raw(md)
+			extra["otio.metadata"] = rawv(md)
 		}
 		if _, ok := t.Lanes[lane]; !ok {
 			t.Lanes[lane] = tl.Lane{Name: tr.str("name"), Kind: tr.str("kind"), Extra: nilIfEmpty(extra)}
@@ -302,21 +353,23 @@ func Import(data []byte, prev *tl.Timeline, mf MediaFunc) (out *tl.Timeline, err
 		pos := tl.Rat{}
 		var pendingTrans json.RawMessage
 		for ci, ch := range tr.list("children") {
+			if ch == nil {
+				return nil, fmt.Errorf("otio: track %d item %d is not an object", ti, ci)
+			}
 			kind := ch.schema()
 			if kind == "Transition" {
 				if ti == story {
-					var in, out rtime
-					json.Unmarshal(ch["in_offset"], &in)
-					json.Unmarshal(ch["out_offset"], &out)
+					in, ok1 := rtimeOf(ch["in_offset"])
+					outo, ok2 := rtimeOf(ch["out_offset"])
 					is, _, err1 := in.secs()
-					os, _, err2 := out.secs()
-					if err1 != nil || err2 != nil {
+					os, _, err2 := outo.secs()
+					if !ok1 || !ok2 || err1 != nil || err2 != nil || is.Less(tl.Rat{}) || os.Less(tl.Rat{}) {
 						return nil, fmt.Errorf("otio: track %d transition %d: bad offsets", ti, ci)
 					}
 					it := &tl.Item{Kind: tl.KTransition, Name: ch.str("name"), Out: is.Add(os), Props: map[string]json.RawMessage{}}
 					keepRest(ch, it.Props, "name", "OTIO_SCHEMA", "metadata", "in_offset", "out_offset")
 					if !is.Eq(os) {
-						it.Props["otio.in_offset"] = ch["in_offset"]
+						it.Props["otio.in_offset"] = rawv(ch["in_offset"])
 					}
 					if ch.str("transition_type") == "SMPTE_Dissolve" {
 						delete(it.Props, "otio.transition_type")
@@ -325,7 +378,7 @@ func Import(data []byte, prev *tl.Timeline, mf MediaFunc) (out *tl.Timeline, err
 					p.want, _ = readVgit(ch, it.Props)
 					pieces = append(pieces, p)
 				} else {
-					pendingTrans = raw(ch)
+					pendingTrans = rawv(map[string]any(ch))
 				}
 				continue
 			}
@@ -336,16 +389,10 @@ func Import(data []byte, prev *tl.Timeline, mf MediaFunc) (out *tl.Timeline, err
 			var mediaID tl.MediaID
 			if kind == "Clip" || kind == "Stack" {
 				var m *tl.Media
-				mediaID, m, err = mediaOf(ch, kind, mf)
-				if err != nil {
-					return nil, fmt.Errorf("otio: track %d item %d: %w", ti, ci, err)
-				}
+				var ar any
+				mediaID, m, ar = mediaOf(ch, kind, mf)
 				if !ok {
-					if m.Extra != nil {
-						if ar, ok2 := m.Extra["available_range"]; ok2 {
-							start, dur, rate, ok, err = parseRange(ar)
-						}
-					}
+					start, dur, rate, ok, err = parseRange(ar)
 					if err != nil || !ok {
 						return nil, fmt.Errorf("otio: track %d item %d (%s) has no source range", ti, ci, ch.str("name"))
 					}
@@ -383,16 +430,13 @@ func Import(data []byte, prev *tl.Timeline, mf MediaFunc) (out *tl.Timeline, err
 			}
 			keepRest(ch, it.Props, "name", "source_range", "media_reference", "media_references", "active_media_reference_key", "metadata", "children", "OTIO_SCHEMA")
 			if kind == "Clip" && ch.str("OTIO_SCHEMA") != "Clip.2" {
-				it.Props["otio.OTIO_SCHEMA"] = ch["OTIO_SCHEMA"]
+				it.Props["otio.OTIO_SCHEMA"] = rawv(ch["OTIO_SCHEMA"])
 			}
 			p := &piece{it: it, lane: lane, start: itemStart, story: ti == story, trackIdx: ti}
 			p.want, p.anchor = readVgit(ch, it.Props)
 			if pendingTrans != nil {
 				it.Props["otio.transition_before"] = pendingTrans
 				pendingTrans = nil
-			}
-			if len(it.Props) == 0 {
-				it.Props = nil
 			}
 			pieces = append(pieces, p)
 		}
@@ -402,11 +446,10 @@ func Import(data []byte, prev *tl.Timeline, mf MediaFunc) (out *tl.Timeline, err
 			t.Media[m.ID] = m
 		}
 	}
-	var gst rtime
-	switch {
+	switch gst, ok := rtimeOf(top["global_start_time"]); {
 	case topVM.Rate != nil && topVM.Rate.N > 0 && topVM.Rate.D > 0:
 		t.Rate = *topVM.Rate
-	case json.Unmarshal(top["global_start_time"], &gst) == nil && gst.Rate > 0:
+	case ok && gst.Rate > 0:
 		if r, err := Rate(gst.Rate); err == nil {
 			t.Rate = r
 		}
@@ -440,19 +483,24 @@ func defaultStack() obj {
 }
 
 // stripVgit removes metadata.vgit (decoding it into v when non-nil) and
-// returns what is left, or nil if nothing is.
-func stripVgit(md obj, v any) obj {
+// returns what is left, or nil if nothing is. It copies: the input is kept.
+func stripVgit(md imp, v any) map[string]any {
 	if md == nil {
 		return nil
 	}
 	if v != nil {
-		json.Unmarshal(md["vgit"], v)
+		into(md["vgit"], v)
 	}
-	delete(md, "vgit")
-	if len(md) == 0 {
+	out := map[string]any{}
+	for k, x := range md {
+		if k != "vgit" {
+			out[k] = x
+		}
+	}
+	if len(out) == 0 {
 		return nil
 	}
-	return md
+	return out
 }
 
 func nilIfEmpty(m map[string]json.RawMessage) map[string]json.RawMessage {
@@ -462,7 +510,7 @@ func nilIfEmpty(m map[string]json.RawMessage) map[string]json.RawMessage {
 	return m
 }
 
-func keepRest(o obj, into map[string]json.RawMessage, skip ...string) {
+func keepRest(o imp, dst map[string]json.RawMessage, skip ...string) {
 outer:
 	for k, v := range o {
 		for _, s := range skip {
@@ -470,18 +518,15 @@ outer:
 				continue outer
 			}
 		}
-		into["otio."+k] = raw(v)
+		dst["otio."+k] = rawv(v)
 	}
 }
 
 // readVgit pulls metadata.vgit out and keeps the rest of metadata in props.
-func readVgit(o obj, props map[string]json.RawMessage) (tl.ItemID, *tl.Anchor) {
-	md := o.sub("metadata")
+func readVgit(o imp, props map[string]json.RawMessage) (tl.ItemID, *tl.Anchor) {
 	var vm vgitMeta
-	json.Unmarshal(md["vgit"], &vm)
-	delete(md, "vgit")
-	if len(md) > 0 {
-		props["otio.metadata"] = raw(md)
+	if md := stripVgit(o.sub("metadata"), &vm); md != nil {
+		props["otio.metadata"] = rawv(md)
 	}
 	for k, v := range vm.Props {
 		if !strings.HasPrefix(k, "otio.") {
@@ -491,15 +536,17 @@ func readVgit(o obj, props map[string]json.RawMessage) (tl.ItemID, *tl.Anchor) {
 	return vm.ID, vm.Anchor
 }
 
-func mediaOf(ch obj, kind string, mf MediaFunc) (tl.MediaID, *tl.Media, error) {
+// mediaOf returns the clip's media and its available_range (decoded).
+func mediaOf(ch imp, kind string, mf MediaFunc) (tl.MediaID, *tl.Media, any) {
 	if kind == "Stack" {
 		// nested sequence / compound clip: kept opaque, addressed by content
-		h := sha256.Sum256(raw(ch))
+		b := rawv(map[string]any(ch))
+		h := sha256.Sum256(b)
 		id := tl.MediaID("otio-stack:" + hex.EncodeToString(h[:8]))
-		return id, &tl.Media{ID: id, Extra: map[string]json.RawMessage{"otio.stack": raw(ch)}}, nil
+		return id, &tl.Media{ID: id, Extra: map[string]json.RawMessage{"otio.stack": b}}, nil
 	}
 	refs := ch.sub("media_references")
-	var ref obj
+	var ref imp
 	if refs != nil {
 		key := ch.str("active_media_reference_key")
 		if key == "" {
@@ -513,12 +560,21 @@ func mediaOf(ch obj, kind string, mf MediaFunc) (tl.MediaID, *tl.Media, error) {
 		Media *tl.Media `json:"media"`
 		Synth bool      `json:"synth"`
 	}
+	var cleanRef map[string]any
+	var ar any
 	if ref != nil {
+		cleanRef = map[string]any{}
+		for k, v := range ref {
+			cleanRef[k] = v
+		}
 		rmd := stripVgit(ref.sub("metadata"), &vm)
 		if rmd == nil {
-			rmd = obj{}
+			rmd = map[string]any{}
 		}
-		ref["metadata"] = raw(rmd)
+		cleanRef["metadata"] = rmd
+		if x, ok := ref["available_range"]; ok && x != nil {
+			ar = x
+		}
 	}
 	// The file's bytes win over what the metadata remembers: a clip re-rendered
 	// under the same name is new media. Metadata is used when the file is
@@ -535,15 +591,15 @@ func mediaOf(ch obj, kind string, mf MediaFunc) (tl.MediaID, *tl.Media, error) {
 			if m.Extra == nil {
 				m.Extra = map[string]json.RawMessage{}
 			}
-			m.Extra["otio.ref"] = raw(ref)
+			m.Extra["otio.ref"] = rawv(cleanRef)
 		}
-		return m.ID, m, nil
+		return m.ID, m, ar
 	}
 	m := &tl.Media{Extra: map[string]json.RawMessage{}}
 	if ref != nil {
-		m.Extra["otio.ref"] = raw(ref)
-		if ar, ok := ref["available_range"]; ok && string(ar) != "null" {
-			m.Extra["available_range"] = raw(ar)
+		m.Extra["otio.ref"] = rawv(cleanRef)
+		if ar != nil {
+			m.Extra["available_range"] = rawv(ar)
 			if _, _, r, ok, err := parseRange(ar); err == nil && ok {
 				m.Rate = r
 			}
@@ -553,14 +609,13 @@ func mediaOf(ch obj, kind string, mf MediaFunc) (tl.MediaID, *tl.Media, error) {
 		m.ID, m.URL = mf(url), url
 	} else {
 		// missing / generator / image-sequence reference: identity is its content
-		h := sha256.Sum256(raw(ref))
-		name := ch.str("name")
+		h := sha256.Sum256(rawv(cleanRef))
 		m.ID = tl.MediaID("ref:" + hex.EncodeToString(h[:8]))
 		if ref == nil {
-			m.ID = tl.MediaID("ref:none:" + name)
+			m.ID = tl.MediaID("ref:none:" + ch.str("name"))
 		}
 	}
-	return m.ID, m, nil
+	return m.ID, m, ar
 }
 
 // assignIDs keeps metadata ids (first use wins when an app duplicated a clip
