@@ -71,7 +71,7 @@ type Piece struct {
 
 // renderVer is part of every cache key: bump it whenever the output of a
 // render changes for the same piece, so stale cached pieces are never served.
-const renderVer = "5"
+const renderVer = "6"
 
 func (p *Piece) Hash() string {
 	b, _ := json.Marshal(p)
@@ -177,6 +177,9 @@ func fadeChain(l Layer, layerStart tl.Rat, video bool) string {
 // available_range use the camera's timecode (01:00:00:00 = 3600 s) as source
 // time; such a time lies past the end of the file, so the file's start
 // timecode is taken off.
+// FileTime is the time to seek in the media file for source time src.
+func FileTime(src tl.Rat, pr *media.Probe) tl.Rat { return fileTime(src, pr) }
+
 func fileTime(src tl.Rat, pr *media.Probe) tl.Rat {
 	if pr == nil || pr.TCStart <= 0 || pr.Duration <= 0 {
 		return src
@@ -342,9 +345,13 @@ func secs(r tl.Rat) string { return fmt.Sprintf("%.6f", r.Float()) }
 // ---- renderer ----
 
 type Renderer struct {
-	Dir     string // cache directory
-	Proxies *media.Proxies
-	Reg     *media.Registry
+	// Background lets a render that falls back to an original also start building
+	// its proxy for next time. A server keeps running to finish it; a one-shot
+	// command must not, or its ffmpeg outlives it and leaves a .part file behind.
+	Background bool
+	Dir        string // cache directory
+	Proxies    *media.Proxies
+	Reg        *media.Registry
 
 	mu       sync.Mutex
 	inflight map[string]*flight
@@ -364,28 +371,58 @@ func NewRenderer(dir string, reg *media.Registry, px *media.Proxies) *Renderer {
 	if n < 2 {
 		n = 2
 	}
-	return &Renderer{Dir: dir, Reg: reg, Proxies: px, inflight: map[string]*flight{}, sem: make(chan struct{}, n)}
+	return &Renderer{Background: true, Dir: dir, Reg: reg, Proxies: px, inflight: map[string]*flight{}, sem: make(chan struct{}, n)}
 }
 
-// source picks the proxy if it exists, else the original file while the
-// proxy builds in the background (first play never waits for a proxy).
-func (r *Renderer) source(id tl.MediaID, video bool) (path string, still bool, ok bool) {
+// source says where to read media id from for a layer that needs file time
+// [at, at+dur): the proxy if it exists, else the original while the proxy builds in
+// the background (first play never waits for a proxy). Long sources use a proxy
+// window; off is the file time at which that proxy starts.
+type source struct {
+	Path  string
+	Off   float64
+	Still bool
+	Proxy bool // already square-pixel, deinterlaced, 540p
+	OK    bool
+}
+
+func (r *Renderer) source(id tl.MediaID, video bool, at, dur float64) source {
 	e := r.Reg.Entry(id)
-	still = e != nil && e.Probe != nil && e.Probe.StillImage
+	still := e != nil && e.Probe != nil && e.Probe.StillImage
+	if e != nil && e.Probe != nil && e.Probe.Duration > media.LongSource && !still {
+		if dur <= media.MaxWinClip && at >= 0 && at < e.Probe.Duration {
+			k := media.Window(at)
+			if p := r.Proxies.WinPath(id, k, video); fileExists(p) {
+				return source{p, float64(k) * media.WinStep, false, true, true}
+			}
+			if r.Background {
+				go tl.Safe(func() error { return r.Proxies.EnsureWindow(context.Background(), id, k) })
+			}
+		}
+		src, err := r.Reg.Locate(id) // long-GOP files seek fast; no whole-file proxy of a long source
+		if err != nil {
+			return source{}
+		}
+		return source{Path: src, OK: true}
+	}
 	p := r.Proxies.AudioPath(id)
 	if video {
 		p = r.Proxies.VideoPath(id)
 	}
-	if _, err := os.Stat(p); err == nil {
-		return p, still, true
+	if fileExists(p) {
+		return source{p, 0, still, true, true}
 	}
 	src, err := r.Reg.Locate(id)
 	if err != nil {
-		return "", false, false
+		return source{}
 	}
-	go tl.Safe(func() error { _, _, err := r.Proxies.Ensure(context.Background(), id); return err })
-	return src, still, true
+	if r.Background {
+		go tl.Safe(func() error { _, _, err := r.Proxies.Ensure(context.Background(), id); return err })
+	}
+	return source{Path: src, Still: still, OK: true}
 }
+
+func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }
 
 // args builds the ffmpeg command for a piece. out "-" with frameOnly makes a
 // single JPEG of the piece's first frame.
@@ -409,20 +446,26 @@ func (r *Renderer) args(p *Piece, out string, frameOnly bool, probes map[tl.Medi
 		}
 		pr := probes[l.Media]
 		if l.Video && (pr == nil || pr.Video) {
-			path, still, ok := r.source(l.Media, true)
+			fsrc := fileTime(l.Src, pr).Float()
+			sc := r.source(l.Media, true, fsrc, l.Dur.Float())
+			path, still, ok := sc.Path, sc.Still, sc.OK
 			if !ok {
 				// offline media: a dark red slate in its place, never a crash
 				a = append(a, "-f", "lavfi", "-i", fmt.Sprintf("color=c=0x5a0000:s=%dx%d:r=%s:d=%s", W, H, rate, secs(l.Dur)))
 			} else if still {
 				a = append(a, "-stream_loop", "-1", "-t", secs(l.Dur), "-i", path)
 			} else {
-				src := fileTime(l.Src, pr).Float()
+				src := fsrc
 				if h := holdFor(l, pr); h > 0 && pr.Duration-src < 0.1 {
 					src = math.Max(0, pr.Duration-0.1) // past the last frame: start from it so there is one to hold
 				}
-				a = append(a, "-ss", fmt.Sprintf("%.6f", src), "-t", secs(l.Dur), "-i", path)
+				a = append(a, "-ss", fmt.Sprintf("%.6f", math.Max(0, src-sc.Off)), "-t", secs(l.Dur), "-i", path)
 			}
 			fmtOut := "format=yuv420p"
+			norm := ""
+			if !sc.Proxy {
+				norm = pr.Normalize() // proxies are already normalized; originals are not
+			}
 			fc := fadeChain(l, p.Start.Add(l.At), true)
 			if hold := holdFor(l, pr); ok && !still && hold > 0 {
 				// the outgoing side of a dissolve ran out of handle: hold its last frame
@@ -435,20 +478,22 @@ func (r *Renderer) args(p *Piece, out string, frameOnly bool, probes map[tl.Medi
 			if fc != "" {
 				fmtOut = "format=yuva420p"
 				fg = append(fg, fmt.Sprintf("[%d:v]%snull[f%d]", in, fc, li))
-				fg = append(fg, fmt.Sprintf("[f%d]setpts=PTS-STARTPTS+%s/TB,scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:(ow-iw)/2:(oh-ih)/2:color=black@0,%s[v%d]",
-					li, secs(l.At), W, H, W, H, fmtOut, li))
+				fg = append(fg, fmt.Sprintf("[f%d]%ssetpts=PTS-STARTPTS+%s/TB,scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:(ow-iw)/2:(oh-ih)/2:color=black@0,%s[v%d]",
+					li, norm, secs(l.At), W, H, W, H, fmtOut, li))
 			} else {
-				fg = append(fg, fmt.Sprintf("[%d:v]setpts=PTS-STARTPTS+%s/TB,scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:(ow-iw)/2:(oh-ih)/2,%s[v%d]",
-					in, secs(l.At), W, H, W, H, fmtOut, li))
+				fg = append(fg, fmt.Sprintf("[%d:v]%ssetpts=PTS-STARTPTS+%s/TB,scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:(ow-iw)/2:(oh-ih)/2,%s[v%d]",
+					in, norm, secs(l.At), W, H, W, H, fmtOut, li))
 			}
 			fg = append(fg, fmt.Sprintf("%s[v%d]overlay=eof_action=pass:repeatlast=0[o%d]", vlast, li, li))
 			vlast = fmt.Sprintf("[o%d]", li)
 			in++
 		}
 		if l.Audio && !frameOnly && pr != nil && pr.Audio {
-			if path, _, ok := r.source(l.Media, false); ok {
+			asrc := fileTime(l.Src, pr)
+			if sc := r.source(l.Media, false, asrc.Float(), l.Dur.Float()); sc.OK {
+				path := sc.Path
 				ms := int64(l.At.Float()*1000 + 0.5)
-				a = append(a, "-ss", secs(fileTime(l.Src, pr)), "-t", secs(l.Dur), "-i", path)
+				a = append(a, "-ss", fmt.Sprintf("%.6f", math.Max(0, asrc.Float()-sc.Off)), "-t", secs(l.Dur), "-i", path)
 				fg = append(fg, fmt.Sprintf("[%d:a]aresample=48000,aformat=channel_layouts=stereo,%sadelay=%d:all=1[a%d]", in, fadeChain(l, p.Start.Add(l.At), false), ms, li))
 				audio = append(audio, fmt.Sprintf("[a%d]", li))
 				in++
@@ -732,12 +777,14 @@ func (r *Renderer) Peaks(ctx context.Context, t *tl.Timeline, id tl.ItemID, n in
 	if pr != nil && !pr.Audio {
 		return nil, fmt.Errorf("item %s has no audio", id)
 	}
-	path, _, ok := r.source(it.Media, false)
-	if !ok {
-		return nil, fmt.Errorf("media of %s is offline", id)
-	}
 	start := fileTime(it.In.Sub(mediaStart(t.Media[it.Media])), pr).Float()
 	dur := it.Dur().Float()
+	sc := r.source(it.Media, false, start, dur)
+	if !sc.OK {
+		return nil, fmt.Errorf("media of %s is offline", id)
+	}
+	path := sc.Path
+	start = math.Max(0, start-sc.Off)
 	if !(dur > 0) {
 		return nil, fmt.Errorf("item %s is empty", id)
 	}

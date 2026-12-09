@@ -46,6 +46,10 @@ commit it, branch, merge, and play any version instantly.
   vgit resolve <id|all> <ours|theirs|base>
   vgit label name [rev] [-move]     name a version ("v2-client")
   vgit relink dir...                find moved footage by content
+  vgit media                        footage this version uses: online?, codecs, size, proxies
+  vgit frame [rev] -t 12.5 -o f.jpg one exact frame as a JPEG
+  vgit render [rev] -o out.mp4 [-from t -to t]   the whole version (or a range) as one video
+  vgit doctor                       check ffmpeg and disk before something fails halfway
   vgit proxies                      build playback proxies for all footage
   vgit serve [-addr 127.0.0.1:7878] player + API for review tools and agents
   vgit fsck                         verify every version is intact
@@ -148,11 +152,20 @@ func run(cmd string, args []string) error {
 		fmt.Println("initialized empty vgit repository in", r.S.Path())
 		return nil
 	}
+	if cmd == "doctor" {
+		return cmdDoctor()
+	}
 	r, err := repo.Open(".")
 	if err != nil {
 		return err
 	}
 	switch cmd {
+	case "frame":
+		return cmdFrame(r, fs, args)
+	case "render":
+		return cmdRender(r, fs, args)
+	case "media":
+		return cmdMedia(r, fs, asJSON, args)
 	case "status":
 		pos := parse(fs, args)
 		f, err := fileArg(r, pos)
@@ -491,9 +504,44 @@ func run(cmd string, args []string) error {
 		}
 	case "proxies":
 		px := media.NewProxies(r.S.Path("proxies"), r.Media, runtime.NumCPU()/2+1)
+		t, _, err := r.Load("HEAD")
+		if err != nil {
+			return err
+		}
+		// long sources: only the windows this cut uses; everything else: the whole file
+		wins := map[tl.MediaID]map[int64]bool{}
+		for _, pc := range play.Pieces(t) {
+			for _, l := range pc.Layers {
+				pr, err := px.Probe(context.Background(), l.Media)
+				if err != nil || pr.Duration <= media.LongSource || pr.StillImage {
+					continue
+				}
+				at := play.FileTime(l.Src, pr).Float()
+				if l.Dur.Float() <= media.MaxWinClip && at >= 0 && at < pr.Duration {
+					if wins[l.Media] == nil {
+						wins[l.Media] = map[int64]bool{}
+					}
+					wins[l.Media][media.Window(at)] = true
+				}
+			}
+		}
 		ids := r.Media.IDs()
 		for i, id := range ids {
 			start := time.Now()
+			if pr, err := px.Probe(context.Background(), id); err == nil && pr.Duration > media.LongSource && !pr.StillImage {
+				var ks []int64
+				for k := range wins[id] {
+					ks = append(ks, k)
+				}
+				sort.Slice(ks, func(a, b int) bool { return ks[a] < ks[b] })
+				for _, k := range ks {
+					if err := px.EnsureWindow(context.Background(), id, k); err != nil {
+						fmt.Printf("[%d/%d] %s window %d: %v\n", i+1, len(ids), string(id)[:19], k, err)
+					}
+				}
+				fmt.Printf("[%d/%d] %s long source: %d window(s) of %.0fs ready in %v\n", i+1, len(ids), string(id)[:19], len(ks), media.WinLen, time.Since(start).Round(time.Millisecond))
+				continue
+			}
 			if _, _, err := px.Ensure(context.Background(), id); err != nil {
 				fmt.Printf("[%d/%d] %s: %v\n", i+1, len(ids), string(id)[:19], err)
 				continue
@@ -585,16 +633,17 @@ func run(cmd string, args []string) error {
 			return err
 		}
 		px := media.NewProxies(r.S.Path("proxies"), r.Media, 1)
-		keep := map[string]bool{}
+		keep := map[string]bool{} // by key: whole-file proxies and every window of a live media id
 		for id := range live {
-			keep[filepath.Base(px.VideoPath(id))], keep[filepath.Base(px.AudioPath(id))] = true, true
+			keep[media.ProxyKey(id)] = true
 		}
 		var np int
 		var freedPx int64
 		es, _ := os.ReadDir(px.Dir)
 		for _, e := range es {
 			fi, err := e.Info()
-			if err != nil || e.IsDir() || keep[e.Name()] || time.Since(fi.ModTime()) < *grace {
+			stale := strings.Contains(e.Name(), ".part") && time.Since(fi.ModTime()) > time.Hour // a build that died
+			if err != nil || e.IsDir() || (!stale && (keep[strings.SplitN(e.Name(), ".", 2)[0]] || time.Since(fi.ModTime()) < *grace)) {
 				continue
 			}
 			if os.Remove(filepath.Join(px.Dir, e.Name())) == nil {

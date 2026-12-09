@@ -469,9 +469,43 @@ type Probe struct {
 	// TCStart is the start timecode in seconds (01:00:00:00 -> 3600).
 	TCStart float64 `json:"tc,omitempty"`
 	Ver     int     `json:"v,omitempty"` // re-probe entries older than probeVer
+
+	VCodec   string  `json:"vcodec,omitempty"`
+	ACodec   string  `json:"acodec,omitempty"`
+	PixFmt   string  `json:"pix,omitempty"`
+	Channels int     `json:"ch,omitempty"`
+	Hz       int     `json:"hz,omitempty"`
+	SAR      float64 `json:"sar,omitempty"`   // pixel aspect; 0 or 1 means square
+	Field    string  `json:"field,omitempty"` // "progressive", "tt", "bb", ... as ffprobe says
+	Rotation int     `json:"rot,omitempty"`   // counter-clockwise degrees the picture is turned (phone footage)
 }
 
-const probeVer = 1
+const probeVer = 2
+
+// Interlaced reports footage that needs deinterlacing before it is scaled.
+func (p *Probe) Interlaced() bool {
+	switch p.Field {
+	case "tt", "bb", "tb", "bt":
+		return true
+	}
+	return false
+}
+
+// Normalize is the filter that turns any picture into square pixels, deinterlaced:
+// it must run before scaling or anamorphic and interlaced footage looks wrong.
+func (p *Probe) Normalize() string {
+	if p == nil {
+		return ""
+	}
+	f := ""
+	if p.Interlaced() {
+		f += "yadif=mode=0:parity=-1:deint=0,"
+	}
+	if p.SAR > 0 && math.Abs(p.SAR-1) > 0.001 {
+		f += "scale=trunc(iw*sar/2)*2:ih,setsar=1,"
+	}
+	return f
+}
 
 // tcSeconds turns "HH:MM:SS:FF" (or ";FF" drop-frame) at rate into seconds.
 func tcSeconds(tc string, rate tl.Rat) (float64, bool) {
@@ -496,7 +530,7 @@ func tcSeconds(tc string, rate tl.Rat) (float64, bool) {
 
 func ProbeFile(ctx context.Context, p string) (*Probe, error) {
 	out, err := exec.CommandContext(ctx, "ffprobe", "-v", "error", "-print_format", "json",
-		"-show_entries", "format=duration:format_tags=timecode:stream=codec_type,width,height,avg_frame_rate,r_frame_rate,nb_frames,codec_name:stream_tags=timecode", p).Output()
+		"-show_entries", "format=duration:format_tags=timecode:stream=codec_type,width,height,avg_frame_rate,r_frame_rate,nb_frames,codec_name,pix_fmt,sample_aspect_ratio,field_order,channels,sample_rate:stream_tags=timecode,rotate:stream_side_data=rotation", p).Output()
 	if err != nil {
 		return nil, fmt.Errorf("ffprobe %s: %w", filepath.Base(p), err)
 	}
@@ -513,6 +547,14 @@ func ProbeFile(ctx context.Context, p string) (*Probe, error) {
 			Avg        string            `json:"avg_frame_rate"`
 			RFrameRate string            `json:"r_frame_rate"`
 			Tags       map[string]string `json:"tags"`
+			PixFmt     string            `json:"pix_fmt"`
+			SAR        string            `json:"sample_aspect_ratio"`
+			Field      string            `json:"field_order"`
+			Channels   int               `json:"channels"`
+			Hz         string            `json:"sample_rate"`
+			Side       []struct {
+				Rotation *float64 `json:"rotation"`
+			} `json:"side_data_list"`
 		} `json:"streams"`
 	}
 	if err := json.Unmarshal(out, &v); err != nil {
@@ -527,6 +569,22 @@ func ProbeFile(ctx context.Context, p string) (*Probe, error) {
 				continue
 			}
 			pr.Video, pr.Width, pr.Height = true, s.W, s.Height
+			pr.VCodec, pr.PixFmt, pr.Field = s.Name, s.PixFmt, s.Field
+			var sn, sd float64
+			if n, _ := fmt.Sscanf(s.SAR, "%f:%f", &sn, &sd); n == 2 && sn > 0 && sd > 0 {
+				pr.SAR = sn / sd
+			}
+			rot := 0.0
+			if s.Tags["rotate"] != "" { // legacy tag: clockwise degrees
+				fmt.Sscan(s.Tags["rotate"], &rot)
+				rot = -rot
+			}
+			for _, sd := range s.Side {
+				if sd.Rotation != nil {
+					rot = *sd.Rotation
+				}
+			}
+			pr.Rotation = (int(math.Round(rot))%360 + 360) % 360 // counter-clockwise, as ffprobe reports it
 			for _, fr := range []string{s.RFrameRate, s.Avg} {
 				if r, err := tl.ParseRat(fr); err == nil && r.N > 0 {
 					pr.Rate = r
@@ -540,6 +598,10 @@ func ProbeFile(ctx context.Context, p string) (*Probe, error) {
 				}
 			}
 		case "audio":
+			if !pr.Audio {
+				pr.ACodec, pr.Channels = s.Name, s.Channels
+				fmt.Sscan(s.Hz, &pr.Hz)
+			}
 			pr.Audio = true
 		}
 	}
@@ -587,6 +649,70 @@ func key(id tl.MediaID) string {
 	return hex.EncodeToString(h[:12])
 }
 
+// Long sources are not proxied whole: an all-intra proxy of a 3-hour file is
+// bigger than the file, and a 10-second cut of it needs a few seconds. Sources
+// longer than LongSource get windows instead, built only where a cut uses them.
+// A window starts at a multiple of WinStep and is WinLen long, so any layer up
+// to MaxWinClip seconds long that starts in [k*WinStep, (k+1)*WinStep) fits in
+// window k.
+const (
+	LongSource = 600.0
+	WinStep    = 60.0
+	WinLen     = 180.0
+	MaxWinClip = WinLen - WinStep - 1
+)
+
+// Window is the proxy window that serves a layer starting at source time t.
+func Window(t float64) int64 {
+	if t < 0 {
+		return 0
+	}
+	return int64(math.Floor(t / WinStep))
+}
+
+// ProxyKey is the file-name prefix of everything cached for a media id.
+func ProxyKey(id tl.MediaID) string { return key(id) }
+
+func (p *Proxies) WinPath(id tl.MediaID, k int64, video bool) string {
+	ext := ".wav"
+	if video {
+		ext = ".mp4"
+	}
+	return filepath.Join(p.Dir, fmt.Sprintf("%s.w%d%s", key(id), k, ext))
+}
+
+// EnsureWindow builds window k of a long source (video and audio, whichever it has).
+func (p *Proxies) EnsureWindow(ctx context.Context, id tl.MediaID, k int64) error {
+	src, err := p.Reg.Locate(id)
+	if err != nil {
+		return err
+	}
+	pr, err := p.probe(ctx, id, src)
+	if err != nil {
+		return err
+	}
+	from, win := fmt.Sprintf("%.3f", float64(k)*WinStep), fmt.Sprintf("%.3f", WinLen)
+	if pr.Video && !pr.StillImage {
+		if err := p.once(ctx, p.WinPath(id, k, true), func(tmp string) []string {
+			return []string{"-hide_banner", "-loglevel", "error", "-y", "-ss", from, "-t", win, "-i", src,
+				"-map", "0:v:0", "-an", "-vf", pr.Normalize() + "scale=-2:540:flags=bilinear,format=yuv420p",
+				"-c:v", "libx264", "-preset", "ultrafast", "-tune", "fastdecode", "-g", "1", "-crf", "23",
+				"-movflags", "+faststart", "-f", "mp4", tmp}
+		}); err != nil {
+			return err
+		}
+	}
+	if pr.Audio {
+		if err := p.once(ctx, p.WinPath(id, k, false), func(tmp string) []string {
+			return []string{"-hide_banner", "-loglevel", "error", "-y", "-ss", from, "-t", win, "-i", src, "-map", "0:a:0", "-vn",
+				"-ac", "2", "-ar", "48000", "-c:a", "pcm_s16le", "-f", "wav", tmp}
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (p *Proxies) VideoPath(id tl.MediaID) string { return filepath.Join(p.Dir, key(id)+".mp4") }
 func (p *Proxies) AudioPath(id tl.MediaID) string { return filepath.Join(p.Dir, key(id)+".wav") }
 
@@ -608,7 +734,7 @@ func (p *Proxies) Ensure(ctx context.Context, id tl.MediaID) (video, audio strin
 				args = []string{"-loop", "1", "-t", "1", "-i", src}
 			}
 			return append(append([]string{"-hide_banner", "-loglevel", "error", "-y"}, args...),
-				"-map", "0:v:0", "-an", "-vf", "scale=-2:540:flags=bilinear,format=yuv420p",
+				"-map", "0:v:0", "-an", "-vf", pr.Normalize()+"scale=-2:540:flags=bilinear,format=yuv420p",
 				"-c:v", "libx264", "-preset", "ultrafast", "-tune", "fastdecode", "-g", "1", "-crf", "23",
 				"-movflags", "+faststart", "-f", "mp4", tmp)
 		}); err != nil {

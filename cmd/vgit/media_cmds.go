@@ -1,0 +1,391 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/AasheeshLikePanner/vgit/media"
+	"github.com/AasheeshLikePanner/vgit/play"
+	"github.com/AasheeshLikePanner/vgit/repo"
+	tl "github.com/AasheeshLikePanner/vgit/timeline"
+)
+
+func newRenderer(r *repo.Repo) *play.Renderer {
+	px := media.NewProxies(r.S.Path("proxies"), r.Media, runtime.NumCPU()/2+1)
+	rd := play.NewRenderer(r.S.Path("cache"), r.Media, px)
+	rd.Background = false // one-shot: nothing may outlive this process
+	return rd
+}
+
+// parseTime reads seconds ("12.5"), "m:ss", "h:mm:ss(.ms)" or timecode "h:mm:ss:ff" at rate.
+func parseTime(s string, rate tl.Rat) (float64, error) {
+	s = strings.TrimSpace(s)
+	if !strings.ContainsAny(s, ":;") {
+		var v float64
+		if _, err := fmt.Sscan(s, &v); err != nil || v < 0 || v > 1e7 || v != v {
+			return 0, fmt.Errorf("bad time %q (seconds, m:ss, h:mm:ss or h:mm:ss:ff)", s)
+		}
+		return v, nil
+	}
+	parts := strings.FieldsFunc(s, func(r rune) bool { return r == ':' || r == ';' })
+	var n [4]float64
+	if len(parts) > 4 {
+		return 0, fmt.Errorf("bad time %q", s)
+	}
+	for i, p := range parts {
+		if _, err := fmt.Sscan(p, &n[i]); err != nil || n[i] < 0 {
+			return 0, fmt.Errorf("bad time %q", s)
+		}
+	}
+	switch len(parts) {
+	case 2:
+		return n[0]*60 + n[1], nil
+	case 3:
+		return n[0]*3600 + n[1]*60 + n[2], nil
+	default:
+		if rate.N <= 0 {
+			return 0, errors.New("timecode needs a frame rate")
+		}
+		return n[0]*3600 + n[1]*60 + n[2] + n[3]/rate.Float(), nil
+	}
+}
+
+func cmdFrame(r *repo.Repo, fs *flag.FlagSet, args []string) error {
+	at := fs.String("t", "0", "time: seconds, m:ss or h:mm:ss:ff")
+	o := fs.String("o", "frame.jpg", "output .jpg")
+	pos := parse(fs, args)
+	rev := "HEAD"
+	if len(pos) > 0 {
+		rev = pos[0]
+	}
+	t, c, err := r.Load(rev)
+	if err != nil {
+		return err
+	}
+	sec, err := parseTime(*at, t.Rate)
+	if err != nil {
+		return err
+	}
+	if d := t.Duration().Float(); sec >= d && d > 0 {
+		return fmt.Errorf("%s is past the end of the cut (%.2fs)", *at, d)
+	}
+	start := time.Now()
+	b, err := newRenderer(r).Frame(context.Background(), t, tl.I(int64(sec*t.Rate.Float())).Div(t.Rate))
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(*o, b, 0o644); err != nil {
+		return err
+	}
+	fmt.Printf("%s  %s @ %.3fs  %d bytes  %.2fs\n", *o, short(c.Hash), sec, len(b), time.Since(start).Seconds())
+	return nil
+}
+
+func cmdRender(r *repo.Repo, fs *flag.FlagSet, args []string) error {
+	o := fs.String("o", "", "output .mp4 (default <rev>.mp4)")
+	from := fs.String("from", "", "start (seconds or timecode)")
+	to := fs.String("to", "", "end (seconds or timecode)")
+	pos := parse(fs, args)
+	rev := "HEAD"
+	if len(pos) > 0 {
+		rev = pos[0]
+	}
+	t, c, err := r.Load(rev)
+	if err != nil {
+		return err
+	}
+	out := *o
+	if out == "" {
+		out = short(c.Hash) + ".mp4"
+	}
+	lo, hi := 0.0, t.Duration().Float()
+	if *from != "" {
+		if lo, err = parseTime(*from, t.Rate); err != nil {
+			return err
+		}
+	}
+	if *to != "" {
+		if hi, err = parseTime(*to, t.Rate); err != nil {
+			return err
+		}
+	}
+	if !(lo < hi) || lo >= t.Duration().Float() {
+		return fmt.Errorf("nothing to render between %.2fs and %.2fs (the cut is %.2fs)", lo, hi, t.Duration().Float())
+	}
+	var ps []*play.Piece
+	for _, p := range play.Pieces(t) {
+		if p.Start.Float()+p.Dur.Float() > lo && p.Start.Float() < hi {
+			ps = append(ps, p)
+		}
+	}
+	if len(ps) == 0 {
+		return errors.New("the cut has no pieces in that range")
+	}
+	rd := newRenderer(r)
+	start := time.Now()
+	files := make([]string, len(ps))
+	errs := make([]error, len(ps))
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	done := 0
+	gate := make(chan struct{}, runtime.NumCPU()) // Renderer caps ffmpeg itself; this just bounds goroutines
+	for i, p := range ps {
+		wg.Add(1)
+		gate <- struct{}{}
+		go func() {
+			defer func() { <-gate; wg.Done() }()
+			files[i], errs[i] = rd.Render(context.Background(), p, "ts")
+			mu.Lock()
+			done++
+			if done%max(1, len(ps)/10) == 0 || done == len(ps) {
+				fmt.Fprintf(os.Stderr, "  rendered %d/%d pieces\n", done, len(ps))
+			}
+			mu.Unlock()
+		}()
+	}
+	wg.Wait()
+	for i, e := range errs {
+		if e != nil {
+			return fmt.Errorf("piece %d (%.2fs): %w", i, ps[i].Start.Float(), e)
+		}
+	}
+	list, err := os.CreateTemp(r.S.Path("tmp"), "concat-*.txt")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(list.Name())
+	for i, f := range files {
+		// each piece contributes exactly its own length: AAC padding at the end of a piece
+		// would otherwise stack up (about 27 ms a piece, minutes over a long cut)
+		fmt.Fprintf(list, "file '%s'\nduration %.6f\n", strings.ReplaceAll(f, "'", `'\''`), ps[i].Dur.Float())
+	}
+	list.Close()
+	if os.Getenv("VGIT_DEBUG") != "" {
+		b, _ := os.ReadFile(list.Name())
+		os.WriteFile(out+".list", b, 0o644)
+	}
+	args2 := []string{"-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i", list.Name()}
+	if *from != "" || *to != "" {
+		// pieces are whole; cut to the exact range (re-encode: the range may not sit on a keyframe)
+		args2 = append(args2, "-ss", fmt.Sprintf("%.6f", lo-ps[0].Start.Float()), "-t", fmt.Sprintf("%.6f", hi-lo),
+			"-frames:v", fmt.Sprint(int((hi-lo)*t.Rate.Float()+0.5)),
+			"-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-c:a", "aac", "-b:a", "192k")
+	} else {
+		args2 = append(args2, "-c", "copy", "-bsf:a", "aac_adtstoasc")
+	}
+	args2 = append(args2, "-movflags", "+faststart", out+".part.mp4")
+	var stderr bytes.Buffer
+	cmd := exec.Command("ffmpeg", args2...)
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		os.Remove(out + ".part.mp4")
+		return fmt.Errorf("joining pieces: %v: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	if err := os.Rename(out+".part.mp4", out); err != nil {
+		return err
+	}
+	fi, _ := os.Stat(out)
+	fmt.Printf("%s  %s  %.2fs of video  %s  in %.1fs\n", out, short(c.Hash), hi-lo, human(fi.Size()), time.Since(start).Seconds())
+	return nil
+}
+
+type mediaRow struct {
+	ID      string       `json:"id"`
+	File    string       `json:"file,omitempty"`
+	Online  bool         `json:"online"`
+	Size    int64        `json:"size,omitempty"`
+	Used    int          `json:"used"`
+	Probe   *media.Probe `json:"probe,omitempty"`
+	ProxyV  int64        `json:"proxy_video,omitempty"`
+	ProxyA  int64        `json:"proxy_audio,omitempty"`
+	Problem string       `json:"problem,omitempty"`
+}
+
+func cmdMedia(r *repo.Repo, fs *flag.FlagSet, asJSON *bool, args []string) error {
+	rev := fs.String("rev", "HEAD", "version whose footage to list")
+	parse(fs, args)
+	t, _, err := r.Load(*rev)
+	if err != nil {
+		return err
+	}
+	used := map[tl.MediaID]int{}
+	for _, it := range t.Items {
+		if it.Media != "" {
+			used[it.Media]++
+		}
+	}
+	ids := map[tl.MediaID]bool{}
+	for id := range used {
+		ids[id] = true
+	}
+	var list []tl.MediaID
+	for id := range ids {
+		list = append(list, id)
+	}
+	sort.Slice(list, func(i, j int) bool { return list[i] < list[j] })
+	px := media.NewProxies(r.S.Path("proxies"), r.Media, 2)
+	var rows []mediaRow
+	for _, id := range list {
+		row := mediaRow{ID: string(id), Used: used[id]}
+		if p, err := r.Media.Locate(id); err == nil {
+			row.Online, row.File = true, p
+			if fi, err := os.Stat(p); err == nil {
+				row.Size = fi.Size()
+			}
+			if pr, err := px.Probe(context.Background(), id); err == nil {
+				row.Probe = pr
+			} else {
+				row.Problem = err.Error()
+			}
+		} else {
+			row.Problem = err.Error()
+			if m := t.Media[id]; m != nil {
+				row.File = m.URL
+			}
+		}
+		if es, err := os.ReadDir(px.Dir); err == nil { // whole-file proxies and windows alike
+			for _, e := range es {
+				if strings.HasPrefix(e.Name(), media.ProxyKey(id)+".") && !strings.Contains(e.Name(), ".part") {
+					if fi, err := e.Info(); err == nil {
+						if strings.HasSuffix(e.Name(), ".wav") {
+							row.ProxyA += fi.Size()
+						} else {
+							row.ProxyV += fi.Size()
+						}
+					}
+				}
+			}
+		}
+		rows = append(rows, row)
+	}
+	r.Media.Save()
+	out(*asJSON, rows, func() {
+		fmt.Printf("%-14s %-8s %-9s %-9s %-26s %-22s %-9s %s\n", "MEDIA", "STATE", "SIZE", "LENGTH", "VIDEO", "AUDIO", "PROXY", "FILE")
+		for _, m := range rows {
+			state, vid, aud, length := "online", "-", "-", "-"
+			if !m.Online {
+				state = "OFFLINE"
+			} else if m.Problem != "" {
+				state = "UNREADABLE"
+			}
+			if p := m.Probe; p != nil {
+				length = fmt.Sprintf("%.1fs", p.Duration)
+				if p.Video {
+					vid = fmt.Sprintf("%s %dx%d", p.VCodec, p.Width, p.Height)
+					if !p.Rate.IsZero() {
+						vid += fmt.Sprintf(" %.3gfps", p.Rate.Float())
+					}
+					if p.StillImage {
+						vid += " still"
+					}
+					if p.Interlaced() {
+						vid += " interlaced"
+					}
+					if p.SAR > 0 && (p.SAR < 0.999 || p.SAR > 1.001) {
+						vid += fmt.Sprintf(" sar%.2f", p.SAR)
+					}
+					if p.Rotation != 0 {
+						vid += fmt.Sprintf(" rot%d", p.Rotation)
+					}
+				}
+				if p.Audio {
+					aud = fmt.Sprintf("%s %dch %dHz", p.ACodec, p.Channels, p.Hz)
+				}
+			}
+			file := m.File
+			if m.Problem != "" {
+				file += "  (" + m.Problem + ")"
+			}
+			px := "-"
+			if m.ProxyV+m.ProxyA > 0 {
+				px = human(m.ProxyV + m.ProxyA)
+			}
+			fmt.Printf("%-14s %-8s %-9s %-9s %-26s %-22s %-9s %s\n", strings.TrimPrefix(m.ID, "sha256:")[:12], state, human(m.Size), length, vid, aud, px, file)
+		}
+		if len(rows) == 0 {
+			fmt.Println("this version uses no footage")
+		}
+	})
+	return nil
+}
+
+// doctor checks everything vgit needs from the machine before something fails halfway.
+func cmdDoctor() error {
+	bad := 0
+	check := func(name string, err error, detail string) {
+		if err != nil {
+			bad++
+			fmt.Printf("  FAIL  %-22s %v\n", name, err)
+			return
+		}
+		fmt.Printf("  ok    %-22s %s\n", name, detail)
+	}
+	ver := func(bin string) (string, error) {
+		b, err := exec.Command(bin, "-version").Output()
+		if err != nil {
+			return "", fmt.Errorf("%s not found on PATH (install ffmpeg)", bin)
+		}
+		return strings.SplitN(string(b), "\n", 2)[0], nil
+	}
+	v, err := ver("ffmpeg")
+	check("ffmpeg", err, v)
+	v, err = ver("ffprobe")
+	check("ffprobe", err, v)
+	if err == nil {
+		enc, _ := exec.Command("ffmpeg", "-hide_banner", "-encoders").Output()
+		for _, e := range []string{"libx264", "aac"} {
+			var err error
+			if !bytes.Contains(enc, []byte(" "+e+" ")) {
+				err = fmt.Errorf("this ffmpeg has no %s encoder; playback cannot render", e)
+			}
+			check("encoder "+e, err, "available")
+		}
+		var se bytes.Buffer
+		cmd := exec.Command("ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=128x72:d=0.2", "-c:v", "libx264", "-f", "null", "-")
+		cmd.Stderr = &se
+		var e2 error
+		if cmd.Run() != nil {
+			e2 = fmt.Errorf("test encode failed: %s", strings.TrimSpace(se.String()))
+		}
+		check("test encode", e2, "h264 encode works")
+	}
+	if r, err := repo.Open("."); err == nil {
+		for _, d := range []string{"cache", "proxies"} {
+			var total int64
+			filepath.WalkDir(r.S.Path(d), func(p string, de os.DirEntry, err error) error {
+				if err == nil && !de.IsDir() {
+					if fi, err := de.Info(); err == nil {
+						total += fi.Size()
+					}
+				}
+				return nil
+			})
+			fmt.Printf("  info  %-22s %s\n", d, human(total))
+		}
+		if free, err := freeSpace(r.S.Path()); err == nil {
+			var e error
+			if free < 2<<30 {
+				e = fmt.Errorf("only %s free: proxies and renders need room (vgit gc frees cache)", human(int64(free)))
+			}
+			check("disk space", e, human(int64(free))+" free")
+		}
+	} else {
+		fmt.Println("  info  (not inside a vgit repository: skipped repo checks)")
+	}
+	if bad > 0 {
+		return fmt.Errorf("%d check(s) failed", bad)
+	}
+	fmt.Println("everything vgit needs is here")
+	return nil
+}
