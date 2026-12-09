@@ -55,6 +55,7 @@ type Registry struct {
 	Lock       func() (func(), error) `json:"-"`
 	dirtyEntry map[tl.MediaID]bool
 	dirtySeen  map[string]bool
+	lastPickup time.Time
 }
 
 // mark records what this process changed; call with mu held.
@@ -327,8 +328,8 @@ func (r *Registry) Locate(id tl.MediaID) (string, error) {
 		}
 		return "", fmt.Errorf("media %s is offline", id)
 	}
+	e := r.Entry(id)
 	r.mu.Lock()
-	e := r.Entries[id]
 	var paths []string
 	if e != nil {
 		paths = append(paths, e.Paths...)
@@ -414,8 +415,44 @@ func (r *Registry) Relink(want []tl.MediaID, dirs ...string) (map[tl.MediaID]str
 // file shows up at that url later it is hashed and the caller can swap ids.
 func (r *Registry) Entry(id tl.MediaID) *Entry {
 	r.mu.Lock()
+	e := r.Entries[id]
+	r.mu.Unlock()
+	if e == nil && r.pickup() {
+		r.mu.Lock()
+		e = r.Entries[id]
+		r.mu.Unlock()
+	}
+	return e
+}
+
+// pickup adds entries other vgit processes saved since we loaded (a
+// long-running serve sees footage registered by status or relink). At most
+// once a second; reports whether it looked.
+func (r *Registry) pickup() bool {
+	r.mu.Lock()
+	if time.Since(r.lastPickup) < time.Second {
+		r.mu.Unlock()
+		return false
+	}
+	r.lastPickup = time.Now()
+	r.mu.Unlock()
+	disk, err := OpenRegistry(r.path)
+	if err != nil {
+		return false
+	}
+	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.Entries[id]
+	for id, e := range disk.Entries {
+		if r.Entries[id] == nil {
+			r.Entries[id] = e
+		}
+	}
+	for p, x := range disk.Seen {
+		if _, ok := r.Seen[p]; !ok {
+			r.Seen[p] = x
+		}
+	}
+	return true
 }
 
 // ---- probe ----

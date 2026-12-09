@@ -463,10 +463,15 @@ func (r *Renderer) args(p *Piece, out string, frameOnly bool, probes map[tl.Medi
 	if frameOnly {
 		return append(a, "-frames:v", "1", "-q:v", "4", "-f", "mjpeg", out)
 	}
-	return append(a, "-map", "[aout]", "-t", d,
+	a = append(a, "-map", "[aout]", "-t", d,
 		"-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-crf", "26", "-g", "250",
-		"-c:a", "aac", "-b:a", "128k", "-ar", "48000",
-		"-output_ts_offset", secs(p.Start), "-muxdelay", "0", "-muxpreload", "0", "-f", "mpegts", out)
+		"-profile:v", "high", "-level", "4.1", "-c:a", "aac", "-b:a", "128k", "-ar", "48000")
+	if strings.Contains(filepath.Base(out), ".mp4") {
+		// fragmented MP4 for browsers (Media Source Extensions); times start at
+		// 0 and the player places each piece at its start
+		return append(a, "-movflags", "frag_keyframe+empty_moov+default_base_moof", "-f", "mp4", out)
+	}
+	return append(a, "-output_ts_offset", secs(p.Start), "-muxdelay", "0", "-muxpreload", "0", "-f", "mpegts", out)
 }
 
 // probes finds which streams each media in the piece has (cached in the
@@ -490,12 +495,18 @@ func (r *Renderer) probes(ctx context.Context, p *Piece) map[tl.MediaID]*media.P
 }
 
 // Path returns where a piece is cached.
-func (r *Renderer) Path(p *Piece) string { return filepath.Join(r.Dir, p.Hash()+".ts") }
+// Path returns where a piece is cached; ext is "ts" (HLS) or "mp4" (browsers).
+func (r *Renderer) Path(p *Piece, ext string) string {
+	if ext != "mp4" {
+		ext = "ts"
+	}
+	return filepath.Join(r.Dir, p.Hash()+"."+ext)
+}
 
 // Render returns the path of the rendered piece, rendering it if needed.
 // Concurrent requests share one ffmpeg; it is killed when nobody waits.
-func (r *Renderer) Render(ctx context.Context, p *Piece) (string, error) {
-	out := r.Path(p)
+func (r *Renderer) Render(ctx context.Context, p *Piece, ext string) (string, error) {
+	out := r.Path(p, ext)
 	if _, err := os.Stat(out); err == nil {
 		touch(out)
 		return out, nil

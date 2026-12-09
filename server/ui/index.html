@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>vgit</title>
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<aside id="side">
+  <div class="brand">vgit</div>
+  <nav aria-label="Branches">
+    <h2>Branches</h2>
+    <ul id="branches"></ul>
+    <button type="button" id="newBranch" class="ghost">+ New branch</button>
+    <h2>Labels</h2>
+    <ul id="labels"></ul>
+  </nav>
+</aside>
+
+<main>
+  <header id="bar">
+    <div>
+      <h1 id="title">Loading…</h1>
+      <p id="subtitle" class="muted"></p>
+    </div>
+    <button type="button" id="mergeBtn">Merge…</button>
+  </header>
+
+  <section id="stage" aria-label="Player">
+    <div class="screen">
+      <video id="video" playsinline></video>
+      <img id="scrub" alt="" hidden>
+      <div id="tag" hidden></div>
+      <div id="msg" hidden></div>
+    </div>
+    <div id="controls">
+      <button type="button" id="playBtn" aria-label="Play">▶</button>
+      <output id="time">00:00:00:00</output>
+      <span class="muted" id="dur"></span>
+    </div>
+    <canvas id="strip" aria-label="Timeline: click to jump, drag to scrub"></canvas>
+  </section>
+
+  <div id="lower">
+    <section id="history" aria-labelledby="hHist">
+      <h2 id="hHist">History</h2>
+      <ol id="commits"></ol>
+    </section>
+    <section id="detail" aria-live="polite"></section>
+  </div>
+</main>
+
+<dialog id="mergeDlg" closedby="any" aria-labelledby="mergeTitle">
+  <form method="dialog" id="mergeForm">
+    <h2 id="mergeTitle">Merge branches</h2>
+    <label>Bring in <select name="from" required></select></label>
+    <label>into <select name="into" required></select></label>
+    <p class="muted">Conflicts never block a merge: you get a cut that plays, with each decision listed.</p>
+    <p class="err" hidden></p>
+    <menu>
+      <button type="submit" value="cancel" formnovalidate class="ghost">Cancel</button>
+      <button type="submit" value="ok" autofocus>Merge</button>
+    </menu>
+  </form>
+</dialog>
+
+<dialog id="branchDlg" closedby="any" aria-labelledby="branchTitle">
+  <form method="dialog" id="branchForm">
+    <h2 id="branchTitle">New branch</h2>
+    <label>Name <input name="name" required pattern="[A-Za-z0-9._\-/]+" autocomplete="off" autofocus></label>
+    <label>from <select name="from"></select></label>
+    <p class="err" hidden></p>
+    <menu>
+      <button type="submit" value="cancel" formnovalidate class="ghost">Cancel</button>
+      <button type="submit" value="ok">Create</button>
+    </menu>
+  </form>
+</dialog>
+</body>
+</html>

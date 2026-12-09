@@ -5,9 +5,11 @@ package server
 
 import (
 	"context"
+	"embed"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/http"
 	"os"
@@ -23,6 +25,9 @@ import (
 	tl "github.com/AasheeshLikePanner/vgit/timeline"
 )
 
+//go:embed ui
+var uiFiles embed.FS
+
 type Server struct {
 	R     *repo.Repo
 	Play  *play.Renderer
@@ -36,6 +41,8 @@ func New(r *repo.Repo, parallel int) *Server {
 
 func (s *Server) Handler() http.Handler {
 	m := http.NewServeMux()
+	ui, _ := fs.Sub(uiFiles, "ui")
+	m.Handle("GET /", http.FileServerFS(ui))
 	m.HandleFunc("GET /api/status", s.status)
 	m.HandleFunc("GET /api/branches", s.branches)
 	m.HandleFunc("GET /api/log", s.log)
@@ -187,7 +194,7 @@ func (s *Server) diff(w http.ResponseWriter, r *http.Request) {
 	send(w, map[string]any{"a": ac.Hash, "b": bc.Hash, "summary": tl.Summarize(ch), "changes": ch, "regions": play.Changes(a, b)})
 }
 
-var pieceRe = regexp.MustCompile(`^(\d{1,7})\.ts$`)
+var pieceRe = regexp.MustCompile(`^(\d{1,7})\.(ts|mp4)$`)
 
 func (s *Server) play(w http.ResponseWriter, r *http.Request) {
 	rev, file := r.PathValue("rev"), r.PathValue("file")
@@ -196,11 +203,9 @@ func (s *Server) play(w http.ResponseWriter, r *http.Request) {
 		s.failErr(w, err)
 		return
 	}
-	if string(h) != rev { // always address pieces by immutable commit hash
-		if file == "index.m3u8" {
-			http.Redirect(w, r, "/api/play/"+string(h)+"/index.m3u8", http.StatusFound)
-			return
-		}
+	if string(h) != rev && (file == "index.m3u8" || file == "pieces.json") { // address pieces by immutable commit hash
+		http.Redirect(w, r, "/api/play/"+string(h)+"/"+file, http.StatusFound)
+		return
 	}
 	t, _, err := s.R.Load(string(h))
 	if err != nil {
@@ -208,10 +213,22 @@ func (s *Server) play(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ps := play.Pieces(t)
-	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	if string(h) == rev {
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	} else {
+		w.Header().Set("Cache-Control", "no-cache") // a branch name can move
+	}
 	if file == "index.m3u8" {
 		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
 		fmt.Fprint(w, play.Playlist(ps, func(i int) string { return strconv.Itoa(i) + ".ts" }))
+		return
+	}
+	if file == "pieces.json" { // for browser players that append pieces themselves
+		out := make([]spanJSON, len(ps))
+		for i, p := range ps {
+			out[i] = spanJSON{p.Start.Float(), p.Start.Add(p.Dur).Float()}
+		}
+		send(w, map[string]any{"commit": h, "pieces": out})
 		return
 	}
 	m := pieceRe.FindStringSubmatch(file)
@@ -226,13 +243,13 @@ func (s *Server) play(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
 	defer cancel()
-	p, err := s.Play.Render(ctx, ps[i])
+	p, err := s.Play.Render(ctx, ps[i], m[2])
 	if err != nil {
 		w.Header().Del("Cache-Control")
 		fail(w, http.StatusInternalServerError, "%v", err)
 		return
 	}
-	w.Header().Set("Content-Type", "video/mp2t")
+	w.Header().Set("Content-Type", map[string]string{"ts": "video/mp2t", "mp4": "video/mp4"}[m[2]])
 	http.ServeFile(w, r, p)
 }
 

@@ -118,7 +118,7 @@ func TestPiecesFrameAccurate(t *testing.T) {
 	var files []string
 	for _, p := range ps {
 		start := time.Now()
-		f, err := e.r.Render(context.Background(), p)
+		f, err := e.r.Render(context.Background(), p, "ts")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -141,7 +141,7 @@ func TestPiecesFrameAccurate(t *testing.T) {
 	}
 	// cached: second render is a file stat
 	start := time.Now()
-	e.r.Render(context.Background(), ps[0])
+	e.r.Render(context.Background(), ps[0], "ts")
 	if d := time.Since(start); d > 5*time.Millisecond {
 		t.Fatalf("cache hit took %v", d)
 	}
@@ -185,7 +185,7 @@ func TestOfflineMediaAndCancel(t *testing.T) {
 	x.Media["sha256:gone"] = &tl.Media{ID: "sha256:gone", Rate: tl.I(25)}
 	x.Items["c1"].Media = "sha256:gone"
 	ps := Pieces(x)
-	f, err := e.r.Render(context.Background(), ps[0])
+	f, err := e.r.Render(context.Background(), ps[0], "ts")
 	if err != nil {
 		t.Fatal("offline media must render a slate, not fail:", err)
 	}
@@ -200,7 +200,7 @@ func TestOfflineMediaAndCancel(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := 0; i < 3; i++ {
 		wg.Add(1)
-		go func() { defer wg.Done(); e.r.Render(ctx, p) }()
+		go func() { defer wg.Done(); e.r.Render(ctx, p, "ts") }()
 	}
 	time.Sleep(20 * time.Millisecond)
 	cancel()
@@ -211,7 +211,7 @@ func TestOfflineMediaAndCancel(t *testing.T) {
 		t.Fatal("partial files left after cancel", parts)
 	}
 	// and the same piece still renders fine afterwards
-	if _, err := e.r.Render(context.Background(), p); err != nil {
+	if _, err := e.r.Render(context.Background(), p, "ts"); err != nil {
 		t.Fatal(err)
 	}
 }
