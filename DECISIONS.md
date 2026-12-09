@@ -89,18 +89,20 @@ Git for video edits. This answers Cardboard's Hard Problem #10, "Version Control
 
 ## Status
 
-**Done and verified with the real binary:** timeline engine, merge (100k fuzzed merges), storage, OTIO import/export, media hashing and relinking, proxies, instant playback, HTTP API, the CLI (init, commit, status, log, show, diff, branch, switch, checkout, merge, conflicts, resolve, label, relink, proxies, serve, apply, fsck), and crash, race and wrong-order testing.
+**Backend done and verified with the real binary:** timeline engine, merge (100k fuzzed merges), storage, OTIO import/export, media hashing and relinking, proxies, instant playback with dissolves and timecode, the HTTP API, and every CLI command (init, commit, status, log, show, diff, branch, switch, checkout, merge, conflicts, resolve, label, relink, proxies, serve, apply, fsck, gc).
 
-**Measured:** commit 13–24 ms; branch and switch ~10 ms; log over 1,005 commits 31 ms; diff of 7,000 items 67 ms; first playable piece 0.22–0.38 s cold, ~0.1 s with proxies, 2 ms cached.
+**Hardening pass, all checked with the real binary:**
+- **Speed:** the OTIO import parses once, and trees are cached. A 7,000-item commit dropped from 0.29 s to 0.12 s, and `show` from 0.26 s to 0.02 s.
+- **Never crash:** a panic becomes an error everywhere. 300 mangled cuts gave 0 crashes and exact round trips. Junk HTTP requests get a clean 4xx.
+- **Exact time at any frame rate:** 128-bit comparison, a flick grid for non-frame times, and the clip's own rate carried in metadata.
+- **Commit index bug:** entries had no newlines, so short hashes from `log` couldn't be used and `log` took the slow path. Fixed, existing indexes still load, and a lost index heals itself.
+- **Media registry race:** merged on save under the repo lock. 20 racing processes keep all 20 entries (5 before).
+- **Windows:** `file:///C:/` and UNC paths, and a `LockFileEx` lock. Builds, not yet run on Windows.
+- **Timecode:** fixed a sign bug that made Resolve cuts of TC-stamped footage start in the wrong place. Start timecode is probed, including drop-frame.
+- **Dissolves:** rendered across piece boundaries with an audio crossfade. Clamped to the handles that exist; when a clip runs out of handle, its last frame is held.
+- **`vgit gc`:** LRU playback cache, unused proxies, and unreachable objects after a grace period (10 minutes minimum, so it can't race a commit). `serve` trims its cache on its own.
+- **Render cache is versioned,** so a renderer change can never serve stale pieces.
 
-**Backend work left before the frontend, in order:**
-1. **Import speed.** 7,000 items take 0.3 s because the JSON is parsed several times. Parse once.
-2. **Never crash.** Recover any panic into an error. Guard against rational overflow from odd frame rates.
-3. **Media registry races.** Two processes saving at once can lose entries. Merge on save, under a lock.
-4. **Windows.** `file:///C:/...` paths, and a real cross-process lock.
-5. **Timecode-start media** (e.g. footage starting at 01:00:00:00 without available_range) must play from the right frame.
-6. **Transitions** (dissolves) rendered in playback.
-7. **`vgit gc`** to cap the render cache and clear old proxies, so disks don't fill.
-8. Re-run the torture runs (kill -9, races, wrong order, big timelines) and update the numbers.
+**Measured:** status, show and diff in 5–8 ms. Commit 13–24 ms. 7,000 items: commit 0.12 s, diff 30 ms. Log over 1,047 commits 8 ms. First playable piece 0.1–0.4 s, cached 1 ms, frame 0.08 s.
 
-**Then:** the frontend (player, version and branch view, "play the change" before/after, conflict decisions).
+**Next:** the frontend (player, version and branch view, "play the change" before/after, conflict decisions).

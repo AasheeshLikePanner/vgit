@@ -530,6 +530,8 @@ func run(cmd string, args []string) error {
 		h, ch, err := r.Apply(*branch, exp, edits, *msg)
 		if err != nil {
 			if errors.Is(err, store.ErrStale) {
+				now, _ := r.S.Ref("heads/" + *branch)
+				fmt.Fprintf(os.Stderr, "vgit: stale: %s moved to %s since %s; re-read it and retry\n", *branch, short(now), short(exp))
 				os.Exit(3) // distinct code: re-read and retry
 			}
 			return err
@@ -723,4 +725,11 @@ func human(b int64) string {
 		return fmt.Sprintf("%.1f KB", float64(b)/(1<<10))
 	}
 	return fmt.Sprintf("%d B", b)
+}
+
+func short(h store.Hash) string {
+	if len(h) > 10 {
+		return string(h[:10])
+	}
+	return string(h)
 }
