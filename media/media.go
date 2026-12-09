@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/url"
 	"os"
 	"os/exec"
@@ -428,25 +429,53 @@ type Probe struct {
 	Audio    bool    `json:"audio"`
 	// StillImage is true for pictures (png, jpg): they last as long as a clip says.
 	StillImage bool `json:"still,omitempty"`
+	// TCStart is the start timecode in seconds (01:00:00:00 -> 3600).
+	TCStart float64 `json:"tc,omitempty"`
+	Ver     int     `json:"v,omitempty"` // re-probe entries older than probeVer
+}
+
+const probeVer = 1
+
+// tcSeconds turns "HH:MM:SS:FF" (or ";FF" drop-frame) at rate into seconds.
+func tcSeconds(tc string, rate tl.Rat) (float64, bool) {
+	var h, m, s, f int
+	drop := strings.ContainsAny(tc, ";.")
+	clean := strings.NewReplacer(";", ":", ".", ":").Replace(tc)
+	if n, _ := fmt.Sscanf(clean, "%d:%d:%d:%d", &h, &m, &s, &f); n != 4 || rate.N <= 0 {
+		return 0, false
+	}
+	fps := int(math.Round(rate.Float()))
+	if fps <= 0 || m > 59 || s > 59 || f >= fps {
+		return 0, false
+	}
+	frames := ((h*60+m)*60+s)*fps + f
+	if drop && fps%30 == 0 { // 29.97 drops 2 numbers a minute, 59.94 drops 4, except every 10th
+		d := fps / 15
+		mins := h*60 + m
+		frames -= d * (mins - mins/10)
+	}
+	return float64(frames) / rate.Float(), true
 }
 
 func ProbeFile(ctx context.Context, p string) (*Probe, error) {
 	out, err := exec.CommandContext(ctx, "ffprobe", "-v", "error", "-print_format", "json",
-		"-show_entries", "format=duration:stream=codec_type,width,height,avg_frame_rate,r_frame_rate,nb_frames,codec_name", p).Output()
+		"-show_entries", "format=duration:format_tags=timecode:stream=codec_type,width,height,avg_frame_rate,r_frame_rate,nb_frames,codec_name:stream_tags=timecode", p).Output()
 	if err != nil {
 		return nil, fmt.Errorf("ffprobe %s: %w", filepath.Base(p), err)
 	}
 	var v struct {
 		Format struct {
-			Duration string `json:"duration"`
+			Duration string            `json:"duration"`
+			Tags     map[string]string `json:"tags"`
 		} `json:"format"`
 		Streams []struct {
-			Type       string `json:"codec_type"`
-			Name       string `json:"codec_name"`
-			W          int    `json:"width"`
-			Height     int    `json:"height"`
-			Avg        string `json:"avg_frame_rate"`
-			RFrameRate string `json:"r_frame_rate"`
+			Type       string            `json:"codec_type"`
+			Name       string            `json:"codec_name"`
+			W          int               `json:"width"`
+			Height     int               `json:"height"`
+			Avg        string            `json:"avg_frame_rate"`
+			RFrameRate string            `json:"r_frame_rate"`
+			Tags       map[string]string `json:"tags"`
 		} `json:"streams"`
 	}
 	if err := json.Unmarshal(out, &v); err != nil {
@@ -476,6 +505,16 @@ func ProbeFile(ctx context.Context, p string) (*Probe, error) {
 		case "audio":
 			pr.Audio = true
 		}
+	}
+	pr.Ver = probeVer
+	tc := v.Format.Tags["timecode"]
+	for _, s := range v.Streams {
+		if tc == "" {
+			tc = s.Tags["timecode"] // the tmcd / video stream carries it in .mov
+		}
+	}
+	if tc != "" && !pr.Rate.IsZero() {
+		pr.TCStart, _ = tcSeconds(tc, pr.Rate)
 	}
 	return pr, nil
 }
@@ -554,7 +593,7 @@ func (p *Proxies) Ensure(ctx context.Context, id tl.MediaID) (video, audio strin
 
 // Probe returns (and caches) what streams a media file has.
 func (p *Proxies) Probe(ctx context.Context, id tl.MediaID) (*Probe, error) {
-	if e := p.Reg.Entry(id); e != nil && e.Probe != nil {
+	if e := p.Reg.Entry(id); e != nil && e.Probe != nil && e.Probe.Ver >= probeVer {
 		return e.Probe, nil
 	}
 	src, err := p.Reg.Locate(id)
@@ -565,7 +604,7 @@ func (p *Proxies) Probe(ctx context.Context, id tl.MediaID) (*Probe, error) {
 }
 
 func (p *Proxies) probe(ctx context.Context, id tl.MediaID, src string) (*Probe, error) {
-	if e := p.Reg.Entry(id); e != nil && e.Probe != nil {
+	if e := p.Reg.Entry(id); e != nil && e.Probe != nil && e.Probe.Ver >= probeVer {
 		return e.Probe, nil
 	}
 	pr, err := ProbeFile(ctx, src)

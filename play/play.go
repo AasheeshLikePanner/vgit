@@ -15,6 +15,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -56,14 +57,18 @@ type Piece struct {
 	Layers []Layer `json:"layers"`
 }
 
+// renderVer is part of every cache key: bump it whenever the output of a
+// render changes for the same piece, so stale cached pieces are never served.
+const renderVer = "2"
+
 func (p *Piece) Hash() string {
 	b, _ := json.Marshal(p)
-	h := sha256.Sum256(b)
+	h := sha256.Sum256(append(b, renderVer...))
 	return hex.EncodeToString(h[:16])
 }
 
-// mediaStart is where an OTIO source range's zero sits in the file (media
-// with timecode start at e.g. 01:00:00:00).
+// mediaStart is the source time of the file's first frame, from the
+// reference's available_range (e.g. 3600 s for timecode 01:00:00:00).
 func mediaStart(m *tl.Media) tl.Rat {
 	if m == nil || m.Extra == nil {
 		return tl.Rat{}
@@ -80,6 +85,30 @@ func mediaStart(m *tl.Media) tl.Rat {
 	var r tl.Rat
 	tl.Try(func() { r = tl.R(int64(ar.Start.Value*1000+0.5), 1000).Div(tl.R(int64(ar.Start.Rate*1000+0.5), 1000)) })
 	return r
+}
+
+func debugCmd(c *exec.Cmd) {
+	if os.Getenv("VGIT_DEBUG") != "" {
+		fmt.Fprintln(os.Stderr, "vgit:", strings.Join(c.Args, " "))
+	}
+}
+
+// fileTime maps a source time to a time in the file. Cuts that give no
+// available_range use the camera's timecode (01:00:00:00 = 3600 s) as source
+// time; such a time lies past the end of the file, so the file's start
+// timecode is taken off.
+func fileTime(src tl.Rat, pr *media.Probe) tl.Rat {
+	if pr == nil || pr.TCStart <= 0 || pr.Duration <= 0 {
+		return src
+	}
+	f := src.Float()
+	if f >= pr.Duration && f-pr.TCStart > -0.001 && f-pr.TCStart < pr.Duration+0.001 {
+		var r tl.Rat
+		if tl.Try(func() { r = src.Sub(tl.R(int64(math.Round(pr.TCStart*1e6)), 1e6)) }) == nil {
+			return r
+		}
+	}
+	return src
 }
 
 // audioLane decides which items are heard: audio lanes always; video lanes
@@ -157,7 +186,7 @@ func Pieces(t *tl.Timeline) []*Piece {
 			}
 			it := t.Items[a.id]
 			v, au := kinds(a.lane)
-			pc.Layers = append(pc.Layers, Layer{Media: it.Media, Src: mediaStart(t.Media[it.Media]).Add(it.In.Add(s.Sub(a.s))),
+			pc.Layers = append(pc.Layers, Layer{Media: it.Media, Src: it.In.Add(s.Sub(a.s)).Sub(mediaStart(t.Media[it.Media])),
 				Dur: e.Sub(s), At: s.Sub(p0), Lane: a.lane, Video: v, Audio: au})
 		}
 		out = append(out, pc)
@@ -259,7 +288,7 @@ func (r *Renderer) args(p *Piece, out string, frameOnly bool, probes map[tl.Medi
 			} else if still {
 				a = append(a, "-stream_loop", "-1", "-t", secs(l.Dur), "-i", path)
 			} else {
-				a = append(a, "-ss", secs(l.Src), "-t", secs(l.Dur), "-i", path)
+				a = append(a, "-ss", secs(fileTime(l.Src, pr)), "-t", secs(l.Dur), "-i", path)
 			}
 			fg = append(fg, fmt.Sprintf("[%d:v]setpts=PTS-STARTPTS+%s/TB,scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:(ow-iw)/2:(oh-ih)/2,format=yuv420p[v%d]",
 				in, secs(l.At), W, H, W, H, li))
@@ -270,7 +299,7 @@ func (r *Renderer) args(p *Piece, out string, frameOnly bool, probes map[tl.Medi
 		if l.Audio && !frameOnly && pr != nil && pr.Audio {
 			if path, _, ok := r.source(l.Media, false); ok {
 				ms := int64(l.At.Float()*1000 + 0.5)
-				a = append(a, "-ss", secs(l.Src), "-t", secs(l.Dur), "-i", path)
+				a = append(a, "-ss", secs(fileTime(l.Src, pr)), "-t", secs(l.Dur), "-i", path)
 				fg = append(fg, fmt.Sprintf("[%d:a]aresample=48000,aformat=channel_layouts=stereo,adelay=%d:all=1[a%d]", in, ms, li))
 				audio = append(audio, fmt.Sprintf("[a%d]", li))
 				in++
@@ -302,6 +331,9 @@ func (r *Renderer) probes(ctx context.Context, p *Piece) map[tl.MediaID]*media.P
 		pr, err := r.Proxies.Probe(ctx, l.Media)
 		if err != nil {
 			pr = nil
+		}
+		if os.Getenv("VGIT_DEBUG") != "" {
+			fmt.Fprintf(os.Stderr, "vgit: probe %s: %+v %v\n", l.Media, pr, err)
 		}
 		m[l.Media] = pr
 	}
@@ -360,6 +392,7 @@ func (r *Renderer) run(ctx context.Context, p *Piece, out string) error {
 	tmp := fmt.Sprintf("%s.%d.part", out, os.Getpid())
 	var stderr bytes.Buffer
 	cmd := exec.CommandContext(ctx, "ffmpeg", r.args(p, tmp, false, r.probes(ctx, p))...)
+	debugCmd(cmd)
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
 		os.Remove(tmp)
@@ -402,6 +435,7 @@ func (r *Renderer) Frame(ctx context.Context, tline *tl.Timeline, at tl.Rat) ([]
 	}
 	var out, stderr bytes.Buffer
 	cmd := exec.CommandContext(ctx, "ffmpeg", r.args(pc, "-", true, r.probes(ctx, pc))...)
+	debugCmd(cmd)
 	cmd.Stdout, cmd.Stderr = &out, &stderr
 	if err := cmd.Run(); err != nil {
 		return nil, fmt.Errorf("frame: %v: %s", err, strings.TrimSpace(stderr.String()))
