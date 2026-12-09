@@ -291,7 +291,7 @@ func (r *Repo) Export(rev, path string, force bool) error {
 	log := r.exports()
 	if cur, err := os.ReadFile(abs); err == nil && !force {
 		h := hashBytes(cur)
-		if h != log[abs] && h != hashBytes(b) {
+		if h != log[abs] && h != hashBytes(b) && !r.committed(abs) {
 			return fmt.Errorf("%s: %w (commit it first, or use --force to discard those changes)", path, ErrWouldOverwrite)
 		}
 	}
@@ -306,6 +306,22 @@ func (r *Repo) Export(rev, path string, force bool) error {
 	log[abs] = hashBytes(b)
 	lb, _ := json.MarshalIndent(log, "", " ")
 	return os.WriteFile(r.S.Path("exports.json"), lb, 0o644)
+}
+
+// committed reports whether the file's timeline is exactly a version still
+// reachable from a branch or label, i.e. overwriting it loses nothing.
+func (r *Repo) committed(path string) bool {
+	t, err := r.ReadOTIO(path)
+	if err != nil {
+		return false
+	}
+	h, err := r.S.TreeHash(t)
+	if err != nil {
+		return false
+	}
+	found := false
+	r.S.Reachable(func(c *store.Commit) bool { found = c.Tree == h; return found })
+	return found
 }
 
 // ---- branches, labels ----
@@ -470,6 +486,9 @@ func (r *Repo) Resolve(branch, id, choice string) (store.Hash, []tl.Conflict, er
 	t, err := r.S.ReadTree(c.Tree)
 	if err != nil {
 		return "", nil, err
+	}
+	if len(c.Conflicts) == 0 {
+		return "", nil, fmt.Errorf("no conflicts on %s", branch)
 	}
 	var left []tl.Conflict
 	n := 0

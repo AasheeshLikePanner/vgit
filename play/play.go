@@ -1,0 +1,471 @@
+// Package play makes any commit playable in a second, without exporting.
+//
+// A timeline is cut into short pieces (2 s). Each piece is rendered on
+// demand by one ffmpeg filter graph that stacks the proxies of every clip in
+// it, and cached by a hash of exactly what is in it. Two commits that share a
+// stretch of edit share its pieces, so after one render, playing any version
+// is mostly cache hits. Pieces are MPEG-TS with continuous timestamps, so a
+// list of them is an HLS playlist any player can stream.
+package play
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+	"sync"
+
+	"github.com/AasheeshLikePanner/vgit/media"
+	tl "github.com/AasheeshLikePanner/vgit/timeline"
+)
+
+// PieceLen is the length of one playable piece.
+var PieceLen = tl.I(2)
+
+const (
+	W, H = 960, 540
+)
+
+// Layer is one clip's contribution to one piece.
+type Layer struct {
+	Media tl.MediaID `json:"m"`
+	Src   tl.Rat     `json:"s"` // seconds into the media file
+	Dur   tl.Rat     `json:"d"`
+	At    tl.Rat     `json:"a"` // seconds into the piece
+	Lane  int        `json:"l"`
+	Video bool       `json:"v,omitempty"`
+	Audio bool       `json:"au,omitempty"`
+}
+
+// Piece is everything needed to render one stretch of timeline. Its hash is
+// its cache key: same layers, same pixels.
+type Piece struct {
+	V      int     `json:"v"`
+	Index  int     `json:"i"`
+	Start  tl.Rat  `json:"t"` // timeline seconds
+	Dur    tl.Rat  `json:"d"`
+	Rate   tl.Rat  `json:"r"`
+	Layers []Layer `json:"layers"`
+}
+
+func (p *Piece) Hash() string {
+	b, _ := json.Marshal(p)
+	h := sha256.Sum256(b)
+	return hex.EncodeToString(h[:16])
+}
+
+// mediaStart is where an OTIO source range's zero sits in the file (media
+// with timecode start at e.g. 01:00:00:00).
+func mediaStart(m *tl.Media) tl.Rat {
+	if m == nil || m.Extra == nil {
+		return tl.Rat{}
+	}
+	var ar struct {
+		Start struct {
+			Value float64 `json:"value"`
+			Rate  float64 `json:"rate"`
+		} `json:"start_time"`
+	}
+	if json.Unmarshal(m.Extra["available_range"], &ar) != nil || ar.Start.Rate <= 0 {
+		return tl.Rat{}
+	}
+	var r tl.Rat
+	tl.Try(func() { r = tl.R(int64(ar.Start.Value*1000+0.5), 1000).Div(tl.R(int64(ar.Start.Rate*1000+0.5), 1000)) })
+	return r
+}
+
+// audioLane decides which items are heard: audio lanes always; video lanes
+// only when the timeline has no audio lanes at all (sync sound usually comes
+// in as its own linked audio item).
+func audioLanes(t *tl.Timeline) func(lane int) (video, audio bool) {
+	hasAudio := false
+	isAudio := func(l int) bool {
+		if ln, ok := t.Lanes[l]; ok && ln.Kind != "" {
+			return ln.Kind == "Audio"
+		}
+		return l < 0
+	}
+	for _, it := range t.Items {
+		if it.Anchor != nil && isAudio(it.Anchor.Lane) {
+			hasAudio = true
+			break
+		}
+	}
+	return func(l int) (bool, bool) {
+		if isAudio(l) {
+			return false, true
+		}
+		return true, !hasAudio
+	}
+}
+
+// Pieces cuts a timeline into renderable pieces.
+func Pieces(t *tl.Timeline) []*Piece {
+	sp := t.Derive()
+	dur := t.Duration()
+	for _, s := range sp {
+		if dur.Less(s.End) {
+			dur = s.End // floating items can run past the storyline
+		}
+	}
+	kinds := audioLanes(t)
+	type span struct {
+		id   tl.ItemID
+		s, e tl.Rat
+		lane int
+	}
+	var all []span
+	for id, s := range sp {
+		it := t.Items[id]
+		if it.Kind != tl.KClip || !s.Start.Less(s.End) {
+			continue
+		}
+		lane := 0
+		if it.Anchor != nil {
+			lane = it.Anchor.Lane
+		}
+		all = append(all, span{id, s.Start, s.End, lane})
+	}
+	sort.Slice(all, func(i, j int) bool {
+		if all[i].lane != all[j].lane {
+			return all[i].lane < all[j].lane
+		}
+		if !all[i].s.Eq(all[j].s) {
+			return all[i].s.Less(all[j].s)
+		}
+		return all[i].id < all[j].id
+	})
+	var out []*Piece
+	for i, p0 := 0, (tl.Rat{}); p0.Less(dur); i++ {
+		p1 := p0.Add(PieceLen)
+		if dur.Less(p1) {
+			p1 = dur
+		}
+		pc := &Piece{V: 1, Index: i, Start: p0, Dur: p1.Sub(p0), Rate: t.Rate, Layers: []Layer{}}
+		for _, a := range all {
+			s, e := maxR(a.s, p0), minR(a.e, p1)
+			if !s.Less(e) {
+				continue
+			}
+			it := t.Items[a.id]
+			v, au := kinds(a.lane)
+			pc.Layers = append(pc.Layers, Layer{Media: it.Media, Src: mediaStart(t.Media[it.Media]).Add(it.In.Add(s.Sub(a.s))),
+				Dur: e.Sub(s), At: s.Sub(p0), Lane: a.lane, Video: v, Audio: au})
+		}
+		out = append(out, pc)
+		p0 = p1
+	}
+	return out
+}
+
+func maxR(a, b tl.Rat) tl.Rat {
+	if a.Less(b) {
+		return b
+	}
+	return a
+}
+
+func minR(a, b tl.Rat) tl.Rat {
+	if a.Less(b) {
+		return a
+	}
+	return b
+}
+
+func secs(r tl.Rat) string { return fmt.Sprintf("%.6f", r.Float()) }
+
+// ---- renderer ----
+
+type Renderer struct {
+	Dir     string // cache directory
+	Proxies *media.Proxies
+	Reg     *media.Registry
+
+	mu       sync.Mutex
+	inflight map[string]*flight
+	sem      chan struct{}
+}
+
+type flight struct {
+	done    chan struct{}
+	err     error
+	waiters int
+	cancel  context.CancelFunc
+}
+
+func NewRenderer(dir string, reg *media.Registry, px *media.Proxies) *Renderer {
+	os.MkdirAll(dir, 0o755)
+	n := runtime.NumCPU() / 2
+	if n < 2 {
+		n = 2
+	}
+	return &Renderer{Dir: dir, Reg: reg, Proxies: px, inflight: map[string]*flight{}, sem: make(chan struct{}, n)}
+}
+
+// source picks the proxy if it exists, else the original file while the
+// proxy builds in the background (first play never waits for a proxy).
+func (r *Renderer) source(id tl.MediaID, video bool) (path string, still bool, ok bool) {
+	e := r.Reg.Entry(id)
+	still = e != nil && e.Probe != nil && e.Probe.StillImage
+	p := r.Proxies.AudioPath(id)
+	if video {
+		p = r.Proxies.VideoPath(id)
+	}
+	if _, err := os.Stat(p); err == nil {
+		return p, still, true
+	}
+	src, err := r.Reg.Locate(id)
+	if err != nil {
+		return "", false, false
+	}
+	go r.Proxies.Ensure(context.Background(), id)
+	return src, still, true
+}
+
+// args builds the ffmpeg command for a piece. out "-" with frameOnly makes a
+// single JPEG of the piece's first frame.
+func (r *Renderer) args(p *Piece, out string, frameOnly bool, probes map[tl.MediaID]*media.Probe) []string {
+	rate := fmt.Sprintf("%d/%d", p.Rate.N, p.Rate.D)
+	d := secs(p.Dur)
+	a := []string{"-hide_banner", "-loglevel", "error", "-y",
+		"-f", "lavfi", "-i", fmt.Sprintf("color=c=black:s=%dx%d:r=%s:d=%s", W, H, rate, d)}
+	in := 1
+	var fg []string
+	vlast := "[0:v]"
+	var audio []string
+	if !frameOnly {
+		a = append(a, "-f", "lavfi", "-i", fmt.Sprintf("anullsrc=r=48000:cl=stereo:d=%s", d))
+		audio = append(audio, "[1:a]")
+		in = 2
+	}
+	for li, l := range p.Layers {
+		if frameOnly && !l.At.IsZero() {
+			continue
+		}
+		pr := probes[l.Media]
+		if l.Video && (pr == nil || pr.Video) {
+			path, still, ok := r.source(l.Media, true)
+			if !ok {
+				// offline media: a dark red slate in its place, never a crash
+				a = append(a, "-f", "lavfi", "-i", fmt.Sprintf("color=c=0x5a0000:s=%dx%d:r=%s:d=%s", W, H, rate, secs(l.Dur)))
+			} else if still {
+				a = append(a, "-stream_loop", "-1", "-t", secs(l.Dur), "-i", path)
+			} else {
+				a = append(a, "-ss", secs(l.Src), "-t", secs(l.Dur), "-i", path)
+			}
+			fg = append(fg, fmt.Sprintf("[%d:v]setpts=PTS-STARTPTS+%s/TB,scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:(ow-iw)/2:(oh-ih)/2,format=yuv420p[v%d]",
+				in, secs(l.At), W, H, W, H, li))
+			fg = append(fg, fmt.Sprintf("%s[v%d]overlay=eof_action=pass:repeatlast=0[o%d]", vlast, li, li))
+			vlast = fmt.Sprintf("[o%d]", li)
+			in++
+		}
+		if l.Audio && !frameOnly && pr != nil && pr.Audio {
+			if path, _, ok := r.source(l.Media, false); ok {
+				ms := int64(l.At.Float()*1000 + 0.5)
+				a = append(a, "-ss", secs(l.Src), "-t", secs(l.Dur), "-i", path)
+				fg = append(fg, fmt.Sprintf("[%d:a]aresample=48000,aformat=channel_layouts=stereo,adelay=%d:all=1[a%d]", in, ms, li))
+				audio = append(audio, fmt.Sprintf("[a%d]", li))
+				in++
+			}
+		}
+	}
+	fg = append(fg, fmt.Sprintf("%sfps=%s,format=yuv420p[vout]", vlast, rate))
+	if !frameOnly {
+		fg = append(fg, fmt.Sprintf("%samix=inputs=%d:normalize=0:duration=first[aout]", strings.Join(audio, ""), len(audio)))
+	}
+	a = append(a, "-filter_complex", strings.Join(fg, ";"), "-map", "[vout]")
+	if frameOnly {
+		return append(a, "-frames:v", "1", "-q:v", "4", "-f", "mjpeg", out)
+	}
+	return append(a, "-map", "[aout]", "-t", d,
+		"-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-crf", "26", "-g", "250",
+		"-c:a", "aac", "-b:a", "128k", "-ar", "48000",
+		"-output_ts_offset", secs(p.Start), "-muxdelay", "0", "-muxpreload", "0", "-f", "mpegts", out)
+}
+
+// probes finds which streams each media in the piece has (cached in the
+// registry after the first look). Offline media has no probe.
+func (r *Renderer) probes(ctx context.Context, p *Piece) map[tl.MediaID]*media.Probe {
+	m := map[tl.MediaID]*media.Probe{}
+	for _, l := range p.Layers {
+		if _, ok := m[l.Media]; ok {
+			continue
+		}
+		pr, err := r.Proxies.Probe(ctx, l.Media)
+		if err != nil {
+			pr = nil
+		}
+		m[l.Media] = pr
+	}
+	return m
+}
+
+// Path returns where a piece is cached.
+func (r *Renderer) Path(p *Piece) string { return filepath.Join(r.Dir, p.Hash()+".ts") }
+
+// Render returns the path of the rendered piece, rendering it if needed.
+// Concurrent requests share one ffmpeg; it is killed when nobody waits.
+func (r *Renderer) Render(ctx context.Context, p *Piece) (string, error) {
+	out := r.Path(p)
+	if _, err := os.Stat(out); err == nil {
+		return out, nil
+	}
+	r.mu.Lock()
+	f := r.inflight[out]
+	if f == nil {
+		fctx, cancel := context.WithCancel(context.Background())
+		f = &flight{done: make(chan struct{}), cancel: cancel}
+		r.inflight[out] = f
+		go func() {
+			f.err = r.run(fctx, p, out)
+			cancel()
+			r.mu.Lock()
+			delete(r.inflight, out)
+			r.mu.Unlock()
+			close(f.done)
+		}()
+	}
+	f.waiters++
+	r.mu.Unlock()
+	select {
+	case <-f.done:
+		return out, f.err
+	case <-ctx.Done():
+		r.mu.Lock()
+		f.waiters--
+		if f.waiters == 0 {
+			f.cancel()
+		}
+		r.mu.Unlock()
+		return "", ctx.Err()
+	}
+}
+
+func (r *Renderer) run(ctx context.Context, p *Piece, out string) error {
+	select {
+	case r.sem <- struct{}{}:
+		defer func() { <-r.sem }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	os.MkdirAll(r.Dir, 0o755) // survive the cache being cleared while serving
+	tmp := fmt.Sprintf("%s.%d.part", out, os.Getpid())
+	var stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, "ffmpeg", r.args(p, tmp, false, r.probes(ctx, p))...)
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		os.Remove(tmp)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("render piece %d: %v: %s", p.Index, err, strings.TrimSpace(stderr.String()))
+	}
+	return os.Rename(tmp, out)
+}
+
+// Frame renders the picture at timeline time t as JPEG.
+func (r *Renderer) Frame(ctx context.Context, tline *tl.Timeline, at tl.Rat) ([]byte, error) {
+	// a one-frame piece starting at t
+	one := tl.I(1).Div(tline.Rate)
+	var pc *Piece
+	for _, p := range Pieces(tline) {
+		if !at.Less(p.Start) && at.Less(p.Start.Add(p.Dur)) {
+			pc = &Piece{V: 1, Start: at, Dur: one, Rate: p.Rate}
+			for _, l := range p.Layers {
+				off := at.Sub(p.Start)
+				if l.At.Cmp(off) <= 0 && off.Less(l.At.Add(l.Dur)) {
+					l2 := l
+					l2.Src = l.Src.Add(off.Sub(l.At))
+					l2.At = tl.Rat{}
+					l2.Dur = minR(one, l.Dur.Sub(off.Sub(l.At)))
+					pc.Layers = append(pc.Layers, l2)
+				}
+			}
+			break
+		}
+	}
+	if pc == nil {
+		return nil, fmt.Errorf("time %s is outside the timeline", at)
+	}
+	os.MkdirAll(r.Dir, 0o755)
+	cache := filepath.Join(r.Dir, pc.Hash()+".jpg")
+	if b, err := os.ReadFile(cache); err == nil {
+		return b, nil
+	}
+	var out, stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, "ffmpeg", r.args(pc, "-", true, r.probes(ctx, pc))...)
+	cmd.Stdout, cmd.Stderr = &out, &stderr
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("frame: %v: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	os.WriteFile(cache, out.Bytes(), 0o644)
+	return out.Bytes(), nil
+}
+
+// Playlist writes an HLS VOD playlist; piece i is fetched from url(i).
+func Playlist(ps []*Piece, url func(i int) string) string {
+	var b strings.Builder
+	b.WriteString("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-INDEPENDENT-SEGMENTS\n")
+	fmt.Fprintf(&b, "#EXT-X-TARGETDURATION:%d\n#EXT-X-MEDIA-SEQUENCE:0\n", int(PieceLen.Float()+0.999))
+	for i, p := range ps {
+		fmt.Fprintf(&b, "#EXTINF:%.6f,\n%s\n", p.Dur.Float(), url(i))
+	}
+	b.WriteString("#EXT-X-ENDLIST\n")
+	return b.String()
+}
+
+// Region is a stretch of time that differs between two versions.
+type Region struct {
+	Item   tl.ItemID `json:"item"`
+	Kind   string    `json:"kind"`
+	What   string    `json:"what"`
+	Before *Span     `json:"before,omitempty"` // where it was in a
+	After  *Span     `json:"after,omitempty"`  // where it is in b
+}
+
+type Span struct {
+	Start float64 `json:"start"`
+	End   float64 `json:"end"`
+}
+
+// Changes says where to look and listen to see what changed from a to b:
+// for each change, the span in the old version and in the new one, so a
+// player can show them side by side ("play the change").
+func Changes(a, b *tl.Timeline) []Region {
+	sa, sb := a.Derive(), b.Derive()
+	var out []Region
+	for _, c := range tl.Diff(a, b) {
+		r := Region{Item: c.Item, Kind: c.Kind, What: c.Describe()}
+		if s, ok := sa[c.Item]; ok {
+			r.Before = &Span{s.Start.Float(), s.End.Float()}
+		}
+		if s, ok := sb[c.Item]; ok {
+			r.After = &Span{s.Start.Float(), s.End.Float()}
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+// Same counts the pieces of b that are byte-identical to a piece of a, i.e.
+// already rendered if a was played: the cost of switching from a to b.
+func Same(a, b []*Piece) (shared int) {
+	seen := map[string]bool{}
+	for _, p := range a {
+		seen[p.Hash()] = true
+	}
+	for _, p := range b {
+		if seen[p.Hash()] {
+			shared++
+		}
+	}
+	return
+}

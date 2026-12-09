@@ -1,0 +1,374 @@
+// End-to-end: real footage made by ffmpeg, an .otio written the way an
+// editing app writes it, the real vgit binary, an AI agent on a branch,
+// a merge, a conflict, relinking moved footage, and playback over HTTP.
+package e2e
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"image/jpeg"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/AasheeshLikePanner/vgit/repo"
+	"github.com/AasheeshLikePanner/vgit/server"
+	tl "github.com/AasheeshLikePanner/vgit/timeline"
+)
+
+var bin string
+
+func TestMain(m *testing.M) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		fmt.Println("skipping e2e: ffmpeg not installed")
+		os.Exit(0)
+	}
+	d, _ := os.MkdirTemp("", "vgit-bin")
+	bin = filepath.Join(d, "vgit")
+	if out, err := exec.Command("go", "build", "-o", bin, "../cmd/vgit").CombinedOutput(); err != nil {
+		fmt.Printf("build: %v %s", err, out)
+		os.Exit(1)
+	}
+	code := m.Run()
+	os.RemoveAll(d)
+	os.Exit(code)
+}
+
+type sh struct {
+	t   *testing.T
+	dir string
+}
+
+func (s sh) vgit(args ...string) string {
+	s.t.Helper()
+	out, err := s.try(args...)
+	if err != nil {
+		s.t.Fatalf("vgit %s: %v\n%s", strings.Join(args, " "), err, out)
+	}
+	return out
+}
+
+func (s sh) try(args ...string) (string, error) {
+	return s.stdin("", args...)
+}
+
+func (s sh) stdin(in string, args ...string) (string, error) {
+	c := exec.Command(bin, args...)
+	c.Dir = s.dir
+	c.Env = append(os.Environ(), "VGIT_AUTHOR=e2e")
+	c.Stdin = strings.NewReader(in)
+	out, err := c.CombinedOutput()
+	return string(out), err
+}
+
+func ff(t *testing.T, args ...string) {
+	t.Helper()
+	out, err := exec.Command("ffmpeg", append([]string{"-hide_banner", "-loglevel", "error", "-y"}, args...)...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("ffmpeg: %v %s", err, out)
+	}
+}
+
+// otio helpers that write files the way Resolve does: no vgit metadata.
+func rt(v float64) map[string]any {
+	return map[string]any{"OTIO_SCHEMA": "RationalTime.1", "rate": 25.0, "value": v}
+}
+func rng(s, d float64) map[string]any {
+	return map[string]any{"OTIO_SCHEMA": "TimeRange.1", "start_time": rt(s), "duration": rt(d)}
+}
+func clip(name, url string, in, dur float64) map[string]any {
+	return map[string]any{"OTIO_SCHEMA": "Clip.2", "name": name, "source_range": rng(in, dur), "metadata": map[string]any{},
+		"media_references":           map[string]any{"DEFAULT_MEDIA": map[string]any{"OTIO_SCHEMA": "ExternalReference.1", "target_url": url, "metadata": map[string]any{}}},
+		"active_media_reference_key": "DEFAULT_MEDIA"}
+}
+func gap(d float64) map[string]any {
+	return map[string]any{"OTIO_SCHEMA": "Gap.1", "name": "", "source_range": rng(0, d)}
+}
+func track(name, kind string, kids ...map[string]any) map[string]any {
+	if kids == nil {
+		kids = []map[string]any{}
+	}
+	return map[string]any{"OTIO_SCHEMA": "Track.1", "name": name, "kind": kind, "children": kids, "metadata": map[string]any{}}
+}
+func timeline(tracks ...map[string]any) []byte {
+	b, _ := json.MarshalIndent(map[string]any{"OTIO_SCHEMA": "Timeline.1", "name": "Episode 12",
+		"tracks": map[string]any{"OTIO_SCHEMA": "Stack.1", "name": "", "children": tracks}}, "", " ")
+	return b
+}
+
+func TestEditorAndAgentEndToEnd(t *testing.T) {
+	dir := t.TempDir()
+	s := sh{t, dir}
+	foot := filepath.Join(dir, "footage")
+	os.MkdirAll(foot, 0o755)
+	inter := filepath.Join(foot, "interview.mov")
+	broll := filepath.Join(foot, "broll.mov")
+	music := filepath.Join(foot, "music.wav")
+	ff(t, "-f", "lavfi", "-i", "nullsrc=s=1280x720:r=25:d=12,geq=lum='mod(N,8)*24+20':cb=128:cr=128",
+		"-f", "lavfi", "-i", "sine=frequency=300:duration=12", "-c:v", "libx264", "-preset", "ultrafast", "-qp", "0", "-c:a", "aac", "-shortest", inter)
+	ff(t, "-f", "lavfi", "-i", "testsrc2=s=1280x720:r=25:d=6", "-c:v", "libx264", "-preset", "ultrafast", broll)
+	ff(t, "-f", "lavfi", "-i", "sine=frequency=880:duration=10", music)
+
+	// 1. the editor's first export: interview with a pause, b-roll on V2,
+	// sync audio on A1 (relative paths, like many apps write)
+	cut := filepath.Join(dir, "cut.otio")
+	os.WriteFile(cut, timeline(
+		track("V1", "Video", clip("interview", "footage/interview.mov", 0, 100), clip("interview", "footage/interview.mov", 150, 100)),
+		track("V2", "Video", gap(40), clip("broll", "footage/broll.mov", 0, 30)),
+		track("A1", "Audio", clip("interview", "footage/interview.mov", 0, 100), clip("interview", "footage/interview.mov", 150, 100)),
+	), 0o644)
+	s.vgit("init", "cut.otio")
+	out := s.vgit("commit", "-m", "rough cut")
+	if !strings.Contains(out, "rough cut") {
+		t.Fatal(out)
+	}
+	if out, _ := s.try("commit"); !strings.Contains(out, "nothing to commit") {
+		t.Fatal("empty commit:", out)
+	}
+	show := s.vgit("show", "-json")
+	var shown struct {
+		Hash     string
+		Timeline *tl.Timeline
+	}
+	json.Unmarshal([]byte(show), &shown)
+	x := shown.Timeline
+	if len(x.Storyline) != 2 || len(x.Items) != 5 {
+		t.Fatalf("imported %d story / %d items\n%s", len(x.Storyline), len(x.Items), show)
+	}
+	for id, it := range x.Items {
+		if it.Anchor != nil && it.Anchor.Lane == -1 && it.Anchor.How != "linked" {
+			t.Fatalf("sync audio %s not linked: %+v", id, it.Anchor)
+		}
+		if !strings.HasPrefix(string(it.Media), "sha256:") {
+			t.Fatalf("media not content-addressed: %s", it.Media)
+		}
+	}
+	main1 := shown.Hash
+
+	// 2. an AI agent works on its own branch through the JSON apply API:
+	// a music bed floating under everything
+	s.vgit("branch", "agent/music")
+	var musicID tl.MediaID
+	{
+		r, _ := repo.Open(dir)
+		musicID = r.Media.ID(music)
+		r.Media.Save()
+	}
+	edits, _ := json.Marshal([]tl.Edit{
+		{Op: "media", Media: &tl.Media{ID: musicID, URL: "file://" + music, Rate: tl.I(48000)}},
+		{Op: "insert", Item: &tl.Item{ID: "music", Kind: tl.KClip, Name: "music", Media: musicID, In: tl.I(0), Out: tl.I(8), Rate: tl.I(48000),
+			Anchor: &tl.Anchor{Offset: tl.I(0), Lane: -2, How: "floating"}}},
+	})
+	if out, err := s.stdin(string(edits), "apply", "-branch", "agent/music", "-expect", main1, "-m", "agent: add music bed"); err != nil {
+		t.Fatal(out, err)
+	}
+	// a second agent planned against the same old commit: must be refused
+	edits2, _ := json.Marshal([]tl.Edit{{Op: "rename", ID: x.Storyline[0], Name: "stale"}})
+	if out, err := s.stdin(string(edits2), "apply", "-branch", "agent/music", "-expect", main1); err == nil {
+		t.Fatal("stale agent edit accepted:", out)
+	} else if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 3 {
+		t.Fatal("stale edit should exit 3:", err, out)
+	}
+
+	// 3. meanwhile the editor tightens the pause in the app and re-exports;
+	// the app keeps vgit's metadata only sometimes - here it drops it
+	s.vgit("checkout", "HEAD")
+	b, _ := os.ReadFile(cut)
+	var doc map[string]any
+	json.Unmarshal(b, &doc)
+	stripVgit(doc)
+	v1 := doc["tracks"].(map[string]any)["children"].([]any)[0].(map[string]any)
+	first := v1["children"].([]any)[0].(map[string]any)
+	first["source_range"].(map[string]any)["duration"].(map[string]any)["value"] = 75.0 // -1s
+	a1 := doc["tracks"].(map[string]any)["children"].([]any)
+	for _, tr := range a1 {
+		if tr.(map[string]any)["kind"] == "Audio" {
+			c0 := tr.(map[string]any)["children"].([]any)[0].(map[string]any)
+			c0["source_range"].(map[string]any)["duration"].(map[string]any)["value"] = 75.0
+		}
+	}
+	// sync lock: the app ripples V2 too (its leading gap shrinks 40 -> 15)
+	for _, tr := range a1 {
+		if tr.(map[string]any)["name"] == "V2" {
+			g := tr.(map[string]any)["children"].([]any)[0].(map[string]any)
+			g["source_range"].(map[string]any)["duration"].(map[string]any)["value"] = 15.0
+		}
+	}
+	b, _ = json.MarshalIndent(doc, "", " ")
+	os.WriteFile(cut, b, 0o644)
+	st := s.vgit("status")
+	if !strings.Contains(st, "trim") {
+		t.Fatal("status should show the trim:", st)
+	}
+	s.vgit("commit", "-m", "tighten the pause")
+
+	// 4. merge the agent's work: clean, music stays where it was placed,
+	// b-roll stays on its moment of the interview
+	out = s.vgit("merge", "agent/music")
+	if strings.Contains(out, "conflict") {
+		t.Fatal(out)
+	}
+	r, err := repo.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, _, _ := r.Load("HEAD")
+	if m.Items["music"] == nil {
+		t.Fatal("agent's music lost in merge")
+	}
+	sp := m.Derive()
+	for id, it := range m.Items {
+		if it.Name == "broll" {
+			if p := it.Anchor.Parent; !sp[id].Start.Eq(sp[p].Start.Add(it.Anchor.Offset.Sub(m.Items[p].In))) {
+				t.Fatal("b-roll lost sync")
+			}
+			if !sp[id].Start.Eq(tl.R(15, 25)) { // was 40f, pause cut by 25f
+				t.Fatalf("b-roll at %s, want 15 frames", sp[id].Start)
+			}
+		}
+	}
+
+	// 5. two branches change the same edit point: a conflict, a playable
+	// provisional cut, and a resolution
+	s.vgit("branch", "alt")
+	b1 := m.Clone()
+	sid := m.Storyline[1]
+	b1.Items[sid].Out = b1.Items[sid].Out.Sub(tl.I(1))
+	r.Commit(b1, "end earlier", repo.CommitOpts{})
+	b2 := m.Clone()
+	b2.Items[sid].Out = b2.Items[sid].Out.Sub(tl.R(1, 2))
+	r.Commit(b2, "end a bit earlier", repo.CommitOpts{Branch: "alt"})
+	out = s.vgit("merge", "alt")
+	if !strings.Contains(out, "1 conflicts") {
+		t.Fatal(out)
+	}
+	if out, _ := s.try("merge", "agent/music"); !strings.Contains(out, "up to date") && !strings.Contains(out, "conflicts") {
+		t.Fatal(out)
+	}
+	cj := s.vgit("conflicts", "-json")
+	var cs []tl.Conflict
+	json.Unmarshal([]byte(cj), &cs)
+	if len(cs) != 1 {
+		t.Fatal(cj)
+	}
+	s.vgit("resolve", cs[0].ID[:8], "theirs")
+	if out := s.vgit("conflicts"); !strings.Contains(out, "no conflicts") {
+		t.Fatal(out)
+	}
+	s.vgit("label", "v1-client")
+	lg := s.vgit("log")
+	if !strings.Contains(lg, "label:v1-client") || !strings.Contains(lg, "[merge]") {
+		t.Fatal(lg)
+	}
+
+	// 6. checkout writes the version for the app, and refuses to clobber
+	// unsaved work
+	s.vgit("checkout", "HEAD")
+	f, _ := os.OpenFile(cut, os.O_APPEND|os.O_WRONLY, 0)
+	f.WriteString(" ")
+	f.Close()
+	if out, err := s.try("checkout", "HEAD~3"); err == nil {
+		t.Fatal("clobbered unsaved work:", out)
+	}
+	s.vgit("checkout", "HEAD", "-force")
+	if out := s.vgit("status"); !strings.Contains(out, "no changes") {
+		t.Fatal("round trip through checkout changed the cut:", out)
+	}
+
+	// 7. the footage drive is renamed: relink by content
+	moved := filepath.Join(dir, "Drive2")
+	os.Rename(foot, moved)
+	out = s.vgit("relink", moved)
+	if !strings.Contains(out, "relinked 3 of 3") {
+		t.Fatal(out)
+	}
+
+	// 8. play it: playlist, every piece, a frame, before/after regions
+	r, _ = repo.Open(dir)
+	srv := httptest.NewServer(server.New(r, 4).Handler())
+	defer srv.Close()
+	get := func(path string) ([]byte, http.Header, time.Duration) {
+		start := time.Now()
+		req, _ := http.NewRequest("GET", srv.URL+path, nil)
+		req.Host = "localhost"
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != 200 {
+			t.Fatalf("GET %s: %d %s", path, resp.StatusCode, b)
+		}
+		return b, resp.Header, time.Since(start)
+	}
+	pl, _, _ := get("/api/play/HEAD/index.m3u8")
+	n := strings.Count(string(pl), ".ts")
+	if n < 4 {
+		t.Fatal(string(pl))
+	}
+	head, _ := r.S.ResolveRev("HEAD")
+	var firstPiece, total time.Duration
+	for i := 0; i < n; i++ {
+		ts, hdr, d := get(fmt.Sprintf("/api/play/%s/%d.ts", head, i))
+		if i == 0 {
+			firstPiece = d
+		}
+		total += d
+		if hdr.Get("Content-Type") != "video/mp2t" || len(ts) < 1000 || ts[0] != 0x47 {
+			t.Fatalf("piece %d is not MPEG-TS", i)
+		}
+	}
+	jp, _, fd := get("/api/frame/HEAD?t=1.0")
+	if _, err := jpeg.Decode(bytes.NewReader(jp)); err != nil {
+		t.Fatal(err)
+	}
+	_, _, again := get(fmt.Sprintf("/api/play/%s/0.ts", head))
+	dj, _, _ := get("/api/diff?a=v1-client~1&b=v1-client")
+	if !bytes.Contains(dj, []byte(`"regions"`)) {
+		t.Fatal(string(dj))
+	}
+	t.Logf("playback: first piece %v, all %d pieces %v, cached piece %v, single frame %v", firstPiece, n, total, again, fd)
+
+	// 9. the API refuses foreign hosts and non-JSON writes
+	req, _ := http.NewRequest("GET", srv.URL+"/api/status", nil)
+	req.Host = "evil.example"
+	if resp, _ := http.DefaultClient.Do(req); resp.StatusCode != 403 {
+		t.Fatal("foreign host allowed")
+	}
+	req, _ = http.NewRequest("POST", srv.URL+"/api/branch", strings.NewReader(`{"name":"x"}`))
+	req.Host = "localhost"
+	req.Header.Set("Content-Type", "text/plain")
+	if resp, _ := http.DefaultClient.Do(req); resp.StatusCode != 415 {
+		t.Fatal("text/plain POST allowed")
+	}
+	// agent over HTTP, stale -> 409
+	body := fmt.Sprintf(`{"branch":"main","expect":%q,"edits":[{"op":"rename","id":%q,"name":"x"}]}`, main1, x.Storyline[0])
+	req, _ = http.NewRequest("POST", srv.URL+"/api/apply", strings.NewReader(body))
+	req.Host = "localhost"
+	req.Header.Set("Content-Type", "application/json")
+	if resp, _ := http.DefaultClient.Do(req); resp.StatusCode != 409 {
+		t.Fatal("stale HTTP apply should be 409, got", resp.StatusCode)
+	}
+}
+
+func stripVgit(v any) {
+	switch x := v.(type) {
+	case map[string]any:
+		delete(x, "vgit")
+		for _, c := range x {
+			stripVgit(c)
+		}
+	case []any:
+		for _, c := range x {
+			stripVgit(c)
+		}
+	}
+}

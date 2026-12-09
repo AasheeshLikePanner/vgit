@@ -520,7 +520,16 @@ func mediaOf(ch obj, kind string, mf MediaFunc) (tl.MediaID, *tl.Media, error) {
 		}
 		ref["metadata"] = raw(rmd)
 	}
-	if vm.Media != nil && vm.Media.ID != "" && (vm.Media.URL == "" || vm.Media.URL == ref.str("target_url")) {
+	// The file's bytes win over what the metadata remembers: a clip re-rendered
+	// under the same name is new media. Metadata is used when the file is
+	// offline (or matches).
+	url := ref.str("target_url")
+	if vm.Media != nil && url != "" {
+		if id := mf(url); !strings.HasPrefix(string(id), "path:") && id != vm.Media.ID {
+			vm.Media = nil
+		}
+	}
+	if vm.Media != nil && vm.Media.ID != "" && (vm.Media.URL == "" || vm.Media.URL == url) {
 		m := vm.Media
 		if !vm.Synth {
 			if m.Extra == nil {
@@ -540,7 +549,7 @@ func mediaOf(ch obj, kind string, mf MediaFunc) (tl.MediaID, *tl.Media, error) {
 			}
 		}
 	}
-	if url := ref.str("target_url"); ref.schema() == "ExternalReference" && url != "" {
+	if ref.schema() == "ExternalReference" && url != "" {
 		m.ID, m.URL = mf(url), url
 	} else {
 		// missing / generator / image-sequence reference: identity is its content

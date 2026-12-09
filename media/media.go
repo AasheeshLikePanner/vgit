@@ -448,6 +448,18 @@ func (p *Proxies) Ensure(ctx context.Context, id tl.MediaID) (video, audio strin
 	return video, audio, nil
 }
 
+// Probe returns (and caches) what streams a media file has.
+func (p *Proxies) Probe(ctx context.Context, id tl.MediaID) (*Probe, error) {
+	if e := p.Reg.Entry(id); e != nil && e.Probe != nil {
+		return e.Probe, nil
+	}
+	src, err := p.Reg.Locate(id)
+	if err != nil {
+		return nil, err
+	}
+	return p.probe(ctx, id, src)
+}
+
 func (p *Proxies) probe(ctx context.Context, id tl.MediaID, src string) (*Probe, error) {
 	if e := p.Reg.Entry(id); e != nil && e.Probe != nil {
 		return e.Probe, nil

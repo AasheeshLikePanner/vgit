@@ -1,0 +1,343 @@
+// Package server exposes a repository over HTTP for players, review UIs and
+// AI agents. It listens on localhost by default, rejects foreign Host headers
+// (DNS rebinding) and non-JSON writes (browser CSRF), and can require a token.
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/AasheeshLikePanner/vgit/media"
+	"github.com/AasheeshLikePanner/vgit/play"
+	"github.com/AasheeshLikePanner/vgit/repo"
+	"github.com/AasheeshLikePanner/vgit/store"
+	tl "github.com/AasheeshLikePanner/vgit/timeline"
+)
+
+type Server struct {
+	R     *repo.Repo
+	Play  *play.Renderer
+	Token string // optional bearer token
+}
+
+func New(r *repo.Repo, parallel int) *Server {
+	px := media.NewProxies(r.S.Path("proxies"), r.Media, parallel)
+	return &Server{R: r, Play: play.NewRenderer(r.S.Path("cache"), r.Media, px), Token: os.Getenv("VGIT_TOKEN")}
+}
+
+func (s *Server) Handler() http.Handler {
+	m := http.NewServeMux()
+	m.HandleFunc("GET /api/status", s.status)
+	m.HandleFunc("GET /api/branches", s.branches)
+	m.HandleFunc("GET /api/log", s.log)
+	m.HandleFunc("GET /api/timeline", s.timeline)
+	m.HandleFunc("GET /api/diff", s.diff)
+	m.HandleFunc("GET /api/play/{rev}/{file}", s.play)
+	m.HandleFunc("GET /api/frame/{rev}", s.frame)
+	m.HandleFunc("POST /api/apply", s.apply)
+	m.HandleFunc("POST /api/merge", s.merge)
+	m.HandleFunc("POST /api/resolve", s.resolve)
+	m.HandleFunc("POST /api/branch", s.branch)
+	return s.guard(m)
+}
+
+func (s *Server) guard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host, _, err := net.SplitHostPort(r.Host)
+		if err != nil {
+			host = r.Host
+		}
+		if host != "localhost" && host != "127.0.0.1" && host != "::1" && host != "[::1]" && os.Getenv("VGIT_ALLOW_HOST") != host {
+			fail(w, http.StatusForbidden, "host %q not allowed (set VGIT_ALLOW_HOST to serve it)", r.Host)
+			return
+		}
+		if s.Token != "" && r.Header.Get("Authorization") != "Bearer "+s.Token {
+			fail(w, http.StatusUnauthorized, "missing or wrong token")
+			return
+		}
+		if r.Method == http.MethodPost && !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+			fail(w, http.StatusUnsupportedMediaType, "send JSON (Content-Type: application/json)")
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 32<<20)
+		next.ServeHTTP(w, r)
+	})
+}
+
+func send(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(v)
+}
+
+func fail(w http.ResponseWriter, code int, f string, a ...any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	json.NewEncoder(w).Encode(map[string]string{"error": fmt.Sprintf(f, a...)})
+}
+
+// code maps repo errors to HTTP statuses agents can act on.
+func code(err error) int {
+	switch {
+	case errors.Is(err, store.ErrStale), errors.Is(err, store.ErrExists), errors.Is(err, repo.ErrConflicts):
+		return http.StatusConflict
+	case errors.Is(err, store.ErrNotFound):
+		return http.StatusNotFound
+	case errors.Is(err, store.ErrCorrupt):
+		return http.StatusInternalServerError
+	}
+	return http.StatusBadRequest
+}
+
+func (s *Server) failErr(w http.ResponseWriter, err error) { fail(w, code(err), "%v", err) }
+
+func revOr(r *http.Request, k, def string) string {
+	if v := r.URL.Query().Get(k); v != "" {
+		return v
+	}
+	return def
+}
+
+func (s *Server) status(w http.ResponseWriter, r *http.Request) {
+	b, c, _, err := s.R.Head()
+	if err != nil {
+		s.failErr(w, err)
+		return
+	}
+	out := map[string]any{"branch": b}
+	if c != nil {
+		out["head"], out["conflicts"], out["warnings"] = c.Hash, c.Conflicts, c.Warnings
+	}
+	send(w, out)
+}
+
+func (s *Server) branches(w http.ResponseWriter, r *http.Request) {
+	_, m, err := s.R.Branches()
+	if err != nil {
+		s.failErr(w, err)
+		return
+	}
+	labels, _ := s.R.S.Refs("labels")
+	send(w, map[string]any{"branches": m, "labels": labels})
+}
+
+func (s *Server) log(w http.ResponseWriter, r *http.Request) {
+	h, err := s.R.S.ResolveRev(revOr(r, "rev", "HEAD"))
+	if err != nil {
+		s.failErr(w, err)
+		return
+	}
+	n, _ := strconv.Atoi(revOr(r, "n", "100"))
+	cs, err := s.R.S.Log(h, n)
+	if err != nil {
+		s.failErr(w, err)
+		return
+	}
+	type entry struct {
+		Hash store.Hash `json:"hash"`
+		*store.Commit
+	}
+	var out []entry
+	for _, c := range cs {
+		out = append(out, entry{c.Hash, c})
+	}
+	send(w, out)
+}
+
+type spanJSON struct {
+	Start float64 `json:"start"`
+	End   float64 `json:"end"`
+}
+
+func (s *Server) timeline(w http.ResponseWriter, r *http.Request) {
+	t, c, err := s.R.Load(revOr(r, "rev", "HEAD"))
+	if err != nil {
+		s.failErr(w, err)
+		return
+	}
+	sp := map[tl.ItemID]spanJSON{}
+	for id, x := range t.Derive() {
+		sp[id] = spanJSON{x.Start.Float(), x.End.Float()}
+	}
+	send(w, map[string]any{"commit": c.Hash, "timeline": t, "spans": sp, "duration": t.Duration().Float()})
+}
+
+func (s *Server) diff(w http.ResponseWriter, r *http.Request) {
+	a, ac, err := s.R.Load(revOr(r, "a", "HEAD~1"))
+	if err != nil {
+		s.failErr(w, err)
+		return
+	}
+	b, bc, err := s.R.Load(revOr(r, "b", "HEAD"))
+	if err != nil {
+		s.failErr(w, err)
+		return
+	}
+	ch := tl.Diff(a, b)
+	send(w, map[string]any{"a": ac.Hash, "b": bc.Hash, "summary": tl.Summarize(ch), "changes": ch, "regions": play.Changes(a, b)})
+}
+
+var pieceRe = regexp.MustCompile(`^(\d{1,7})\.ts$`)
+
+func (s *Server) play(w http.ResponseWriter, r *http.Request) {
+	rev, file := r.PathValue("rev"), r.PathValue("file")
+	h, err := s.R.S.ResolveRev(rev)
+	if err != nil {
+		s.failErr(w, err)
+		return
+	}
+	if string(h) != rev { // always address pieces by immutable commit hash
+		if file == "index.m3u8" {
+			http.Redirect(w, r, "/api/play/"+string(h)+"/index.m3u8", http.StatusFound)
+			return
+		}
+	}
+	t, _, err := s.R.Load(string(h))
+	if err != nil {
+		s.failErr(w, err)
+		return
+	}
+	ps := play.Pieces(t)
+	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	if file == "index.m3u8" {
+		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+		fmt.Fprint(w, play.Playlist(ps, func(i int) string { return strconv.Itoa(i) + ".ts" }))
+		return
+	}
+	m := pieceRe.FindStringSubmatch(file)
+	if m == nil {
+		fail(w, http.StatusNotFound, "no such file %q", file)
+		return
+	}
+	i, _ := strconv.Atoi(m[1])
+	if i >= len(ps) {
+		fail(w, http.StatusNotFound, "piece %d past the end (%d pieces)", i, len(ps))
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+	defer cancel()
+	p, err := s.Play.Render(ctx, ps[i])
+	if err != nil {
+		w.Header().Del("Cache-Control")
+		fail(w, http.StatusInternalServerError, "%v", err)
+		return
+	}
+	w.Header().Set("Content-Type", "video/mp2t")
+	http.ServeFile(w, r, p)
+}
+
+func (s *Server) frame(w http.ResponseWriter, r *http.Request) {
+	t, _, err := s.R.Load(r.PathValue("rev"))
+	if err != nil {
+		s.failErr(w, err)
+		return
+	}
+	sec, err := strconv.ParseFloat(revOr(r, "t", "0"), 64)
+	if err != nil || sec < 0 || sec > 1e7 {
+		fail(w, http.StatusBadRequest, "t must be seconds")
+		return
+	}
+	// snap to the frame grid so equal requests share the cache
+	at := tl.I(int64(sec * t.Rate.Float())).Div(t.Rate)
+	b, err := s.Play.Frame(r.Context(), t, at)
+	if err != nil {
+		fail(w, http.StatusNotFound, "%v", err)
+		return
+	}
+	w.Header().Set("Content-Type", "image/jpeg")
+	w.Write(b)
+}
+
+func decode(w http.ResponseWriter, r *http.Request, v any) bool {
+	d := json.NewDecoder(r.Body)
+	d.DisallowUnknownFields()
+	if err := d.Decode(v); err != nil {
+		fail(w, http.StatusBadRequest, "bad JSON: %v", err)
+		return false
+	}
+	return true
+}
+
+// apply is the agent endpoint: edits against the commit the agent saw.
+// 409 means someone else moved the branch; reload and try again.
+func (s *Server) apply(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Branch  string     `json:"branch"`
+		Expect  store.Hash `json:"expect"`
+		Edits   []tl.Edit  `json:"edits"`
+		Message string     `json:"message"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if req.Branch == "" || req.Expect == "" || len(req.Edits) == 0 {
+		fail(w, http.StatusBadRequest, "branch, expect and edits are required")
+		return
+	}
+	h, ch, err := s.R.Apply(req.Branch, req.Expect, req.Edits, req.Message)
+	if err != nil {
+		s.failErr(w, err)
+		return
+	}
+	send(w, map[string]any{"commit": h, "changes": ch, "summary": tl.Summarize(ch)})
+}
+
+func (s *Server) merge(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		From, Into, Message string
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	res, err := s.R.Merge(req.From, req.Into, req.Message)
+	if errors.Is(err, repo.ErrUpToDate) {
+		send(w, map[string]any{"up_to_date": true})
+		return
+	}
+	if err != nil {
+		s.failErr(w, err)
+		return
+	}
+	send(w, res)
+}
+
+func (s *Server) resolve(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Branch, ID, Choice string
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	h, left, err := s.R.Resolve(req.Branch, req.ID, req.Choice)
+	if err != nil {
+		s.failErr(w, err)
+		return
+	}
+	send(w, map[string]any{"commit": h, "remaining": left})
+}
+
+func (s *Server) branch(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name, From string
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if req.From == "" {
+		req.From = "HEAD"
+	}
+	h, err := s.R.Branch(req.Name, req.From)
+	if err != nil {
+		s.failErr(w, err)
+		return
+	}
+	send(w, map[string]any{"branch": req.Name, "commit": h})
+}

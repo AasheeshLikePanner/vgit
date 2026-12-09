@@ -1,0 +1,619 @@
+// vgit: version control for video edits.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"runtime"
+	"runtime/pprof"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/AasheeshLikePanner/vgit/media"
+	"github.com/AasheeshLikePanner/vgit/repo"
+	"github.com/AasheeshLikePanner/vgit/server"
+	"github.com/AasheeshLikePanner/vgit/store"
+	tl "github.com/AasheeshLikePanner/vgit/timeline"
+)
+
+const usage = `vgit - version control for video edits
+
+Your editing app is the working copy: export the timeline as .otio,
+commit it, branch, merge, and play any version instantly.
+
+  vgit init [cut.otio]              start a repo (and remember the file you export)
+  vgit status [cut.otio]            what changed since the last commit
+  vgit commit [cut.otio] [-m msg]   save a version (message written for you if empty)
+  vgit log [rev] [-n N]             history
+  vgit show [rev]                   one version: clips, conflicts, warnings
+  vgit diff [a] [b]                 what changed between versions (default: HEAD~1 HEAD)
+  vgit branch [name [from]] | -d name
+  vgit switch name [-c [from]]      change branch (-c creates it)
+  vgit checkout rev [cut.otio] [-force]   write a version out for your editing app
+  vgit merge rev [-m msg]           merge into the current branch
+  vgit conflicts                    list what needs a decision
+  vgit resolve <id|all> <ours|theirs|base>
+  vgit label name [rev] [-move]     name a version ("v2-client")
+  vgit relink dir...                find moved footage by content
+  vgit proxies                      build playback proxies for all footage
+  vgit serve [-addr 127.0.0.1:7878] player + API for review tools and agents
+  vgit fsck                         verify every version is intact
+  vgit apply -branch b -expect <commit> < edits.json   agent edits (JSON)
+
+Revisions: branch, label, commit hash prefix, HEAD, and rev~N.
+Add -json to log, show, diff, status, conflicts for machine-readable output.
+`
+
+func main() {
+	if len(os.Args) < 2 || os.Args[1] == "-h" || os.Args[1] == "--help" || os.Args[1] == "help" {
+		fmt.Print(usage)
+		return
+	}
+	if p := os.Getenv("VGIT_CPUPROFILE"); p != "" {
+		f, _ := os.Create(p)
+		pprof.StartCPUProfile(f)
+		defer pprof.StopCPUProfile()
+	}
+	if err := run(os.Args[1], os.Args[2:]); err != nil {
+		pprof.StopCPUProfile()
+		fmt.Fprintln(os.Stderr, "vgit:", err)
+		os.Exit(1)
+	}
+}
+
+type config struct {
+	File string `json:"file,omitempty"`
+}
+
+func loadConfig(r *repo.Repo) config {
+	var c config
+	b, _ := os.ReadFile(r.S.Path("config.json"))
+	json.Unmarshal(b, &c)
+	return c
+}
+
+func saveConfig(r *repo.Repo, c config) error {
+	b, _ := json.MarshalIndent(c, "", "  ")
+	return os.WriteFile(r.S.Path("config.json"), b, 0o644)
+}
+
+// fileArg returns the .otio path from args or the remembered one.
+func fileArg(r *repo.Repo, args []string) (string, error) {
+	if len(args) > 0 {
+		return args[0], nil
+	}
+	if c := loadConfig(r); c.File != "" {
+		if filepath.IsAbs(c.File) {
+			return c.File, nil
+		}
+		return filepath.Join(r.S.Root, c.File), nil
+	}
+	return "", errors.New("which .otio file? pass it, or run `vgit init cut.otio` once to remember it")
+}
+
+// parse splits flags from positionals in any order (vgit commit cut.otio -m x).
+func parse(fs *flag.FlagSet, args []string) []string {
+	var pos []string
+	for len(args) > 0 {
+		fs.Parse(args)
+		args = fs.Args()
+		if len(args) > 0 {
+			pos = append(pos, args[0])
+			args = args[1:]
+		}
+	}
+	return pos
+}
+
+func out(asJSON bool, v any, human func()) {
+	if asJSON {
+		e := json.NewEncoder(os.Stdout)
+		e.SetIndent("", "  ")
+		e.Encode(v)
+		return
+	}
+	human()
+}
+
+func run(cmd string, args []string) error {
+	fs := flag.NewFlagSet(cmd, flag.ExitOnError)
+	asJSON := fs.Bool("json", false, "machine-readable output")
+	if cmd == "init" {
+		pos := parse(fs, args)
+		r, err := repo.Init(".")
+		if err != nil {
+			return err
+		}
+		if len(pos) > 0 {
+			abs, _ := filepath.Abs(pos[0])
+			rel, err := filepath.Rel(r.S.Root, abs)
+			if err != nil || strings.HasPrefix(rel, "..") {
+				rel = abs
+			}
+			saveConfig(r, config{File: rel})
+		}
+		fmt.Println("initialized empty vgit repository in", r.S.Path())
+		return nil
+	}
+	r, err := repo.Open(".")
+	if err != nil {
+		return err
+	}
+	switch cmd {
+	case "status":
+		pos := parse(fs, args)
+		f, err := fileArg(r, pos)
+		if err != nil {
+			return err
+		}
+		ch, err := r.Status(f)
+		if err != nil {
+			return err
+		}
+		b, c, _, _ := r.Head()
+		out(*asJSON, map[string]any{"branch": b, "changes": ch}, func() {
+			fmt.Printf("on branch %s\n", b)
+			if c != nil && len(c.Conflicts) > 0 {
+				fmt.Printf("%d unresolved conflicts (vgit conflicts)\n", len(c.Conflicts))
+			}
+			if len(ch) == 0 {
+				fmt.Println("no changes since the last commit")
+				return
+			}
+			fmt.Printf("%s\n", tl.Summarize(ch))
+			for _, x := range ch {
+				fmt.Println("  " + x.Describe())
+			}
+		})
+	case "commit":
+		msg := fs.String("m", "", "message")
+		allowEmpty := fs.Bool("allow-empty", false, "commit even if nothing changed")
+		pos := parse(fs, args)
+		f, err := fileArg(r, pos)
+		if err != nil {
+			return err
+		}
+		t, err := r.ReadOTIO(f)
+		if err != nil {
+			return err
+		}
+		h, err := r.Commit(t, *msg, repo.CommitOpts{AllowEmpty: *allowEmpty})
+		if err != nil {
+			return err
+		}
+		c, _ := r.S.ReadCommit(h)
+		b, _, _ := r.S.Head()
+		fmt.Printf("[%s %s] %s\n", b, h[:10], c.Message)
+		warnOffline(r, t)
+	case "log":
+		n := fs.Int("n", 0, "max commits")
+		pos := parse(fs, args)
+		rev := "HEAD"
+		if len(pos) > 0 {
+			rev = pos[0]
+		}
+		h, err := r.S.ResolveRev(rev)
+		if err != nil {
+			return err
+		}
+		cs, err := r.S.Log(h, *n)
+		if err != nil {
+			return err
+		}
+		names := refNames(r)
+		out(*asJSON, cs, func() {
+			for _, c := range cs {
+				tag := ""
+				if ns := names[c.Hash]; len(ns) > 0 {
+					tag = " (" + strings.Join(ns, ", ") + ")"
+				}
+				merge := ""
+				if len(c.Parents) > 1 {
+					merge = " [merge]"
+				}
+				conf := ""
+				if len(c.Conflicts) > 0 {
+					conf = fmt.Sprintf(" [%d conflicts]", len(c.Conflicts))
+				}
+				fmt.Printf("%s%s%s%s %s  %s  %s\n", c.Hash[:10], tag, merge, conf, c.Time.Local().Format("2006-01-02 15:04"), c.Author, c.Message)
+			}
+		})
+	case "show":
+		pos := parse(fs, args)
+		rev := "HEAD"
+		if len(pos) > 0 {
+			rev = pos[0]
+		}
+		t, c, err := r.Load(rev)
+		if err != nil {
+			return err
+		}
+		out(*asJSON, map[string]any{"commit": c, "hash": c.Hash, "timeline": t}, func() {
+			fmt.Printf("commit %s\nauthor %s\ndate   %s\n\n    %s\n\n", c.Hash, c.Author, c.Time.Local().Format(time.RFC1123), c.Message)
+			fmt.Printf("%q  %s  %d items  rate %s\n", t.Name, fmtSecs(t.Duration()), len(t.Items), t.Rate)
+			sp := t.Derive()
+			for _, id := range t.Storyline {
+				it := t.Items[id]
+				fmt.Printf("  %8s  %-10s %-24s %s\n", fmtSecs(sp[id].Start), it.Kind, trunc(it.Name, 24), id)
+				for _, ch := range t.Children(id) {
+					x := t.Items[ch]
+					fmt.Printf("  %8s    └ lane %-3d %-20s %s (%s)\n", fmtSecs(sp[ch].Start), x.Anchor.Lane, trunc(x.Name, 20), ch, x.Anchor.How)
+				}
+			}
+			for _, id := range t.SortedIDs() {
+				if a := t.Items[id].Anchor; a != nil && a.Parent == "" {
+					fmt.Printf("  %8s  floating lane %d  %s %s\n", fmtSecs(sp[id].Start), a.Lane, trunc(t.Items[id].Name, 24), id)
+				}
+			}
+			printConflicts(c)
+		})
+	case "diff":
+		pos := parse(fs, args)
+		a, b := "HEAD~1", "HEAD"
+		if len(pos) == 1 {
+			a, b = pos[0], "HEAD"
+		} else if len(pos) >= 2 {
+			a, b = pos[0], pos[1]
+		}
+		ta, _, err := r.Load(a)
+		if err != nil {
+			return err
+		}
+		var tb *tl.Timeline
+		if strings.HasSuffix(b, ".otio") {
+			tb, err = r.ReadOTIO(b)
+		} else {
+			tb, _, err = r.Load(b)
+		}
+		if err != nil {
+			return err
+		}
+		ch := tl.Diff(ta, tb)
+		out(*asJSON, ch, func() {
+			fmt.Println(tl.Summarize(ch))
+			for _, x := range ch {
+				fmt.Printf("  %8s  %s\n", fmtSecs(x.At), x.Describe())
+			}
+		})
+	case "branch":
+		del := fs.String("d", "", "delete branch")
+		pos := parse(fs, args)
+		if *del != "" {
+			return r.DeleteBranch(*del)
+		}
+		if len(pos) > 0 {
+			from := "HEAD"
+			if len(pos) > 1 {
+				from = pos[1]
+			}
+			h, err := r.Branch(pos[0], from)
+			if err != nil {
+				return err
+			}
+			fmt.Printf("branch %s at %s\n", pos[0], h[:10])
+			return nil
+		}
+		names, m, err := r.Branches()
+		if err != nil {
+			return err
+		}
+		cur, _, _ := r.S.Head()
+		for _, n := range names {
+			mark := "  "
+			if n == cur {
+				mark = "* "
+			}
+			fmt.Printf("%s%-30s %s\n", mark, n, m[n][:10])
+		}
+	case "switch":
+		create := fs.Bool("c", false, "create the branch")
+		pos := parse(fs, args)
+		if len(pos) == 0 {
+			return errors.New("switch to which branch?")
+		}
+		from := "HEAD"
+		if len(pos) > 1 {
+			from = pos[1]
+		}
+		if err := r.Switch(pos[0], *create, from); err != nil {
+			return err
+		}
+		fmt.Printf("on branch %s (vgit checkout HEAD to open it in your editing app)\n", pos[0])
+	case "checkout":
+		force := fs.Bool("force", false, "overwrite unsaved changes in the file")
+		pos := parse(fs, args)
+		rev := "HEAD"
+		if len(pos) > 0 {
+			rev = pos[0]
+		}
+		f, err := fileArg(r, pos[min(1, len(pos)):])
+		if err != nil {
+			return err
+		}
+		if err := r.Export(rev, f, *force); err != nil {
+			return err
+		}
+		fmt.Printf("wrote %s at %s - reopen/reimport it in your editing app\n", f, rev)
+	case "merge":
+		msg := fs.String("m", "", "message")
+		pos := parse(fs, args)
+		if len(pos) == 0 {
+			return errors.New("merge which branch?")
+		}
+		res, err := r.Merge(pos[0], "", *msg)
+		if errors.Is(err, repo.ErrUpToDate) {
+			fmt.Println("already up to date")
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		out(*asJSON, res, func() {
+			if res.FastForward {
+				fmt.Printf("fast-forward to %s: %s\n", res.Commit[:10], tl.Summarize(res.Changes))
+			} else {
+				fmt.Printf("merged %s -> %s: %s\n", pos[0], res.Commit[:10], tl.Summarize(res.Changes))
+			}
+			for _, w := range res.Warnings {
+				printWarning(w)
+			}
+			if len(res.Conflicts) > 0 {
+				fmt.Printf("%d conflicts: the merged cut plays with your side's choices until you decide.\n", len(res.Conflicts))
+				for _, c := range res.Conflicts {
+					fmt.Println("  " + describeConflict(c))
+				}
+				fmt.Println("decide with: vgit resolve <id> ours|theirs|base   (or: vgit resolve all theirs)")
+			}
+		})
+	case "conflicts":
+		parse(fs, args)
+		_, c, _, err := r.Head()
+		if err != nil || c == nil {
+			return err
+		}
+		out(*asJSON, c.Conflicts, func() {
+			if len(c.Conflicts) == 0 {
+				fmt.Println("no conflicts")
+			}
+			printConflicts(c)
+		})
+	case "resolve":
+		pos := parse(fs, args)
+		if len(pos) != 2 {
+			return errors.New("usage: vgit resolve <id|all> <ours|theirs|base>")
+		}
+		h, left, err := r.Resolve("", pos[0], pos[1])
+		if err != nil {
+			return err
+		}
+		fmt.Printf("committed %s, %d conflicts left\n", h[:10], len(left))
+	case "label":
+		move := fs.Bool("move", false, "move an existing label")
+		pos := parse(fs, args)
+		if len(pos) == 0 {
+			ls, _ := r.S.Refs("labels")
+			var names []string
+			for n := range ls {
+				names = append(names, n)
+			}
+			sort.Strings(names)
+			for _, n := range names {
+				fmt.Printf("%-30s %s\n", n, ls[n][:10])
+			}
+			return nil
+		}
+		rev := "HEAD"
+		if len(pos) > 1 {
+			rev = pos[1]
+		}
+		return r.Label(pos[0], rev, *move)
+	case "relink":
+		pos := parse(fs, args)
+		if len(pos) == 0 {
+			return errors.New("relink: which folders should I search?")
+		}
+		var offline []tl.MediaID
+		for _, id := range r.Media.IDs() {
+			if _, err := r.Media.Locate(id); err != nil {
+				offline = append(offline, id)
+			}
+		}
+		if len(offline) == 0 {
+			fmt.Println("all footage is online")
+			return nil
+		}
+		found, err := r.Media.Relink(offline, pos...)
+		if err != nil {
+			return err
+		}
+		if err := r.Media.Save(); err != nil {
+			return err
+		}
+		fmt.Printf("relinked %d of %d offline files\n", len(found), len(offline))
+		for id, p := range found {
+			fmt.Printf("  %s -> %s\n", string(id)[:19], p)
+		}
+	case "proxies":
+		px := media.NewProxies(r.S.Path("proxies"), r.Media, runtime.NumCPU()/2+1)
+		ids := r.Media.IDs()
+		for i, id := range ids {
+			start := time.Now()
+			if _, _, err := px.Ensure(context.Background(), id); err != nil {
+				fmt.Printf("[%d/%d] %s: %v\n", i+1, len(ids), string(id)[:19], err)
+				continue
+			}
+			fmt.Printf("[%d/%d] %s ready in %v\n", i+1, len(ids), string(id)[:19], time.Since(start).Round(time.Millisecond))
+		}
+		return r.Media.Save()
+	case "serve":
+		addr := fs.String("addr", "127.0.0.1:7878", "listen address")
+		parse(fs, args)
+		s := server.New(r, runtime.NumCPU()/2+1)
+		srv := &http.Server{Addr: *addr, Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+		defer stop()
+		go func() {
+			<-ctx.Done()
+			sh, c := context.WithTimeout(context.Background(), 5*time.Second)
+			defer c()
+			srv.Shutdown(sh)
+		}()
+		fmt.Printf("vgit serving on http://%s  (play: /api/play/HEAD/index.m3u8)\n", *addr)
+		if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+			return err
+		}
+		r.Media.Save()
+	case "apply":
+		branch := fs.String("branch", "", "branch to commit on")
+		expect := fs.String("expect", "", "commit the edits were planned against")
+		msg := fs.String("m", "", "message")
+		parse(fs, args)
+		if *branch == "" || *expect == "" {
+			return errors.New("apply needs -branch and -expect (the commit you read)")
+		}
+		b, err := io.ReadAll(io.LimitReader(os.Stdin, 32<<20))
+		if err != nil {
+			return err
+		}
+		var edits []tl.Edit
+		d := json.NewDecoder(strings.NewReader(string(b)))
+		d.DisallowUnknownFields()
+		if err := d.Decode(&edits); err != nil {
+			return fmt.Errorf("edits JSON: %w", err)
+		}
+		exp, err := r.S.ResolveRev(*expect)
+		if err != nil {
+			return err
+		}
+		h, ch, err := r.Apply(*branch, exp, edits, *msg)
+		if err != nil {
+			if errors.Is(err, store.ErrStale) {
+				os.Exit(3) // distinct code: re-read and retry
+			}
+			return err
+		}
+		out(*asJSON, map[string]any{"commit": h, "changes": ch}, func() {
+			fmt.Printf("[%s %s] %s\n", *branch, h[:10], tl.Summarize(ch))
+		})
+	case "fsck":
+		n, bad := 0, 0
+		trees := map[store.Hash]bool{}
+		err := r.S.Reachable(func(c *store.Commit) bool {
+			n++
+			if trees[c.Tree] {
+				return false
+			}
+			trees[c.Tree] = true
+			if _, err := r.S.ReadTree(c.Tree); err != nil {
+				bad++
+				fmt.Printf("commit %s: %v\n", c.Hash[:10], err)
+			}
+			return false
+		})
+		if err != nil {
+			return err
+		}
+		if bad > 0 {
+			return fmt.Errorf("%d of %d commits damaged", bad, n)
+		}
+		fmt.Printf("ok: %d commits, %d versions, all objects verified\n", n, len(trees))
+	default:
+		return fmt.Errorf("unknown command %q (vgit help)", cmd)
+	}
+	return nil
+}
+
+func refNames(r *repo.Repo) map[store.Hash][]string {
+	m := map[store.Hash][]string{}
+	hs, _ := r.S.Refs("heads")
+	for n, h := range hs {
+		m[h] = append(m[h], n)
+	}
+	ls, _ := r.S.Refs("labels")
+	for n, h := range ls {
+		m[h] = append(m[h], "label:"+n)
+	}
+	for _, v := range m {
+		sort.Strings(v)
+	}
+	return m
+}
+
+func warnOffline(r *repo.Repo, t *tl.Timeline) {
+	n := 0
+	for id := range t.Media {
+		if _, err := r.Media.Locate(id); err != nil {
+			n++
+		}
+	}
+	if n > 0 {
+		fmt.Printf("note: %d media files are offline; they play from proxies if built, else a red slate, until `vgit relink <folder>`\n", n)
+	}
+}
+
+func printConflicts(c *store.Commit) {
+	for _, x := range c.Conflicts {
+		fmt.Println("  " + describeConflict(x))
+	}
+	for _, w := range c.Warnings {
+		printWarning(w)
+	}
+}
+
+func describeConflict(c tl.Conflict) string {
+	id := c.ID
+	if len(id) > 8 {
+		id = id[:8]
+	}
+	switch c.Kind {
+	case "same_cell":
+		return fmt.Sprintf("%s  %s: both changed %s (ours %s, theirs %s)", id, c.Item, c.Field, trunc(string(c.Ours), 30), trunc(string(c.Theirs), 30))
+	case "delete_vs_modify":
+		return fmt.Sprintf("%s  %s: deleted on one side, changed on the other", id, c.Item)
+	case "divergent_move":
+		return fmt.Sprintf("%s  %s: moved to different places", id, c.Item)
+	case "orphan":
+		return fmt.Sprintf("%s  %s: its parent clip was deleted; it now floats where it was", id, c.Item)
+	case "anchor_out_of_range":
+		return fmt.Sprintf("%s  %s: the clip it is attached to was trimmed past it", id, c.Item)
+	case "invalid_combination":
+		return fmt.Sprintf("%s  %s: both edits together leave nothing of the clip", id, c.Item)
+	case "meta":
+		return fmt.Sprintf("%s  timeline %s changed on both sides", id, c.Field)
+	}
+	return fmt.Sprintf("%s  %s %s %s", id, c.Kind, c.Item, c.Field)
+}
+
+func printWarning(w tl.SyncWarning) {
+	if w.Lost {
+		fmt.Printf("  sync: %s was lined up with footage that the other branch removed (at %s)\n", w.Item, fmtSecs(w.At))
+		return
+	}
+	fmt.Printf("  sync: %s (floating, placed on %s) is now %s off the moment it was lined up with\n", w.Item, w.Side, fmtSecs(w.Drift))
+}
+
+func fmtSecs(r tl.Rat) string {
+	f := r.Float()
+	sign := ""
+	if f < 0 {
+		sign, f = "-", -f
+	}
+	m := int(f) / 60
+	return fmt.Sprintf("%s%d:%06.3f", sign, m, f-float64(m*60))
+}
+
+func trunc(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n-1] + "…"
+}

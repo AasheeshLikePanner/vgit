@@ -51,6 +51,10 @@ type Store struct {
 
 // Init creates a repository in root with an empty main branch.
 func Init(root string) (*Store, error) {
+	root, err := filepath.Abs(root)
+	if err != nil {
+		return nil, err
+	}
 	d := filepath.Join(root, Dir)
 	if _, err := os.Stat(d); err == nil {
 		return nil, fmt.Errorf("%s: %w", d, ErrExists)
@@ -75,7 +79,9 @@ func Open(start string) (*Store, error) {
 	}
 	for p := abs; ; p = filepath.Dir(p) {
 		if fi, err := os.Stat(filepath.Join(p, Dir)); err == nil && fi.IsDir() {
-			return &Store{Root: p, dir: filepath.Join(p, Dir)}, nil
+			s := &Store{Root: p, dir: filepath.Join(p, Dir)}
+			s.sweepTmp()
+			return s, nil
 		}
 		if filepath.Dir(p) == p {
 			return nil, ErrNoRepo
@@ -85,6 +91,17 @@ func Open(start string) (*Store, error) {
 
 func (s *Store) Path(parts ...string) string {
 	return filepath.Join(append([]string{s.dir}, parts...)...)
+}
+
+// sweepTmp deletes temp files left by processes that died mid-write. Only
+// old ones: a fresh file may belong to a writer that is still running.
+func (s *Store) sweepTmp() {
+	es, _ := os.ReadDir(s.Path("tmp"))
+	for _, e := range es {
+		if fi, err := e.Info(); err == nil && time.Since(fi.ModTime()) > 10*time.Minute {
+			os.Remove(s.Path("tmp", e.Name()))
+		}
+	}
 }
 
 // ---- objects ----
@@ -211,20 +228,59 @@ func bucketOf(id tl.ItemID) string {
 }
 
 // WriteTree stores t (which must be valid) and returns the tree hash.
-func (s *Store) WriteTree(t *tl.Timeline) (Hash, error) {
+func (s *Store) WriteTree(t *tl.Timeline) (Hash, error) { return s.writeTree(t, s.Put) }
+
+// TreeHash is the hash WriteTree would return, without writing anything.
+func (s *Store) TreeHash(t *tl.Timeline) (Hash, error) {
+	return s.writeTree(t, func(b []byte) (Hash, error) { return sum(b), nil })
+}
+
+// Reachable calls f on every commit reachable from any branch or label
+// until f returns true.
+func (s *Store) Reachable(f func(*Commit) bool) error {
+	seen := map[Hash]bool{}
+	for _, kind := range []string{"heads", "labels"} {
+		refs, err := s.Refs(kind)
+		if err != nil {
+			return err
+		}
+		for _, h := range refs {
+			anc, err := s.ancestors(h)
+			if err != nil {
+				return err
+			}
+			for x := range anc {
+				if seen[x] {
+					continue
+				}
+				seen[x] = true
+				c, err := s.commit(x)
+				if err != nil {
+					return err
+				}
+				if f(c) {
+					return nil
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Store) writeTree(t *tl.Timeline, put func([]byte) (Hash, error)) (Hash, error) {
 	if err := t.Err(); err != nil {
 		return "", err
 	}
 	tr := tree{V: 1, Buckets: map[string]Hash{}}
 	var err error
-	if tr.Meta, err = s.Put(tl.Canon(meta{t.Name, t.Rate, t.Media, t.Lanes, t.Extra})); err != nil {
+	if tr.Meta, err = put(tl.Canon(meta{t.Name, t.Rate, t.Media, t.Lanes, t.Extra})); err != nil {
 		return "", err
 	}
 	story := t.Storyline
 	if story == nil {
 		story = []tl.ItemID{}
 	}
-	if tr.Story, err = s.Put(tl.Canon(story)); err != nil {
+	if tr.Story, err = put(tl.Canon(story)); err != nil {
 		return "", err
 	}
 	buckets := map[string]map[tl.ItemID]*tl.Item{}
@@ -236,11 +292,11 @@ func (s *Store) WriteTree(t *tl.Timeline) (Hash, error) {
 		buckets[b][id] = it
 	}
 	for k, items := range buckets {
-		if tr.Buckets[k], err = s.Put(tl.Canon(items)); err != nil {
+		if tr.Buckets[k], err = put(tl.Canon(items)); err != nil {
 			return "", err
 		}
 	}
-	return s.Put(tl.Canon(tr))
+	return put(tl.Canon(tr))
 }
 
 func (s *Store) getJSON(h Hash, v any) error {
@@ -277,17 +333,41 @@ func (s *Store) ReadTree(h Hash) (*tl.Timeline, error) {
 	if err := s.getJSON(tr.Story, &t.Storyline); err != nil {
 		return nil, err
 	}
+	// buckets are independent files: read them in parallel
+	type res struct {
+		k     string
+		items map[tl.ItemID]*tl.Item
+		err   error
+	}
+	ch := make(chan res, len(tr.Buckets))
+	sem := make(chan struct{}, 16)
 	for k, bh := range tr.Buckets {
-		var items map[tl.ItemID]*tl.Item
-		if err := s.getJSON(bh, &items); err != nil {
-			return nil, err
+		go func(k string, bh Hash) {
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			var items map[tl.ItemID]*tl.Item
+			err := s.getJSON(bh, &items)
+			ch <- res{k, items, err}
+		}(k, bh)
+	}
+	var firstErr error
+	for range tr.Buckets {
+		r := <-ch
+		if r.err != nil {
+			if firstErr == nil {
+				firstErr = r.err
+			}
+			continue
 		}
-		for id, it := range items {
-			if bucketOf(id) != k {
+		for id, it := range r.items {
+			if bucketOf(id) != r.k {
 				return nil, fmt.Errorf("tree %s: %w: item %s in wrong bucket", short(h), ErrCorrupt, id)
 			}
 			t.Items[id] = it
 		}
+	}
+	if firstErr != nil {
+		return nil, firstErr
 	}
 	if err := t.Err(); err != nil {
 		return nil, fmt.Errorf("tree %s: %w: %v", short(h), ErrCorrupt, err)
