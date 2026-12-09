@@ -176,13 +176,26 @@ func dedupe(ps []string) []string {
 }
 
 // PathOf turns a file:// URL or plain path into a local path.
+// Handles Windows forms: file:///C:/x -> C:\x, file://server/share/x -> \\server\share\x.
 func PathOf(u string) string {
-	if strings.HasPrefix(u, "file://") {
-		if p, err := url.Parse(u); err == nil {
-			return filepath.FromSlash(p.Path)
-		}
+	if !strings.HasPrefix(strings.ToLower(u), "file:") {
+		return u
 	}
-	return u
+	p, err := url.Parse(u)
+	if err != nil {
+		return u
+	}
+	path := p.Path
+	if p.Opaque != "" { // file:C:/x
+		path = p.Opaque
+	}
+	if len(path) >= 3 && path[0] == '/' && path[2] == ':' { // /C:/x
+		path = path[1:]
+	}
+	if p.Host != "" && p.Host != "localhost" { // UNC share
+		path = "//" + p.Host + path
+	}
+	return filepath.FromSlash(path)
 }
 
 // HashFile returns the content id of a file.
