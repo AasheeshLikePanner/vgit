@@ -49,6 +49,24 @@ type Registry struct {
 	// ponytail: one JSON file rewritten on change; fine to ~100k files, move to sqlite past that
 	Entries map[tl.MediaID]*Entry `json:"entries"`
 	Seen    map[string]seen       `json:"seen"` // path -> size/mtime it had when hashed
+
+	// Lock, when set, guards the file across processes (the repo's lock).
+	Lock       func() (func(), error) `json:"-"`
+	dirtyEntry map[tl.MediaID]bool
+	dirtySeen  map[string]bool
+}
+
+// mark records what this process changed; call with mu held.
+func (r *Registry) mark(id tl.MediaID, path string) {
+	if r.dirtyEntry == nil {
+		r.dirtyEntry, r.dirtySeen = map[tl.MediaID]bool{}, map[string]bool{}
+	}
+	if id != "" {
+		r.dirtyEntry[id] = true
+	}
+	if path != "" {
+		r.dirtySeen[path] = true
+	}
 }
 
 func OpenRegistry(path string) (*Registry, error) {
@@ -72,18 +90,89 @@ func OpenRegistry(path string) (*Registry, error) {
 	return r, nil
 }
 
+// Save writes what this process changed. Under the lock it re-reads the file
+// and merges, so concurrent vgit processes never drop each other's entries.
 func (r *Registry) Save() error {
 	r.mu.Lock()
-	b, err := json.MarshalIndent(r, "", " ")
+	dirty := len(r.dirtyEntry)+len(r.dirtySeen) > 0
+	r.mu.Unlock()
+	if !dirty {
+		return nil
+	}
+	if r.Lock != nil {
+		unlock, err := r.Lock()
+		if err != nil {
+			return err
+		}
+		defer unlock()
+	}
+	disk, err := OpenRegistry(r.path)
+	if err != nil {
+		disk = &Registry{Entries: map[tl.MediaID]*Entry{}, Seen: map[string]seen{}} // unreadable: ours replaces it
+	}
+	r.mu.Lock()
+	for id := range r.dirtyEntry {
+		mine, theirs := r.Entries[id], disk.Entries[id]
+		if theirs != nil && mine != nil {
+			m := *mine
+			m.Paths = append(append([]string{}, mine.Paths...), theirs.Paths...)
+			m.Paths = dedupe(m.Paths)
+			if m.Probe == nil {
+				m.Probe = theirs.Probe
+			}
+			mine = &m
+		}
+		if mine != nil {
+			disk.Entries[id] = mine
+		}
+	}
+	for p := range r.dirtySeen {
+		if s, ok := r.Seen[p]; ok {
+			disk.Seen[p] = s
+		}
+	}
+	b, err := json.MarshalIndent(disk, "", " ")
+	if err == nil {
+		r.Entries, r.Seen = disk.Entries, disk.Seen
+		r.dirtyEntry, r.dirtySeen = nil, nil
+	}
 	r.mu.Unlock()
 	if err != nil {
 		return err
 	}
-	tmp := r.path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o644); err != nil {
-		return err
+	// .vgit/tmp is swept of leftovers from killed processes; same disk, so rename is atomic
+	f, err := os.CreateTemp(filepath.Join(filepath.Dir(r.path), "tmp"), "media-*.tmp")
+	if err != nil {
+		if f, err = os.CreateTemp(filepath.Dir(r.path), "media-*.tmp"); err != nil {
+			return err
+		}
 	}
-	return os.Rename(tmp, r.path)
+	_, err = f.Write(b)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(f.Name(), r.path)
+	}
+	if err != nil {
+		os.Remove(f.Name())
+	}
+	return err
+}
+
+func dedupe(ps []string) []string {
+	seen := map[string]bool{}
+	out := ps[:0]
+	for _, p := range ps {
+		if !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // PathOf turns a file:// URL or plain path into a local path.
@@ -201,6 +290,7 @@ func (r *Registry) Add(p string) (tl.MediaID, error) {
 	}
 	e.Paths = append([]string{abs}, without(e.Paths, abs)...)
 	r.Seen[abs] = seen{Size: fi.Size(), Mtime: fi.ModTime().UnixNano(), ID: id}
+	r.mark(id, abs)
 	return id, nil
 }
 
@@ -244,6 +334,7 @@ func (r *Registry) Locate(id tl.MediaID) (string, error) {
 		if got, _, err := HashFile(p); err == nil && got == id { // touched but same bytes
 			r.mu.Lock()
 			r.Seen[p] = seen{Size: fi.Size(), Mtime: fi.ModTime().UnixNano(), ID: id}
+			r.mark("", p)
 			r.mu.Unlock()
 			return p, nil
 		}
@@ -471,6 +562,7 @@ func (p *Proxies) probe(ctx context.Context, id tl.MediaID, src string) (*Probe,
 	if e := p.Reg.Entry(id); e != nil {
 		p.Reg.mu.Lock()
 		e.Probe = pr
+		p.Reg.mark(id, "")
 		p.Reg.mu.Unlock()
 	}
 	return pr, nil

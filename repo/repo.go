@@ -58,6 +58,9 @@ func Open(dir string) (*Repo, error) {
 
 func open(s *store.Store) (*Repo, error) {
 	reg, err := media.OpenRegistry(s.Path("media.json"))
+	if reg != nil {
+		reg.Lock = s.Lock
+	}
 	if err != nil {
 		return nil, err
 	}
