@@ -17,6 +17,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
+	"runtime/debug"
 	"sort"
 	"strings"
 
@@ -72,7 +74,7 @@ type rtime struct {
 
 // Rate recognises NTSC rates exactly: 23.976 -> 24000/1001, 29.97 -> 30000/1001.
 func Rate(f float64) (tl.Rat, error) {
-	if !(f > 0) || math.IsInf(f, 0) || f > 1e7 {
+	if !(f > 0) || math.IsInf(f, 0) || f > Flick {
 		return tl.Rat{}, fmt.Errorf("bad rate %v", f)
 	}
 	if r := math.Round(f); math.Abs(f-r) < 1e-9 {
@@ -117,16 +119,43 @@ func (r rtime) secs() (sec, rate tl.Rat, err error) {
 	if err != nil {
 		return
 	}
-	if math.IsNaN(r.Value) || math.IsInf(r.Value, 0) || math.Abs(r.Value) > 1e12 {
-		return sec, rate, fmt.Errorf("bad time value %v", r.Value)
+	if math.IsNaN(r.Value) || math.IsInf(r.Value, 0) || math.Abs(r.Value/r.Rate) > maxSecs {
+		return sec, rate, fmt.Errorf("time %v at %v fps is out of range (over 30 years)", r.Value, r.Rate)
 	}
-	err = tl.Try(func() { sec = ratOf(r.Value).Div(rate) })
+	err = tl.Try(func() { sec = Snap(ratOf(r.Value).Div(rate)) })
 	return
+}
+
+// Flick is 1/705,600,000 s: it divides every standard frame rate (24, 25,
+// 30, 48, 50, 60, 120 and their /1001 NTSC versions) and audio rate (8k to
+// 192k) exactly. Imported times that are not already on it are rounded to
+// it (under 1.5 ns), so sums of times can never overflow.
+const Flick = 705600000
+
+const maxSecs = 1e9 // ~31 years; far beyond any timeline, far below overflow
+
+// Snap rounds a time to the flick grid when it is not exact already.
+func Snap(t tl.Rat) tl.Rat {
+	if Flick%t.D == 0 {
+		return t
+	}
+	f := math.Round(t.Float() * Flick)
+	return tl.R(int64(f), Flick)
 }
 
 func timeObj(sec, rate tl.Rat) json.RawMessage {
 	var v float64
-	tl.Try(func() { v = sec.Mul(rate).Float() })
+	exact := false
+	tl.Try(func() {
+		x := sec.Mul(rate)
+		v, exact = x.Float(), x.D == 1
+	})
+	if !exact && Flick%sec.D == 0 {
+		// not a whole frame at this rate: write flicks, an integer, so it
+		// reads back to the same exact time
+		rate = tl.I(Flick)
+		v = float64(sec.N * (Flick / sec.D))
+	}
 	return raw(map[string]any{"OTIO_SCHEMA": "RationalTime.1", "value": v, "rate": rate.Float()})
 }
 
@@ -218,6 +247,7 @@ type vgitMeta struct {
 	Anchor *tl.Anchor                 `json:"anchor,omitempty"`
 	Lane   *int                       `json:"lane,omitempty"`
 	Props  map[string]json.RawMessage `json:"props,omitempty"`
+	Rate   *tl.Rat                    `json:"rate,omitempty"`
 }
 
 // piece is an imported element before ids are assigned.
@@ -238,6 +268,9 @@ func Import(data []byte, prev *tl.Timeline, mf MediaFunc) (out *tl.Timeline, err
 	defer func() {
 		if r := recover(); r != nil {
 			out, err = nil, fmt.Errorf("otio: %v", r)
+			if os.Getenv("VGIT_DEBUG") != "" {
+				os.Stderr.Write(debug.Stack())
+			}
 		}
 	}()
 	var root any
@@ -375,7 +408,7 @@ func importTimeline(top imp, prev *tl.Timeline, mf MediaFunc) (*tl.Timeline, err
 						delete(it.Props, "otio.transition_type")
 					}
 					p := &piece{it: it, story: true, start: pos, trackIdx: ti}
-					p.want, _ = readVgit(ch, it.Props)
+					p.want, _, _ = readVgit(ch, it.Props)
 					pieces = append(pieces, p)
 				} else {
 					pendingTrans = rawv(map[string]any(ch))
@@ -433,7 +466,11 @@ func importTimeline(top imp, prev *tl.Timeline, mf MediaFunc) (*tl.Timeline, err
 				it.Props["otio.OTIO_SCHEMA"] = rawv(ch["OTIO_SCHEMA"])
 			}
 			p := &piece{it: it, lane: lane, start: itemStart, story: ti == story, trackIdx: ti}
-			p.want, p.anchor = readVgit(ch, it.Props)
+			var vr *tl.Rat
+			p.want, p.anchor, vr = readVgit(ch, it.Props)
+			if vr != nil && vr.N > 0 && vr.D > 0 {
+				it.Rate = *vr // the clip's own rate, exact even when times were written in flicks
+			}
 			if pendingTrans != nil {
 				it.Props["otio.transition_before"] = pendingTrans
 				pendingTrans = nil
@@ -523,7 +560,7 @@ outer:
 }
 
 // readVgit pulls metadata.vgit out and keeps the rest of metadata in props.
-func readVgit(o imp, props map[string]json.RawMessage) (tl.ItemID, *tl.Anchor) {
+func readVgit(o imp, props map[string]json.RawMessage) (tl.ItemID, *tl.Anchor, *tl.Rat) {
 	var vm vgitMeta
 	if md := stripVgit(o.sub("metadata"), &vm); md != nil {
 		props["otio.metadata"] = rawv(md)
@@ -533,7 +570,7 @@ func readVgit(o imp, props map[string]json.RawMessage) (tl.ItemID, *tl.Anchor) {
 			props[k] = v
 		}
 	}
-	return vm.ID, vm.Anchor
+	return vm.ID, vm.Anchor, vm.Rate
 }
 
 // mediaOf returns the clip's media and its available_range (decoded).
@@ -1005,6 +1042,9 @@ func itemObj(t *tl.Timeline, it *tl.Item) json.RawMessage {
 	}
 	// vgit-only props travel in metadata so they survive the round trip too
 	vm := map[string]any{"id": it.ID}
+	if it.Kind != tl.KTransition && !it.Rate.IsZero() {
+		vm["rate"] = it.Rate
+	}
 	if it.Anchor != nil {
 		vm["anchor"] = it.Anchor
 	}

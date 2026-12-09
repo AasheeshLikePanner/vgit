@@ -107,6 +107,13 @@ func (a Rat) Neg() Rat      { a = a.norm(); return Rat{-a.N, a.D} }
 func (a Rat) Sub(b Rat) Rat { return a.Add(b.Neg()) }
 func (a Rat) Mul(b Rat) Rat {
 	a, b = a.norm(), b.norm()
+	// cancel across first so intermediate products stay small
+	if g := gcd(a.N, b.D); g > 1 {
+		a.N, b.D = a.N/g, b.D/g
+	}
+	if g := gcd(b.N, a.D); g > 1 {
+		b.N, a.D = b.N/g, a.D/g
+	}
 	return Rat{mul(a.N, b.N), mul(a.D, b.D)}.norm()
 }
 func (a Rat) IsZero() bool   { return a.N == 0 }
@@ -120,17 +127,47 @@ func (a Rat) Div(b Rat) Rat {
 	return a.Mul(Rat{b.D, b.N})
 }
 
-// Cmp returns -1, 0, 1.
+// Cmp returns -1, 0, 1. It is exact for every pair of values (128-bit
+// cross products), so comparing times can never fail.
 func (a Rat) Cmp(b Rat) int {
 	a, b = a.norm(), b.norm()
-	l, r := mul(a.N, b.D), mul(b.N, a.D)
+	sa, sb := sign(a.N), sign(b.N)
+	if sa != sb {
+		if sa < sb {
+			return -1
+		}
+		return 1
+	}
+	if sa == 0 {
+		return 0
+	}
+	lh, ll := bits.Mul64(abs64(a.N), uint64(b.D))
+	rh, rl := bits.Mul64(abs64(b.N), uint64(a.D))
+	c := 0
 	switch {
-	case l < r:
+	case lh < rh || lh == rh && ll < rl:
+		c = -1
+	case lh > rh || lh == rh && ll > rl:
+		c = 1
+	}
+	return c * sa
+}
+
+func sign(x int64) int {
+	switch {
+	case x < 0:
 		return -1
-	case l > r:
+	case x > 0:
 		return 1
 	}
 	return 0
+}
+
+func abs64(x int64) uint64 {
+	if x < 0 {
+		return uint64(-x)
+	}
+	return uint64(x)
 }
 
 func (a Rat) Less(b Rat) bool { return a.Cmp(b) < 0 }
