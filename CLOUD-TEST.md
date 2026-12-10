@@ -111,6 +111,28 @@ The biggest wins are where an editor feels it most: the second look at a
 conflict, and re-rendering after a change. Those now mostly read bytes that
 are already on disk.
 
+## Hosted run against the original S3 files
+
+The [GitHub Actions run](https://github.com/AasheeshLikePanner/vgit/actions/runs/48612705456)
+used Ubuntu 24.04 and FFmpeg 6.1.1. It decoded **324 frames** after the merge
+and **324** after undo. Undo also checked that there were zero pending conflicts
+and that the restored timeline matched the editor’s commit.
+
+| Step | Time |
+|---|---:|
+| First frame, cold | 1.56 s |
+| Same frame again | 0.02 s |
+| Watch the editor’s choice | 13.73 s |
+| Watch the agent’s choice | 3.19 s |
+| Render the merged cut | 11.93 s |
+| Render the restored editor’s cut | 11.12 s |
+
+An [earlier run](https://github.com/AasheeshLikePanner/vgit/actions/runs/48610309753)
+decoded 317 frames. The compositor’s background stream already set the
+timeline frame rate, and a redundant FPS filter discarded the last frame of
+each of the seven pieces on FFmpeg 6. The hosted workflow runs a focused
+regression test before it reads from S3 and checks both decoded frame counts.
+
 ## What this proves, and what it doesn't
 
 **Proven:**
