@@ -175,6 +175,11 @@ Rule: **no mocks, no synthetic stand-ins for the thing under test.** Every test 
 - Only the first audio stream of a file was heard: every stream (one per camera microphone) is now mixed in renders and proxies.
 - Pictures with transparency (title PNGs, ProRes 4444) were flattened onto black: they now composite.
 - Layers fully hidden under an opaque one were still decoded: skipped now (a real Resolve timeline rendered 27x faster, identical output).
+- Replace edits stacked up in merges: both sides swapping the same title graphic kept both titles, with no conflict. A clip with new media in the same slot is now the same clip, so two different swaps become a conflict.
+- Adding a music track muted every shot's own sound. A shot now goes quiet only when its own recording is on a sound track in sync (linked sound, J and L cuts).
+- Two versions differing only in a grade shared one app render. A clip's effects now count toward the piece fingerprint.
+- Renders could hang forever (about 1 run in 160 under load, an FFmpeg scheduler deadlock on generated inputs). Black, silence and offline slates are made inside the filter graph now: 600 of 600 runs, identical output.
+- Renders on FFmpeg 6 dropped the last frame of every piece (317 of 324 frames on the hosted benchmark). Fixed and checked on every hosted run.
 
 ## Decisions made
 1. **Hashing huge files: sampled id plus a background full check.** New footage is identified by its size plus 32 evenly spaced 1 MiB blocks (`s1:` ids), so a 100 GB file costs a 32 MiB read, not a full pass (a full pass is about 1 minute on an SSD, 15 minutes on a NAS, hours over the internet). `vgit media -verify` and `vgit serve` later hash every byte once and report any two different files that sampling took for one. Old `sha256:` ids keep working.
