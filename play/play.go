@@ -110,7 +110,7 @@ type Piece struct {
 
 // renderVer is part of every cache key: bump it whenever the output of a
 // render changes for the same piece, so stale cached pieces are never served.
-const renderVer = "10"
+const renderVer = "11"
 
 func (p *Piece) Hash() string {
 	b, _ := json.Marshal(p)
@@ -448,6 +448,14 @@ type source struct {
 func (r *Renderer) source(id tl.MediaID, video bool, at, dur float64) source {
 	e := r.Reg.Entry(id)
 	still := e != nil && e.Probe != nil && e.Probe.StillImage
+	if video && e != nil && e.Probe != nil && e.Probe.HasAlpha() {
+		// an H.264 proxy has no transparency: pictures with it are read as they are
+		src, err := r.Reg.Locate(id)
+		if err != nil {
+			return source{}
+		}
+		return source{Path: src, Still: still, OK: true}
+	}
 	if e != nil && e.Probe != nil && e.Probe.Duration > media.LongSource && !still {
 		if dur <= media.MaxWinClip && at >= 0 && at < e.Probe.Duration {
 			k := media.Window(at)
@@ -499,12 +507,22 @@ func (r *Renderer) args(p *Piece, out string, frameOnly bool, probes map[tl.Medi
 		audio = append(audio, "[1:a]")
 		in = 2
 	}
+	// a layer that fills the frame, opaque, for the whole piece hides everything
+	// below it: those layers are not decoded at all (their sound still plays)
+	covered := -1
+	for li, l := range p.Layers {
+		pr := probes[l.Media]
+		if l.Video && (pr == nil || pr.Video) && l.Look == nil && len(l.Fades) == 0 && !pr.HasAlpha() &&
+			l.At.IsZero() && l.Dur.Eq(p.Dur) && holdFor(l, pr) == 0 {
+			covered = li
+		}
+	}
 	for li, l := range p.Layers {
 		if frameOnly && !l.At.IsZero() {
 			continue
 		}
 		pr := probes[l.Media]
-		if l.Video && (pr == nil || pr.Video) {
+		if l.Video && (pr == nil || pr.Video) && li >= covered {
 			fsrc := fileTime(l.Src, pr).Float()
 			need, needDur := l.window(fsrc, srcFrame(pr)) // the stretch of the file this layer reads
 			sc := r.source(l.Media, true, need, needDur)
@@ -528,8 +546,9 @@ func (r *Renderer) args(p *Piece, out string, frameOnly bool, probes map[tl.Medi
 			}
 			warp := l.videoWarp(rate)
 			fw, fh := fitted(pr)
-			if l.Look != nil && fmtOut == "format=yuv420p" {
-				fmtOut = "format=yuva420p" // a placed picture leaves the rest of the frame to the layers below
+			alpha := pr.HasAlpha()
+			if (l.Look != nil || alpha) && fmtOut == "format=yuv420p" {
+				fmtOut = "format=yuva420p" // a placed or transparent picture leaves the rest of the frame to the layers below
 			}
 			fc := fadeChain(l, p.Start.Add(l.At), true)
 			if hold := holdFor(l, pr); ok && !still && hold > 0 {
@@ -547,7 +566,7 @@ func (r *Renderer) args(p *Piece, out string, frameOnly bool, probes map[tl.Medi
 				fg = append(fg, fmt.Sprintf("[f%d]%ssetpts=PTS-STARTPTS+%s/TB,%s[v%d]",
 					li, norm, secs(l.At), place, li))
 			} else {
-				place, _ := l.placement(fw, fh, p.Rate.Float(), fmtOut, false)
+				place, _ := l.placement(fw, fh, p.Rate.Float(), fmtOut, alpha)
 				fg = append(fg, fmt.Sprintf("[%d:v]%s%ssetpts=PTS-STARTPTS+%s/TB,%s[v%d]",
 					in, warp, norm, secs(l.At), place, li))
 			}

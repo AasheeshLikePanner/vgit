@@ -567,6 +567,21 @@ func (p *Probe) Interlaced() bool {
 	return false
 }
 
+// HasAlpha reports pictures with transparency (title PNGs, ProRes 4444,
+// lower thirds): they must be composited, never flattened onto black.
+func (p *Probe) HasAlpha() bool {
+	if p == nil {
+		return false
+	}
+	f := p.PixFmt
+	for _, a := range []string{"rgba", "bgra", "argb", "abgr", "yuva", "gbrap", "ya8", "ya16", "pal8"} {
+		if strings.HasPrefix(f, a) {
+			return true
+		}
+	}
+	return false
+}
+
 // Normalize is the filter that turns any picture into square pixels, deinterlaced:
 // it must run before scaling or anamorphic and interlaced footage looks wrong.
 func (p *Probe) Normalize() string {

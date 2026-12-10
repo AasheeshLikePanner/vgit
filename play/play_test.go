@@ -386,3 +386,46 @@ func TestResolveLookPlacement(t *testing.T) {
 		}
 	}
 }
+
+// A picture with transparency (a title PNG) composites over the layer below:
+// where it is transparent the video shows, where it is opaque the title does.
+func TestTransparentTitleOverVideo(t *testing.T) {
+	need(t)
+	d := t.TempDir()
+	red, title := filepath.Join(d, "red.mov"), filepath.Join(d, "title.png")
+	ff(t, "-f", "lavfi", "-i", "color=c=red:s=1920x1080:r=24:d=2", "-c:v", "libx264", "-preset", "ultrafast", red)
+	ff(t, "-f", "lavfi", "-i", `color=c=white:s=1920x1080,format=rgba,geq=r=255:g=255:b=255:a='if(between(X\,760\,1160)*between(Y\,440\,640)\,255\,0)'`, "-frames:v", "1", title)
+	reg, _ := media.OpenRegistry(filepath.Join(d, "m.json"))
+	px := media.NewProxies(filepath.Join(d, "px"), reg, 2)
+	r := NewRenderer(filepath.Join(d, "cache"), reg, px)
+	r.Background = false
+	rid, tid := reg.ID(red), reg.ID(title)
+	for _, id := range []tl.MediaID{rid, tid} { // probes, as a commit would have them
+		if _, err := px.Probe(context.Background(), id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	x := tl.New("alpha", tl.I(24))
+	x.Media[rid] = &tl.Media{ID: rid, Rate: tl.I(24)}
+	x.Media[tid] = &tl.Media{ID: tid, Rate: tl.I(24)}
+	x.Lanes[1] = tl.Lane{Name: "V2", Kind: "Video"}
+	x.Items["v"] = &tl.Item{ID: "v", Kind: tl.KClip, Media: rid, In: tl.I(0), Out: tl.I(2), Rate: tl.I(24)}
+	x.Storyline = []tl.ItemID{"v"}
+	x.Items["t"] = &tl.Item{ID: "t", Kind: tl.KClip, Media: tid, In: tl.I(0), Out: tl.I(2), Rate: tl.I(24),
+		Anchor: &tl.Anchor{Parent: "v", Offset: tl.I(0), Lane: 1, How: "explicit"}}
+	b, err := r.Frame(context.Background(), x, tl.R(12, 24))
+	if err != nil {
+		t.Fatal(err)
+	}
+	img, _ := jpeg.Decode(bytes.NewReader(b))
+	at := func(xx, yy int) (int, int, int) {
+		cr, cg, cb, _ := img.At(xx, yy).RGBA()
+		return int(cr >> 8), int(cg >> 8), int(cb >> 8)
+	}
+	if r0, g0, b0 := at(50, 50); r0 < 200 || g0 > 60 || b0 > 60 {
+		t.Fatalf("transparent part of the title should show the red video, got %d,%d,%d", r0, g0, b0)
+	}
+	if r1, g1, b1 := at(480, 270); r1 < 200 || g1 < 200 || b1 < 200 {
+		t.Fatalf("opaque part of the title should be white, got %d,%d,%d", r1, g1, b1)
+	}
+}
