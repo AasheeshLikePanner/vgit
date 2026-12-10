@@ -72,7 +72,7 @@ Each problem is something real people hit, why the usual tools fail at it, and w
 ### 8. Playing a version means exporting it
 - **Today:** render, wait, watch.
 - **vgit:** versions play from cached 2-second pieces, rendered on demand and cached by content. Long sources get proxy *windows* so a 10-second cut of a 3-hour file never builds a 3-hour proxy. `vgit frame` and `vgit render` do the same from the command line.
-- **Status:** built. Renders cuts, layers, dissolves, and OTIO speed changes, reverse and freeze frames (frame-exact: every output frame checked). Not yet: Resolve Transform/opacity/volume keyframes (units must be calibrated against a real Resolve export), color.
+- **Status:** built. Renders cuts, layers, dissolves, OTIO speed changes, reverse and freeze frames (frame-exact: every output frame checked), and DaVinci Resolve's clip Transform, opacity and volume with keyframes and eases (placement within a pixel of Resolve's measured renders). Not yet: crop, anchor point, Dynamic Zoom, blend modes, color grades.
 
 ### 9. Review lives outside the version
 - **Today:** notes arrive in email or a review tool, detached from the exact cut.

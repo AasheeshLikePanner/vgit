@@ -318,3 +318,71 @@ func TestTimeEffectsFrameExact(t *testing.T) {
 		}
 	}
 }
+
+// Resolve's clip settings (Transform, Composite, clip volume) render where
+// Resolve puts them, as measured on Resolve Studio 21 (see DECISIONS.md): a white
+// 1920x1080 picture over black, its box measured in each rendered frame.
+func TestResolveLookPlacement(t *testing.T) {
+	need(t)
+	d := t.TempDir()
+	src := filepath.Join(d, "white.mov")
+	ff(t, "-f", "lavfi", "-i", "color=c=white:s=1920x1080:r=24:d=3", "-c:v", "libx264", "-preset", "ultrafast", src)
+	reg, _ := media.OpenRegistry(filepath.Join(d, "m.json"))
+	px := media.NewProxies(filepath.Join(d, "px"), reg, 2)
+	r := NewRenderer(filepath.Join(d, "cache"), reg, px)
+	r.Background = false
+	id := reg.ID(src)
+	p := func(pid string, v, def float64, keys string) string {
+		return fmt.Sprintf(`{"Parameter ID":%q,"Parameter Value":%g,"Default Parameter Value":%g,"Key Frames":{%s},"Variant Type":"Double"}`, pid, v, def, keys)
+	}
+	eff := func(name string, params ...string) string {
+		return fmt.Sprintf(`[{"OTIO_SCHEMA":"Effect.1","effect_name":"Resolve Effect","metadata":{"Resolve_OTIO":{"Effect Name":%q,"Enabled":true,"Parameters":[%s]}}}]`, name, strings.Join(params, ","))
+	}
+	half := []string{p("transformationZoomX", 0.5, 1, ""), p("transformationZoomY", 0.5, 1, "")}
+	lin := `"0":{"Value":1.0},"24":{"Value":0.5}`
+	ease := `"0":{"Value":1.0,"OutBez":{"OutBez":[8.0,0.0]}},"24":{"Value":0.5,"InBez":{"InBez":[-8.0,0.0]}}`
+	cases := []struct {
+		name       string
+		fx         string
+		frame      int
+		w, h, x, y int // expected box (x, y: top left)
+	}{
+		{"zoom 0.5", eff("Transform", half...), 6, 480, 270, 240, 135},
+		{"pan 0.25 tilt 0.1", eff("Transform", append(half, p("transformationPan", 0.25, 0, ""), p("transformationTilt", 0.1, 0, ""))...), 6, 480, 270, 480, 81},
+		{"rotate 90", eff("Transform", append(half, p("transformationRotationAngle", 90, 0, ""))...), 6, 270, 480, 345, 30},
+		{"zoom keys at frame 12", eff("Transform", p("transformationZoomX", 1, 1, lin), p("transformationZoomY", 1, 1, lin)), 12, 720, 405, 120, 68},
+		{"eased zoom at frame 6", eff("Transform", p("transformationZoomX", 1, 1, ease), p("transformationZoomY", 1, 1, ease)), 6, 885, 498, 38, 21},
+	}
+	x := tl.New("look", tl.I(24))
+	x.Media[id] = &tl.Media{ID: id, Rate: tl.I(24)}
+	for i, c := range cases {
+		cid := tl.ItemID(fmt.Sprint("c", i))
+		x.Items[cid] = &tl.Item{ID: cid, Kind: tl.KClip, Media: id, In: tl.I(0), Out: tl.I(1), Rate: tl.I(24),
+			Props: map[string]json.RawMessage{"otio.effects": json.RawMessage(c.fx)}}
+		x.Storyline = append(x.Storyline, cid)
+	}
+	for i, c := range cases {
+		b, err := r.Frame(context.Background(), x, tl.R(int64(i*24+c.frame), 24))
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		img, err := jpeg.Decode(bytes.NewReader(b))
+		if err != nil {
+			t.Fatal(err)
+		}
+		x0, y0, x1, y1 := 1<<30, 1<<30, -1, -1
+		bd := img.Bounds()
+		for yy := bd.Min.Y; yy < bd.Max.Y; yy++ {
+			for xx := bd.Min.X; xx < bd.Max.X; xx++ {
+				if g, _, _, _ := img.At(xx, yy).RGBA(); g > 0x8000 {
+					x0, y0, x1, y1 = min(x0, xx), min(y0, yy), max(x1, xx), max(y1, yy)
+				}
+			}
+		}
+		w, h := x1-x0+1, y1-y0+1
+		near := func(a, b int) bool { return a-b <= 3 && b-a <= 3 } // JPEG edges and even sizes
+		if !near(w, c.w) || !near(h, c.h) || !near(x0, c.x) || !near(y0, c.y) {
+			t.Errorf("%s: box %dx%d at (%d,%d), want %dx%d at (%d,%d)", c.name, w, h, x0, y0, c.w, c.h, c.x, c.y)
+		}
+	}
+}

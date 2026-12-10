@@ -106,3 +106,15 @@ Git for video edits. This answers Cardboard's Hard Problem #10, "Version Control
 **Measured:** status, show and diff in 5–8 ms. Commit 13–24 ms. 7,000 items: commit 0.12 s, diff 30 ms. Log over 1,047 commits 8 ms. First playable piece 0.1–0.4 s, cached 1 ms, frame 0.08 s.
 
 **Next:** the frontend (player, version and branch view, "play the change" before/after, conflict decisions).
+
+## Rendering the editor's clip settings (Resolve Transform, Composite, Volume)
+
+**Decision:** vgit renders DaVinci Resolve's clip Transform (zoom X/Y, pan, tilt, rotation), Composite opacity and clip volume from its OTIO export, with keyframes and Bezier eases, so a version plays as the editor saw it, not as a bare cut.
+
+**Where the numbers come from:** Resolve does not document what these values mean. We use the measurements published by the open-source vidcut project (MIT, github.com/oittaa/vidcut, `docs/gotchas.md`, "Resolve's OTIO files"), taken from Resolve Studio 21.1/21.2 stills and Deliver renders: zoom 1 = the picture fitted to the frame; pan in picture widths to the right; tilt in picture heights up; rotation in degrees counter-clockwise about the middle; opacity 0..100; volume in dB; a keyframe's number counts timeline frames from the clip's first frame; an ease is a Bezier handle `[frames, value]`.
+
+**How we know we match:** a white 1920x1080 picture is rendered with each setting and its box is measured in the output (TestResolveLookPlacement): zoom 0.5, pan/tilt, a 90-degree turn, linear and eased zoom keyframes land within a pixel of the measured Resolve positions; opacity 50 gives half brightness; -6 dB gives -6.00 dB.
+
+**Not yet:** a non-default anchor point, flips, crop, Dynamic Zoom, composite modes other than Normal, pitch/yaw, and color grades (Resolve does not export grades in OTIO; the editing app must render those itself, see PRODUCT.md).
+
+**Rejected:** guessing the units from one sample file. A wrong guess renders confidently wrong pictures, which is worse than rendering none.

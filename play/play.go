@@ -50,6 +50,10 @@ type Layer struct {
 	// backwards. Freeze holds the frame at Src for the whole layer.
 	Speed  float64 `json:"sp,omitempty"`
 	Freeze bool    `json:"fz,omitempty"`
+	// Look is the clip's placement, opacity and volume (nil: fitted, full, unchanged);
+	// ClipAt is how far into the clip this layer starts, for its keyframes.
+	Look   *Look  `json:"lk,omitempty"`
+	ClipAt tl.Rat `json:"ca,omitempty"`
 }
 
 // timeWarp reads an item's OTIO time effects: LinearTimeWarp (a speed;
@@ -106,7 +110,7 @@ type Piece struct {
 
 // renderVer is part of every cache key: bump it whenever the output of a
 // render changes for the same piece, so stale cached pieces are never served.
-const renderVer = "9"
+const renderVer = "10"
 
 func (p *Piece) Hash() string {
 	b, _ := json.Marshal(p)
@@ -363,6 +367,9 @@ func Pieces(t *tl.Timeline) []*Piece {
 				}
 			}
 			L := Layer{Media: it.Media, Dur: e.Sub(s), At: s.Sub(p0), Lane: a.lane, Video: v, Audio: au, Fades: fades}
+			if L.Look = lookOf(it); L.Look != nil {
+				L.ClipAt = s.Sub(a.s)
+			}
 			src := a.in.Add(s.Sub(a.s))
 			if sp, fz := timeWarp(it); fz {
 				src, L.Freeze = a.in, true
@@ -520,6 +527,10 @@ func (r *Renderer) args(p *Piece, out string, frameOnly bool, probes map[tl.Medi
 				norm = pr.Normalize() // proxies are already normalized; originals are not
 			}
 			warp := l.videoWarp(rate)
+			fw, fh := fitted(pr)
+			if l.Look != nil && fmtOut == "format=yuv420p" {
+				fmtOut = "format=yuva420p" // a placed picture leaves the rest of the frame to the layers below
+			}
 			fc := fadeChain(l, p.Start.Add(l.At), true)
 			if hold := holdFor(l, pr); ok && !still && hold > 0 {
 				// the outgoing side of a dissolve ran out of handle: hold its last frame
@@ -532,13 +543,16 @@ func (r *Renderer) args(p *Piece, out string, frameOnly bool, probes map[tl.Medi
 			if fc != "" {
 				fmtOut = "format=yuva420p"
 				fg = append(fg, fmt.Sprintf("[%d:v]%s%snull[f%d]", in, warp, fc, li))
-				fg = append(fg, fmt.Sprintf("[f%d]%ssetpts=PTS-STARTPTS+%s/TB,scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:(ow-iw)/2:(oh-ih)/2:color=black@0,%s[v%d]",
-					li, norm, secs(l.At), W, H, W, H, fmtOut, li))
+				place, _ := l.placement(fw, fh, p.Rate.Float(), fmtOut, true)
+				fg = append(fg, fmt.Sprintf("[f%d]%ssetpts=PTS-STARTPTS+%s/TB,%s[v%d]",
+					li, norm, secs(l.At), place, li))
 			} else {
-				fg = append(fg, fmt.Sprintf("[%d:v]%s%ssetpts=PTS-STARTPTS+%s/TB,scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:(ow-iw)/2:(oh-ih)/2,%s[v%d]",
-					in, warp, norm, secs(l.At), W, H, W, H, fmtOut, li))
+				place, _ := l.placement(fw, fh, p.Rate.Float(), fmtOut, false)
+				fg = append(fg, fmt.Sprintf("[%d:v]%s%ssetpts=PTS-STARTPTS+%s/TB,%s[v%d]",
+					in, warp, norm, secs(l.At), place, li))
 			}
-			fg = append(fg, fmt.Sprintf("%s[v%d]overlay=eof_action=pass:repeatlast=0[o%d]", vlast, li, li))
+			_, at := l.placement(fw, fh, p.Rate.Float(), fmtOut, true)
+			fg = append(fg, fmt.Sprintf("%s[v%d]overlay=eof_action=pass:repeatlast=0%s[o%d]", vlast, li, at, li))
 			vlast = fmt.Sprintf("[o%d]", li)
 			in++
 		}
@@ -548,7 +562,7 @@ func (r *Renderer) args(p *Piece, out string, frameOnly bool, probes map[tl.Medi
 				path := sc.Path
 				ms := int64(l.At.Float()*1000 + 0.5)
 				a = append(a, "-ss", fmt.Sprintf("%.6f", math.Max(0, aneed-sc.Off)), "-t", fmt.Sprintf("%.6f", aneedDur), "-i", path)
-				fg = append(fg, fmt.Sprintf("[%d:a]%saresample=48000,aformat=channel_layouts=stereo,%sadelay=%d:all=1[a%d]", in, l.audioWarp(), fadeChain(l, p.Start.Add(l.At), false), ms, li))
+				fg = append(fg, fmt.Sprintf("[%d:a]%saresample=48000,aformat=channel_layouts=stereo,%s%sadelay=%d:all=1[a%d]", in, l.audioWarp(), l.gain(p.Rate.Float()), fadeChain(l, p.Start.Add(l.At), false), ms, li))
 				audio = append(audio, fmt.Sprintf("[a%d]", li))
 				in++
 			}
@@ -683,6 +697,9 @@ func (r *Renderer) Frame(ctx context.Context, tline *tl.Timeline, at tl.Rat) ([]
 						d = ratOf(d.Float() * l.Speed)
 					}
 					l2.Src = l.Src.Add(d)
+					if l.Look != nil {
+						l2.ClipAt = l.ClipAt.Add(off.Sub(l.At))
+					}
 					l2.At = tl.Rat{}
 					l2.Dur = minR(one, l.Dur.Sub(off.Sub(l.At)))
 					pc.Layers = append(pc.Layers, l2)
@@ -959,4 +976,21 @@ func (l Layer) audioWarp() string {
 		f += fmt.Sprintf("atempo=%.9g,", k)
 	}
 	return f
+}
+
+// fitted is the size of a picture fitted into the frame (square pixels, turned
+// upright), the size Resolve's zoom of 1 and its pan and tilt are measured on.
+func fitted(pr *media.Probe) (float64, float64) {
+	w, h := float64(W), float64(H)
+	if pr != nil && pr.Width > 0 && pr.Height > 0 {
+		w, h = float64(pr.Width), float64(pr.Height)
+		if pr.SAR > 0 {
+			w *= pr.SAR
+		}
+		if pr.Rotation == 90 || pr.Rotation == 270 {
+			w, h = h, w
+		}
+	}
+	k := math.Min(float64(W)/w, float64(H)/h)
+	return w * k, h * k
 }
