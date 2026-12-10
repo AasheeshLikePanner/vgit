@@ -22,6 +22,7 @@ import (
 	"github.com/AasheeshLikePanner/vgit/otio"
 	"github.com/AasheeshLikePanner/vgit/store"
 	tl "github.com/AasheeshLikePanner/vgit/timeline"
+	"github.com/AasheeshLikePanner/vgit/xmeml"
 )
 
 var (
@@ -229,7 +230,7 @@ func fmtDur(d tl.Rat) string { return fmt.Sprintf("%.2fs", d.Float()) }
 
 // ---- the editing app <-> vgit ----
 
-// ReadOTIO imports an .otio file against the current branch (so clip ids
+// ReadOTIO imports an editor export against the current branch (so clip ids
 // survive apps that drop metadata) and registers its media.
 func (r *Repo) ReadOTIO(path string) (*tl.Timeline, error) {
 	_, _, prev, err := r.Head()
@@ -244,7 +245,7 @@ func (r *Repo) readOTIO(path string, prev *tl.Timeline) (*tl.Timeline, error) {
 	if err != nil {
 		return nil, err
 	}
-	t, err := importOTIO(path, b, prev, r.Media)
+	t, err := importTimeline(path, b, prev, r.Media)
 	if err != nil {
 		return nil, err
 	}
@@ -253,15 +254,19 @@ func (r *Repo) readOTIO(path string, prev *tl.Timeline) (*tl.Timeline, error) {
 	return t, r.Media.Save()
 }
 
-func importOTIO(path string, b []byte, prev *tl.Timeline, registry *media.Registry) (*tl.Timeline, error) {
+func importTimeline(path string, b []byte, prev *tl.Timeline, registry *media.Registry) (*tl.Timeline, error) {
 	base := filepath.Dir(path)
-	return otio.Import(b, prev, func(u string) tl.MediaID {
+	identify := func(u string) tl.MediaID {
 		p := media.PathOf(u)
 		if !filepath.IsAbs(p) && !strings.Contains(u, "://") {
 			p = filepath.Join(base, p) // relative paths are relative to the .otio file
 		}
 		return registry.ID(p)
-	})
+	}
+	if strings.EqualFold(filepath.Ext(path), ".xml") {
+		return xmeml.Import(b, prev, identify)
+	}
+	return otio.Import(b, prev, identify)
 }
 
 type SaveOptions struct {
@@ -330,7 +335,7 @@ func hashBytes(b []byte) string {
 	return hex.EncodeToString(h[:])
 }
 
-// Export writes a revision as .otio for the editing app to open. It refuses
+// Export writes a revision in the format selected by the file extension. It refuses
 // to overwrite a file vgit did not write, or one changed since vgit wrote
 // it (unsaved work in the app), unless force is set.
 func (r *Repo) Export(rev, path string, force bool) error {
@@ -338,7 +343,12 @@ func (r *Repo) Export(rev, path string, force bool) error {
 	if err != nil {
 		return err
 	}
-	b, err := otio.Export(t)
+	var b []byte
+	if strings.EqualFold(filepath.Ext(path), ".xml") {
+		b, err = xmeml.Export(t, r.Media.Locate)
+	} else {
+		b, err = otio.Export(t)
+	}
 	if err != nil {
 		return err
 	}
@@ -390,7 +400,7 @@ func (r *Repo) committed(path string, data []byte) bool {
 	if err != nil {
 		return false
 	}
-	t, err := importOTIO(path, data, prev, registry)
+	t, err := importTimeline(path, data, prev, registry)
 	if err != nil {
 		return false
 	}

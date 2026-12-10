@@ -1,0 +1,155 @@
+# Cloud test: the whole story on 4K footage in cloud storage
+
+Cardboard's editor runs in the browser and its footage lives in the cloud, so
+vgit has to work when the footage is a URL, not a file on disk. This is the
+record of testing that end to end with the real `vgit` binary and real footage.
+There are no mocks. The one stand-in is a throttled server for repeatable
+timings, and the reason for it is explained below.
+
+**Footage:** Netflix Open Content, *Chimera*. There are two 4K DCI HDR files,
+13.4 GB in total, read from Netflix's public S3 bucket:
+
+- `Chimera_DCI4k2398p_HDR_P3PQ.mp4`: 2.5 GB at 23.976 fps.
+- `Chimera_DCI4k5994p_HDR_P3PQ.mp4`: 10.9 GB at 59.94 fps, used on a 23.976 timeline.
+
+## The story that runs
+
+[`scripts/realmedia/cloudlab.sh`](scripts/realmedia/cloudlab.sh) runs this
+story, exactly as an editor and an AI agent would:
+
+1. **Save the first cut:** four shots alternating between the two files.
+2. **Look at a frame,** cold and then again.
+3. **The agent tries an idea on a branch:** it tightens shot 2 and swaps in a
+   different take for shot 4.
+4. **The editor edits at the same time:** they trim shot 2 differently and add
+   a closing shot.
+5. **Bring the agent's work in.** Both changed shot 2, so this is one
+   conflict. Nothing is silently overwritten.
+6. **Watch both choices** as real video (`vgit preview <id> ours|theirs`),
+   then decide.
+7. **Render the merged cut.** The script checks the frame count.
+8. **Undo the agent's change** while keeping everything after it, then render
+   again.
+
+```bash
+scripts/realmedia/cloudlab.sh /tmp/lab                                    # footage from Netflix's S3
+scripts/realmedia/cloudlab.sh /tmp/lab http://127.0.0.1:9911              # footage from the simulated cloud
+```
+
+Every run produced the right cut:
+
+- The merge kept the editor's shot 2, the agent's new take for shot 4 and the
+  editor's ending.
+- 13.5 s at 23.976 fps came out at exactly **324 frames**, both after the
+  merge and after the undo.
+
+## What reading from the cloud really costs
+
+I measured the link from this machine (a home connection in India) to
+Netflix's S3 bucket in us-east-1:
+
+| | |
+|---|---|
+| Latency per request | 0.8 s |
+| One connection, good moment | 10 MB/s |
+| One connection, bad moment | **1.2 MB/s** (same evening) |
+| 8 parallel range requests, bad moment | 3.5 MB/s, **3.5× one connection** |
+| What 4K playback needs | 6–7 MB/s |
+
+**The link swung 8× within an hour.** The same `vgit save` took 19 s on one
+run and 150 s on the next, with the same code. A number measured against real
+S3 from a home connection is mostly a measurement of that minute's internet.
+That's why the before/after comparison below uses a throttled server with fixed
+conditions.
+
+**Where the time went.** ffmpeg reads a URL over **one** connection, so every
+2-second piece of the cut paid for its own slow download. It also forgets
+everything when it exits, so the next piece, the conflict preview and the
+render downloaded the same bytes again. On real S3 one piece took 17 s to read
+24 MB. Previewing a 5.5 s conflict took 462 s on a bad moment of the link.
+
+## The fix: a local block cache for cloud footage
+
+vgit now hands ffmpeg a local address for cloud footage instead of the cloud
+URL itself ([`media/cloudread.go`](media/cloudread.go)). Behind that address,
+vgit:
+
+- **Downloads in 2 MiB blocks** over up to 8 parallel range requests.
+- **Reads ahead only while ffmpeg keeps reading:** a probe that needs 4 KB
+  fetches one block, not sixteen.
+- **Keeps the blocks in the playback cache.** Blocks are keyed by URL, size
+  and ETag, so a changed file never serves stale bytes. `vgit gc -cache`
+  trims them like any other cache file.
+- **Fetches each block once,** however many renders want it at the same time.
+
+The cut, the merge and the IDs don't change. Only where ffmpeg's bytes come
+from does.
+
+### Before and after, on a repeatable cloud
+
+[`scripts/realmedia/slowcloud`](scripts/realmedia/slowcloud/main.go) serves
+the same 13.4 GB like a bucket over a slow link: 0.3 s per request, 2 MB/s per
+connection and 12 MB/s in total. I ran the same story with both builds:
+
+| Step | Before | After |
+|---|---|---|
+| Save first cut (identify 13.4 GB) | 9.3 s | 9.3 s |
+| First frame, cold | 5.2 s | 5.1 s |
+| Same frame again | 0.02 s | 0.02 s |
+| Agent saves / editor saves | 1.3 s / 1.6 s | 1.3 s / 1.6 s |
+| Bring the agent's work in | 0.04 s | 0.05 s |
+| Watch conflict, editor's side (5.5 s of video) | 21.2 s | **12.5 s** |
+| Watch conflict, agent's side (4.0 s of video) | 14.4 s | **1.7 s** |
+| Render merged cut (13.5 s of 4K) | 34.9 s | **12.7 s** |
+| Undo a change | 0.04 s | 0.05 s |
+| Render after undo | 13.6 s | **5.5 s** |
+
+**Every output frame is identical between the two builds** for the merged cut,
+the undone cut and both conflict previews, checked frame by frame with
+`ffmpeg -f framemd5`.
+
+The biggest wins are where an editor feels it most: the second look at a
+conflict, and re-rendering after a change. Those now mostly read bytes that
+are already on disk.
+
+## What this proves, and what it doesn't
+
+**Proven:**
+
+- **Branching, merging, conflicts, decisions, undo and exact-frame rendering**
+  all work on 4K footage that lives in cloud storage. Mixed frame rates are
+  included.
+- **One ID everywhere:** cloud footage gets the same ID as a local copy of the
+  same file. Identifying 13.4 GB costs a 32 MB read.
+- **Saving, branching and merging are instant (1–2 s and 0.05 s).** They never
+  touch the footage.
+- **Reading cloud footage is up to 8× faster** without changing a single
+  output frame.
+
+**Not yet proven:**
+
+- **The worker next to the footage.** These numbers are a laptop pulling 4K
+  across the internet. The real setup is vgit running in the same cloud region
+  as the bucket, where links are 10–100× faster and latency is about 10 ms
+  instead of 300–800 ms. That run is blocked on R2 being enabled (below) and
+  a cloud machine to run on.
+- **Cold start is still latency-bound.** The first frame costs about four
+  round trips: open the file, read its index at the end, then seek. Fetching
+  the index in parallel with the first block would save one or two of them.
+- **There's no audio here:** the Chimera masters are picture-only. Audio
+  across merges is covered by the test suite on generated footage.
+- **Effects, grades and titles are not rendered by vgit.** The editing app
+  renders those and attaches the result (`vgit changed` / `vgit attach`), and
+  that loop is tested separately.
+
+## Next: our own bucket (Cloudflare R2)
+
+`wrangler` is installed and logged in. R2 still has to be switched on once in
+the Cloudflare dashboard: R2 Object Storage → enable. Cloudflare asks for a
+card, and there's no charge under 10 GB. Then:
+
+1. Create a bucket and upload footage. Wrangler uploads at most 300 MB per
+   file, so we use clips of the masters or an S3-compatible uploader.
+2. Run the same `cloudlab.sh` against the bucket.
+3. Run vgit on a cloud machine in the bucket's region. That's the number that
+   matters for Cardboard.

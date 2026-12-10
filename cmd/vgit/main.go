@@ -30,7 +30,7 @@ import (
 
 const usage = `vgit - version control for video edits
 
-Your editing app is the working copy: export the timeline as .otio,
+Your editing app is the working copy: export the timeline as .otio or Premiere XML,
 save versions, try ideas side by side, bring them together, and play any
 version instantly.
 
@@ -155,7 +155,7 @@ func fileArg(r *repo.Repo, args []string) (string, error) {
 		}
 		return filepath.Join(r.S.Root, c.File), nil
 	}
-	return "", errors.New("which .otio file? pass it, or run `vgit init cut.otio` once to remember it")
+	return "", errors.New("which timeline file? pass it, or run `vgit init cut.otio` once to remember it")
 }
 
 // parse splits flags from positionals in any order (vgit commit cut.otio -m x).
@@ -403,7 +403,7 @@ func run(cmd string, args []string) error {
 		}
 		var tb *tl.Timeline
 		var bc *store.Commit
-		if strings.HasSuffix(b, ".otio") {
+		if ext := strings.ToLower(filepath.Ext(b)); ext == ".otio" || ext == ".xml" {
 			tb, err = r.ReadOTIO(b)
 		} else {
 			tb, bc, err = r.Load(b)

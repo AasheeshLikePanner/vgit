@@ -76,6 +76,7 @@ class Player {
     this.requests = new AbortController();
     const { signal } = this.requests;
     const gen = ++this.gen;
+    const firstLoad = !this.commit;
     this.v.pause();
     if (this.hold.hidden && this.v.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
       this.hold.width = this.v.videoWidth;
@@ -98,6 +99,18 @@ class Player {
         this.v.load();
         this.hold.hidden = true;
         return true;
+      }
+      if (firstLoad) {
+        // A single exact frame can arrive while the first playable segment encodes.
+        const frame = new Image();
+        frame.onload = () => {
+          if (gen !== this.gen || this.v.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) return;
+          this.hold.width = frame.naturalWidth;
+          this.hold.height = frame.naturalHeight;
+          this.hold.getContext("2d").drawImage(frame, 0, 0);
+          this.hold.hidden = false;
+        };
+        frame.src = `/api/frame/${commit}?t=${Math.max(0, at)}`;
       }
       const ms = new MediaSource();
       const url = URL.createObjectURL(ms);

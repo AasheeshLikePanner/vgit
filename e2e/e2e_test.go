@@ -5,6 +5,7 @@ package e2e
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"image/jpeg"
@@ -103,6 +104,82 @@ func timeline(tracks ...map[string]any) []byte {
 	b, _ := json.MarshalIndent(map[string]any{"OTIO_SCHEMA": "Timeline.1", "name": "Episode 12",
 		"tracks": map[string]any{"OTIO_SCHEMA": "Stack.1", "name": "", "children": tracks}}, "", " ")
 	return b
+}
+
+func TestPremiereXMLBranchRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	s := sh{t, dir}
+	footage := filepath.Join(dir, "source.mov")
+	ff(t, "-f", "lavfi", "-i", "color=c=red:s=64x64:r=25:d=2",
+		"-f", "lavfi", "-i", "aevalsrc=0|0.4*sin(2*PI*440*t):s=48000:d=2",
+		"-c:v", "libx264", "-c:a", "pcm_s16le", footage)
+	xml := fmt.Sprintf(`<xmeml version="4"><sequence>
+	<name>Sequence</name><duration>50</duration><rate><timebase>25</timebase><ntsc>FALSE</ntsc></rate>
+	<media><video><track>
+	<clipitem id="first"><name>First</name><start>0</start><end>25</end><in>0</in><out>25</out>
+	<file id="camera"><name>source.mov</name><duration>50</duration><pathurl>file://%s</pathurl></file></clipitem>
+	<clipitem id="second"><name>Second</name><start>25</start><end>50</end><in>25</in><out>50</out>
+	<enabled>FALSE</enabled><file id="camera"/></clipitem>
+	</track></video><audio><track totalExplodedTrackCount="2">
+	<clipitem id="sound"><name>Right to left</name><start>0</start><end>50</end><in>0</in><out>50</out>
+	<file id="camera"/><sourcetrack><mediatype>audio</mediatype><trackindex>2</trackindex></sourcetrack></clipitem>
+	<outputchannelindex>1</outputchannelindex></track></audio></media></sequence></xmeml>`, footage)
+	write := func(content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, "cut.xml"), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.vgit("init", "cut.xml")
+	write(xml)
+	s.vgit("save")
+	s.vgit("switch", "-c", "alternate")
+	write(strings.Replace(xml, "<name>First</name>", "<name>Alternate</name>", 1))
+	s.vgit("save")
+	s.vgit("switch", "main")
+	s.vgit("merge", "alternate")
+	s.vgit("checkout", "HEAD", "roundtrip.xml")
+	var changes []json.RawMessage
+	if out := s.vgit("diff", "HEAD", "roundtrip.xml", "-json"); json.Unmarshal([]byte(out), &changes) != nil || len(changes) != 0 {
+		t.Fatalf("Premiere XML round trip changed the timeline: %s", out)
+	}
+	for _, check := range []struct {
+		time, file string
+		visible    bool
+	}{
+		{"0.5", "visible.jpg", true}, {"1.5", "disabled.jpg", false},
+	} {
+		s.vgit("frame", "-t", check.time, "-o", check.file)
+		f, err := os.Open(filepath.Join(dir, check.file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		img, err := jpeg.Decode(f)
+		f.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, _, _, _ := img.At(img.Bounds().Dx()/2, img.Bounds().Dy()/2).RGBA()
+		if (r > 20000) != check.visible {
+			t.Fatalf("unexpected frame at %s (red value %d)", check.time, r)
+		}
+	}
+	s.vgit("render", "-o", "cut.mp4")
+	pcm, err := exec.Command("ffmpeg", "-v", "error", "-i", filepath.Join(dir, "cut.mp4"),
+		"-map", "0:a", "-f", "s16le", "-ac", "2", "-").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var left, right int64
+	for i := 0; i+3 < len(pcm); i += 4 {
+		l := int64(int16(binary.LittleEndian.Uint16(pcm[i:])))
+		r := int64(int16(binary.LittleEndian.Uint16(pcm[i+2:])))
+		left += l * l
+		right += r * r
+	}
+	if left < 1000000 || right > left/100 {
+		t.Fatalf("source channel 2 should play on output 1 only, energy L=%d R=%d", left, right)
+	}
 }
 
 func TestVerifyMedia(t *testing.T) {

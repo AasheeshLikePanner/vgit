@@ -20,6 +20,8 @@ vgit verify                   # check the current version's footage and attached
 vgit doctor                   # ffmpeg, encoders and disk space, before anything fails halfway
 ```
 
+For Premiere's Final Cut Pro 7 XML interchange, use `vgit init cut.xml` and `vgit checkout HEAD merged.xml`. The XML adapter supports cuts, disabled clips and tracks, and stereo split-channel routing. Unsupported constructs such as native filters and transitions raise an import error.
+
 ## What makes it different
 
 - **Time is exact.** Rational time (`24000/1001`, not `23.976`), so a frame never drifts.

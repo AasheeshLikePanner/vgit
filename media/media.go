@@ -870,7 +870,7 @@ func (p *Proxies) WinPath(id tl.MediaID, k int64, video bool) string {
 
 // EnsureWindow builds window k of a long source (video and audio, whichever it has).
 func (p *Proxies) EnsureWindow(ctx context.Context, id tl.MediaID, k int64) error {
-	src, err := p.Reg.Locate(id)
+	src, err := p.Reg.Readable(id)
 	if err != nil {
 		return err
 	}
@@ -911,7 +911,7 @@ func (p *Proxies) AudioPath(id tl.MediaID) string { return filepath.Join(p.Dir, 
 // Ensure builds whichever proxies are missing. Concurrent calls for the same
 // media share one ffmpeg run; at most `parallel` run at once.
 func (p *Proxies) Ensure(ctx context.Context, id tl.MediaID) (video, audio string, err error) {
-	src, err := p.Reg.Locate(id)
+	src, err := p.Reg.Readable(id)
 	if err != nil {
 		return "", "", err
 	}
@@ -954,7 +954,7 @@ func (p *Proxies) Probe(ctx context.Context, id tl.MediaID) (*Probe, error) {
 	if e := p.Reg.Entry(id); e != nil && e.Probe != nil && e.Probe.Ver >= probeVer {
 		return e.Probe, nil
 	}
-	src, err := p.Reg.Locate(id)
+	src, err := p.Reg.Readable(id)
 	if err != nil {
 		return nil, err
 	}

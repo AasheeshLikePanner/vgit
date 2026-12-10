@@ -166,7 +166,47 @@ func importXML(data []byte, previous *tl.Timeline, identify otio.MediaFunc) (*tl
 	if err != nil {
 		return nil, err
 	}
-	return otio.Import(b, previous, identify)
+	t, err := otio.Import(b, previous, identify)
+	if err != nil {
+		return nil, err
+	}
+	linkGroups(t)
+	return t, nil
+}
+
+// linkGroups turns Premiere's links (by XML clip id, which Premiere renumbers
+// on every export) into "xmeml.link": the smallest vgit item id in the group,
+// which survives round trips.
+func linkGroups(t *tl.Timeline) {
+	byClip := map[string]tl.ItemID{}
+	for id, it := range t.Items {
+		var c string
+		if json.Unmarshal(it.Props["xmeml.clip"], &c) == nil && c != "" {
+			byClip[c] = id
+		}
+		delete(it.Props, "xmeml.clip")
+	}
+	for _, it := range t.Items {
+		var refs []string
+		err := json.Unmarshal(it.Props["xmeml.links"], &refs)
+		delete(it.Props, "xmeml.links")
+		if err != nil {
+			continue
+		}
+		var lead tl.ItemID
+		n := 0
+		for _, r := range refs {
+			if id, ok := byClip[r]; ok {
+				n++
+				if lead == "" || id < lead {
+					lead = id
+				}
+			}
+		}
+		if n > 1 {
+			it.Props["xmeml.link"], _ = json.Marshal(lead)
+		}
+	}
 }
 
 func importTrack(kind string, index int, tr track, files map[string]*sourceFile, seqRate tl.Rat) (itemMap, int64, error) {
@@ -262,11 +302,25 @@ func importClip(c clip, files map[string]*sourceFile, seqRate tl.Rat, prevEnd in
 	if id, ok := strings.CutPrefix(c.ID, "vgit-"); ok && id != "" {
 		vgit["id"] = id
 	}
+	props := itemMap{}
 	if split > 1 && c.Audio != nil && c.Audio.Index > 0 && output > 0 {
 		if c.Audio.Index > 2 {
 			return nil, errors.New("only stereo split-channel XML audio is supported")
 		}
-		vgit["props"] = itemMap{"xmeml.audio_input": c.Audio.Index, "xmeml.audio_output": output}
+		props["xmeml.audio_input"], props["xmeml.audio_output"] = c.Audio.Index, output
+	}
+	if len(c.Links) > 1 && c.ID != "" { // resolved to item ids by linkGroups
+		refs := make([]string, len(c.Links))
+		for i, l := range c.Links {
+			refs[i] = l.Ref
+			if l.Ref == c.ID && l.Group > 0 {
+				props["xmeml.group"] = l.Group
+			}
+		}
+		props["xmeml.clip"], props["xmeml.links"] = c.ID, refs
+	}
+	if len(props) != 0 {
+		vgit["props"] = props
 	}
 	if len(vgit) != 0 {
 		md["vgit"] = vgit

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/url"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -101,7 +102,7 @@ func exportXML(t *tl.Timeline, locate func(tl.MediaID) (string, error)) ([]byte,
 		if *dst == nil {
 			*dst = &tracks{Extra: extra}
 		}
-		if l.Name != "" && attr(tr.Attrs, "MZ.TrackName") == "" {
+		if l.Name != "" && attr(tr.Attrs, "MZ.TrackName") == "" && !defaultName.MatchString(l.Name) {
 			tr.Attrs = append(tr.Attrs, xml.Attr{Name: xml.Name{Local: "MZ.TrackName"}, Value: l.Name})
 		}
 		ids := byLane[lane]
@@ -138,7 +139,7 @@ func exportXML(t *tl.Timeline, locate func(tl.MediaID) (string, error)) ([]byte,
 			}
 			tr.Clips = append(tr.Clips, c)
 			p := position{link: link{Ref: c.ID, Kind: kind, Track: len((*dst).Tracks) + 1, Clip: len(tr.Clips)}}
-			if kind == "audio" && tr.Output > 0 {
+			if json.Unmarshal(item.Props["xmeml.group"], &p.Group) != nil && kind == "audio" && tr.Output > 0 {
 				p.Group = 1
 			}
 			positions[id] = p
@@ -148,14 +149,31 @@ func exportXML(t *tl.Timeline, locate func(tl.MediaID) (string, error)) ([]byte,
 		(*dst).Tracks = append((*dst).Tracks, tr)
 	}
 
-	groups := map[tl.ItemID][]tl.ItemID{}
+	// Premiere's own links come back as recorded. Clips Premiere never saw
+	// (from OTIO) are linked to the storyline clip they were inferred to sync to.
+	fromXML := func(id tl.ItemID) bool {
+		var cm clipMeta
+		return readMeta(t.Items[id].Props["otio.metadata"], &cm) == nil && cm.File != nil
+	}
+	groups := map[string][]tl.ItemID{}
 	for id, item := range t.Items {
-		if a := item.Anchor; a != nil && a.How == "linked" && positions[a.Parent].Ref != "" && positions[id].Ref != "" {
-			groups[a.Parent] = append(groups[a.Parent], id)
+		if positions[id].Ref == "" {
+			continue
+		}
+		var lead tl.ItemID
+		if json.Unmarshal(item.Props["xmeml.link"], &lead) == nil && lead != "" {
+			groups["x:"+string(lead)] = append(groups["x:"+string(lead)], id)
+		} else if a := item.Anchor; a != nil && a.How == "linked" && positions[a.Parent].Ref != "" && !fromXML(id) && !fromXML(a.Parent) {
+			groups["a:"+string(a.Parent)] = append(groups["a:"+string(a.Parent)], id)
 		}
 	}
-	for parent, ids := range groups {
-		ids = append(ids, parent)
+	for key, ids := range groups {
+		if parent, ok := strings.CutPrefix(key, "a:"); ok {
+			ids = append(ids, tl.ItemID(parent))
+		}
+		if len(ids) < 2 {
+			continue
+		}
 		sort.Slice(ids, func(i, j int) bool {
 			a, b := positions[ids[i]], positions[ids[j]]
 			if a.Kind != b.Kind {
@@ -196,6 +214,9 @@ func exportXML(t *tl.Timeline, locate func(tl.MediaID) (string, error)) ([]byte,
 	return out.Bytes(), nil
 }
 
+// defaultName is what import calls a track Premiere left unnamed.
+var defaultName = regexp.MustCompile(`^(Video|Audio) [0-9]+$`)
+
 func hasPayload(raw json.RawMessage) bool {
 	s := strings.TrimSpace(string(raw))
 	return s != "" && s != "null" && s != "[]"
@@ -227,6 +248,9 @@ func exportClip(t *tl.Timeline, item *tl.Item, start, end int64, kind string, lo
 	path, err := fileURL(u)
 	if err != nil {
 		return c, err
+	}
+	if strings.HasPrefix(strings.ToLower(m.URL), "file:") && media.PathOf(m.URL) == media.PathOf(path) {
+		path = m.URL // same file: keep the editor's spelling (file://localhost/...)
 	}
 
 	sourceRate := item.Rate

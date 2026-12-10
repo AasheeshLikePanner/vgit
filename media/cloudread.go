@@ -1,0 +1,227 @@
+package media
+
+// ffmpeg reads a URL over one connection and forgets it when it exits, so
+// every 2 s piece of cloud footage paid for its own slow, serial download
+// (measured: 17 s per piece from S3 on a home line, while 8 parallel range
+// requests fetched the same bytes 3.5x faster). Cloud footage is therefore
+// handed to ffmpeg as a local http URL served from here: 2 MiB blocks fetched
+// with parallel range requests, read ahead while ffmpeg keeps reading, and
+// kept in the playback cache (one file per block, trimmed by vgit gc -cache),
+// so the next piece, preview or frame that needs those bytes reads them locally.
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+
+	tl "github.com/AasheeshLikePanner/vgit/timeline"
+)
+
+const (
+	blockSize = 2 << 20
+	readAhead = 8 // blocks in flight per reader, and at most this many fetches at once
+)
+
+type cloudFile struct {
+	url, key string
+	size     int64
+}
+
+type cloudReader struct {
+	dir      string
+	once     sync.Once
+	addr     string
+	err      error
+	files    sync.Map // token -> *cloudFile
+	mu       sync.Mutex
+	inflight map[string]chan struct{}
+	slots    chan struct{}
+}
+
+var cloudReaders sync.Map // cache dir -> *cloudReader
+
+// Readable is Locate for handing footage to ffmpeg: cloud footage comes back
+// as a local URL that reads through the block cache.
+func (r *Registry) Readable(id tl.MediaID) (string, error) {
+	p, err := r.Locate(id)
+	if err != nil || !IsURL(p) || r.path == "" {
+		return p, err
+	}
+	info, err := remote(p)
+	if err != nil {
+		return p, nil // let ffmpeg try (and report) it directly
+	}
+	dir := filepath.Join(filepath.Dir(r.path), "cache")
+	v, _ := cloudReaders.LoadOrStore(dir, &cloudReader{dir: dir, inflight: map[string]chan struct{}{}, slots: make(chan struct{}, readAhead)})
+	return v.(*cloudReader).serve(p, info)
+}
+
+var remoteInfos sync.Map // url -> remoteInfo, for this process
+
+func remote(u string) (remoteInfo, error) {
+	if v, ok := remoteInfos.Load(u); ok {
+		return v.(remoteInfo), nil
+	}
+	info, err := headURL(u)
+	if err == nil {
+		remoteInfos.Store(u, info)
+	}
+	return info, err
+}
+
+func (c *cloudReader) serve(u string, info remoteInfo) (string, error) {
+	c.once.Do(func() {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			c.err = err
+			return
+		}
+		c.addr = l.Addr().String()
+		go http.Serve(l, c)
+	})
+	if c.err != nil {
+		return u, nil
+	}
+	h := sha256.Sum256([]byte(u + "|" + strconv.FormatInt(info.Size, 10) + "|" + info.Tag))
+	key := hex.EncodeToString(h[:12]) // a changed file (new ETag) gets new blocks
+	c.files.Store(key, &cloudFile{url: u, key: key, size: info.Size})
+	name := u[strings.LastIndex(u, "/")+1:]
+	if i := strings.IndexAny(name, "?#"); i >= 0 {
+		name = name[:i]
+	}
+	return fmt.Sprintf("http://%s/%s/%s", c.addr, key, name), nil
+}
+
+func (c *cloudReader) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	key, _, _ := strings.Cut(strings.TrimPrefix(req.URL.Path, "/"), "/")
+	v, ok := c.files.Load(key)
+	if !ok {
+		http.NotFound(w, req)
+		return
+	}
+	f := v.(*cloudFile)
+	from, to, partial, ok := byteRange(req.Header.Get("Range"), f.size)
+	if !ok {
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", f.size))
+		http.Error(w, "bad range", http.StatusRequestedRangeNotSatisfiable)
+		return
+	}
+	w.Header().Set("Accept-Ranges", "bytes")
+	w.Header().Set("Content-Length", strconv.FormatInt(to-from+1, 10))
+	if partial {
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", from, to, f.size))
+		w.WriteHeader(http.StatusPartialContent)
+	}
+	if req.Method == http.MethodHead {
+		return
+	}
+	last := to / blockSize
+	ahead := 1 // grows while the reader keeps reading: a probe that reads 4 KB fetches one block
+	for b, off := from/blockSize, from; off <= to; b++ {
+		for k := b + 1; k <= min(b+int64(ahead), last); k++ {
+			c.prefetch(f, k)
+		}
+		data, err := c.block(f, b)
+		if err != nil {
+			return // the connection drops; ffmpeg reports the read error
+		}
+		lo := off - b*blockSize
+		hi := min(int64(len(data)), to-b*blockSize+1)
+		if _, err := w.Write(data[lo:hi]); err != nil {
+			return // ffmpeg seeked away
+		}
+		off = b*blockSize + hi
+		ahead = min(ahead*2, readAhead)
+	}
+}
+
+// byteRange parses "bytes=a-b", "bytes=a-" and "bytes=-n" (one range).
+func byteRange(h string, size int64) (from, to int64, partial, ok bool) {
+	if h == "" {
+		return 0, size - 1, false, size > 0
+	}
+	spec, found := strings.CutPrefix(h, "bytes=")
+	a, b, dash := strings.Cut(spec, "-")
+	if !found || !dash || strings.Contains(spec, ",") {
+		return 0, 0, false, false
+	}
+	var err error
+	switch {
+	case a == "":
+		n, e := strconv.ParseInt(b, 10, 64)
+		from, to, err = max(0, size-n), size-1, e
+	case b == "":
+		from, err = strconv.ParseInt(a, 10, 64)
+		to = size - 1
+	default:
+		from, err = strconv.ParseInt(a, 10, 64)
+		if err == nil {
+			to, err = strconv.ParseInt(b, 10, 64)
+		}
+		to = min(to, size-1)
+	}
+	return from, to, true, err == nil && from >= 0 && from <= to && from < size
+}
+
+func (c *cloudReader) prefetch(f *cloudFile, i int64) {
+	p := filepath.Join(c.dir, fmt.Sprintf("cloud-%s-%d.blk", f.key, i))
+	c.mu.Lock()
+	_, busy := c.inflight[p]
+	c.mu.Unlock()
+	if _, err := os.Stat(p); err != nil && !busy {
+		go c.block(f, i)
+	}
+}
+
+// block returns block i of the file from the cache, fetching it once however
+// many readers want it.
+func (c *cloudReader) block(f *cloudFile, i int64) ([]byte, error) {
+	p := filepath.Join(c.dir, fmt.Sprintf("cloud-%s-%d.blk", f.key, i))
+	for {
+		if b, err := os.ReadFile(p); err == nil {
+			return b, nil
+		}
+		c.mu.Lock()
+		if wait, busy := c.inflight[p]; busy {
+			c.mu.Unlock()
+			<-wait
+			if _, err := os.Stat(p); err != nil {
+				return nil, fmt.Errorf("fetching %s block %d failed", f.url, i)
+			}
+			continue
+		}
+		done := make(chan struct{})
+		c.inflight[p] = done
+		c.mu.Unlock()
+		c.slots <- struct{}{}
+		n := min(int64(blockSize), f.size-i*blockSize)
+		b, err := rangeGet(f.url, i*blockSize, n)
+		<-c.slots
+		if err == nil {
+			err = writeFileAtomic(p, b)
+		}
+		c.mu.Lock()
+		delete(c.inflight, p)
+		c.mu.Unlock()
+		close(done)
+		return b, err
+	}
+}
+
+func writeFileAtomic(p string, b []byte) error {
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return err
+	}
+	tmp := fmt.Sprintf("%s.%d.part", p, os.Getpid())
+	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, p)
+}

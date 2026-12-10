@@ -38,14 +38,16 @@ const (
 
 // Layer is one clip's contribution to one piece.
 type Layer struct {
-	Media tl.MediaID `json:"m"`
-	Src   tl.Rat     `json:"s"` // seconds into the media file
-	Dur   tl.Rat     `json:"d"`
-	At    tl.Rat     `json:"a"` // seconds into the piece
-	Lane  int        `json:"l"`
-	Video bool       `json:"v,omitempty"`
-	Audio bool       `json:"au,omitempty"`
-	Fades []Fade     `json:"f,omitempty"`
+	Media    tl.MediaID `json:"m"`
+	Src      tl.Rat     `json:"s"` // seconds into the media file
+	Dur      tl.Rat     `json:"d"`
+	At       tl.Rat     `json:"a"` // seconds into the piece
+	Lane     int        `json:"l"`
+	Video    bool       `json:"v,omitempty"`
+	Audio    bool       `json:"au,omitempty"`
+	AudioIn  int        `json:"ai,omitempty"` // one-based split-channel source
+	AudioOut int        `json:"ao,omitempty"` // one-based stereo destination
+	Fades    []Fade     `json:"f,omitempty"`
 	// Speed is the OTIO time scalar (0 means normal speed, 1); negative plays
 	// backwards. Freeze holds the frame at Src for the whole layer.
 	Speed  float64 `json:"sp,omitempty"`
@@ -287,6 +289,9 @@ func Pieces(t *tl.Timeline) []*Piece {
 		if it.Anchor != nil {
 			lane = it.Anchor.Lane
 		}
+		if string(it.Props["otio.enabled"]) == "false" || string(t.Lanes[lane].Extra["otio.enabled"]) == "false" {
+			continue
+		}
 		idx[id] = len(all)
 		all = append(all, span{id: id, s: s.Start, e: s.End, lane: lane, in: it.In})
 	}
@@ -396,6 +401,10 @@ func Pieces(t *tl.Timeline) []*Piece {
 				}
 			}
 			L := Layer{Media: it.Media, Dur: e.Sub(s), At: s.Sub(p0), Lane: a.lane, Video: v, Audio: au, Fades: fades}
+			if au {
+				_ = json.Unmarshal(it.Props["xmeml.audio_input"], &L.AudioIn)
+				_ = json.Unmarshal(it.Props["xmeml.audio_output"], &L.AudioOut)
+			}
 			if L.Look = lookOf(it); L.Look != nil {
 				L.ClipAt, L.ClipLen = s.Sub(a.s), a.e.Sub(a.s)
 			}
@@ -486,7 +495,7 @@ func (r *Renderer) source(id tl.MediaID, video bool, at, dur float64) source {
 	still := e != nil && e.Probe != nil && e.Probe.StillImage
 	if video && e != nil && e.Probe != nil && e.Probe.HasAlpha() {
 		// an H.264 proxy has no transparency: pictures with it are read as they are
-		src, err := r.Reg.Locate(id)
+		src, err := r.Reg.Readable(id)
 		if err != nil {
 			return source{}
 		}
@@ -502,7 +511,7 @@ func (r *Renderer) source(id tl.MediaID, video bool, at, dur float64) source {
 				go tl.Safe(func() error { return r.Proxies.EnsureWindow(context.Background(), id, k) })
 			}
 		}
-		src, err := r.Reg.Locate(id) // long-GOP files seek fast; no whole-file proxy of a long source
+		src, err := r.Reg.Readable(id) // long-GOP files seek fast; no whole-file proxy of a long source
 		if err != nil {
 			return source{}
 		}
@@ -515,7 +524,7 @@ func (r *Renderer) source(id tl.MediaID, video bool, at, dur float64) source {
 	if fileExists(p) {
 		return source{p, 0, still, true, true}
 	}
-	src, err := r.Reg.Locate(id)
+	src, err := r.Reg.Readable(id)
 	if err != nil {
 		return source{}
 	}
@@ -617,12 +626,27 @@ func (r *Renderer) args(p *Piece, out string, frameOnly bool, probes map[tl.Medi
 		}
 		if l.Audio && !l.Freeze && !frameOnly && pr != nil && pr.Audio { // a frozen picture is silent
 			aneed, aneedDur := l.window(fileTime(l.Src, pr).Float(), srcFrame(pr))
-			if sc := r.source(l.Media, false, aneed, aneedDur); sc.OK {
+			routed := l.AudioIn >= 1 && l.AudioIn <= 2 && l.AudioOut >= 1 && l.AudioOut <= 2
+			var sc source
+			if routed {
+				path, err := r.Reg.Readable(l.Media)
+				sc = source{Path: path, OK: err == nil}
+			} else {
+				sc = r.source(l.Media, false, aneed, aneedDur)
+			}
+			if sc.OK {
 				path := sc.Path
 				ms := int64(l.At.Float()*1000 + 0.5)
 				a = append(a, "-ss", fmt.Sprintf("%.6f", math.Max(0, aneed-sc.Off)), "-t", fmt.Sprintf("%.6f", aneedDur), "-i", path)
 				mix := fmt.Sprintf("[%d:a]", in)
-				if !sc.Proxy { // a proxy is already the mix of every stream
+				if routed {
+					inputChannel := l.AudioIn - 1
+					if pr.Channels == 1 && pr.AStreams > inputChannel {
+						mix = fmt.Sprintf("[%d:a:%d]", in, inputChannel)
+						inputChannel = 0
+					}
+					mix += fmt.Sprintf("pan=stereo|c%d=c%d,", l.AudioOut-1, inputChannel)
+				} else if !sc.Proxy { // a proxy is already the mix of every stream
 					mix = pr.AudioMix(in)
 				}
 				fg = append(fg, fmt.Sprintf("%s%saresample=48000,aformat=channel_layouts=stereo,%s%sadelay=%d:all=1[a%d]", mix, l.audioWarp(), l.gain(p.Rate.Float()), fadeChain(l, p.Start.Add(l.At), false), ms, li))

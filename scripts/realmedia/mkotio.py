@@ -6,9 +6,11 @@ out, name, rate = sys.argv[1], sys.argv[2], float(sys.argv[3])
 def rt(v, r): return {"OTIO_SCHEMA": "RationalTime.1", "rate": r, "value": v}
 tracks = {}
 for spec in sys.argv[4:]:
-    p = spec.split(":")
-    if p[0].lower() in ("http", "https", "file"):  # a URL: its own colon is not a field separator
-        p = [p[0] + ":" + p[1]] + p[2:]
+    if spec.split(":")[0].lower() in ("http", "https", "file"):  # a URL: its colons (scheme, port) are not separators
+        end = spec.index(":", spec.rindex("/"))
+        p = [spec[:end]] + spec[end + 1:].split(":")
+    else:
+        p = spec.split(":")
     f, s, d = p[0], float(p[1]), float(p[2])
     tr = p[3] if len(p) > 3 else "V1"
     mr = float(p[4]) if len(p) > 4 else rate
