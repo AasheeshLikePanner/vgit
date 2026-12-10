@@ -42,6 +42,7 @@ Each problem is something real people hit, why the usual tools fail at it, and w
 - **Today:** watch both and spot the difference, or read a text diff of timeline JSON that nobody can follow.
 - **vgit:** a semantic diff by clip and field, plus "play the change" (the same moment before and after).
 - **Status:** built (CLI diff, review UI). Not yet: diff on audio levels, effects and color, because we do not model them.
+- **Conflicts are watched, not read:** `vgit preview <id> ours|theirs` renders the disputed moment with either choice without deciding, and the review UI's *Compare both* plays yours then theirs, labelled, with the clip outlined. Tested on real 4K footage.
 
 ### 3. Two people cannot edit at once
 - **Today:** one person at a time, or export and re-import by hand.
@@ -71,7 +72,7 @@ Each problem is something real people hit, why the usual tools fail at it, and w
 ### 8. Playing a version means exporting it
 - **Today:** render, wait, watch.
 - **vgit:** versions play from cached 2-second pieces, rendered on demand and cached by content. Long sources get proxy *windows* so a 10-second cut of a 3-hour file never builds a 3-hour proxy. `vgit frame` and `vgit render` do the same from the command line.
-- **Status:** built. Honest limits: only dissolves render (no other effects), no color.
+- **Status:** built. Renders cuts, layers, dissolves, and OTIO speed changes, reverse and freeze frames (frame-exact: every output frame checked). Not yet: Resolve Transform/opacity/volume keyframes (units must be calibrated against a real Resolve export), color.
 
 ### 9. Review lives outside the version
 - **Today:** notes arrive in email or a review tool, detached from the exact cut.
@@ -81,7 +82,7 @@ Each problem is something real people hit, why the usual tools fail at it, and w
 ### 10. Round trips between apps lose things
 - **Today:** Premiere → Resolve → Final Cut through XML/AAF drops effects, markers and metadata.
 - **vgit:** reads OTIO, keeps every field it does not understand and writes it back unchanged; times that are not on a frame grid are snapped exactly (never lossily).
-- **Status:** built for OTIO. Not yet: EDL, FCPXML, AAF import/export.
+- **Status:** built for OTIO, and proven on the 13 sample timelines the OpenTimelineIO project ships (a Premiere timeline, a DaVinci Resolve timeline with 170 effects, nested sequences): every one round-trips with no change, kept as a regression test. Not yet: EDL, FCPXML, AAF import/export.
 
 ### 11. Odd real-world media
 - **Today:** phone video is rotated by metadata, broadcast is interlaced, NTSC DVD is anamorphic, cameras shoot variable frame rate, 5.1 and 8-channel audio, 4K ProRes, 3-hour recordings, files with non-ASCII names, truncated files from a dead card.
