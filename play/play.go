@@ -461,7 +461,7 @@ func (r *Renderer) source(id tl.MediaID, video bool, at, dur float64) source {
 		if dur <= media.MaxWinClip && at >= 0 && at < e.Probe.Duration {
 			k := media.Window(at)
 			if p := r.Proxies.WinPath(id, k, video); fileExists(p) {
-				return source{p, float64(k) * media.WinStep, false, true, true}
+				return source{p, media.WindowStart(k, e.Probe), false, true, true}
 			}
 			if r.Background {
 				go tl.Safe(func() error { return r.Proxies.EnsureWindow(context.Background(), id, k) })

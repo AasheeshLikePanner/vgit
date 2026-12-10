@@ -781,7 +781,8 @@ func NewProxies(dir string, reg *Registry, parallel int) *Proxies {
 // proxyVer is part of every proxy file name: bump it when proxies change so old ones are rebuilt.
 // 2: lanczos scaling and quality 20 (frames 0.92 alike to the original on grainy 4K, from 0.83).
 // 3: sound proxies mix every audio stream of the file, not just the first.
-const proxyVer = "3"
+// 4: proxy windows start on a frame of the source (they were up to a frame late).
+const proxyVer = "4"
 
 func key(id tl.MediaID) string {
 	h := sha256.Sum256([]byte(string(id) + "|proxy" + proxyVer))
@@ -809,6 +810,18 @@ func Window(t float64) int64 {
 	return int64(math.Floor(t / WinStep))
 }
 
+// WindowStart is where window k of a source starts: on a frame of the source,
+// so the proxy's first frame is exactly the source frame at that time (a start
+// between two frames would shift every frame of the window by up to one).
+func WindowStart(k int64, pr *Probe) float64 {
+	t := float64(k) * WinStep
+	if pr != nil && pr.Rate.N > 0 && pr.Rate.D > 0 {
+		r := pr.Rate.Float()
+		return math.Ceil(t*r-1e-6) / r
+	}
+	return t
+}
+
 // ProxyKey is the file-name prefix of everything cached for a media id.
 func ProxyKey(id tl.MediaID) string { return key(id) }
 
@@ -830,10 +843,15 @@ func (p *Proxies) EnsureWindow(ctx context.Context, id tl.MediaID, k int64) erro
 	if err != nil {
 		return err
 	}
-	from, win := fmt.Sprintf("%.3f", float64(k)*WinStep), fmt.Sprintf("%.3f", WinLen)
+	start := WindowStart(k, pr)
+	vfrom := start // the picture is cut a quarter frame early so the frame at start is in it
+	if pr.Rate.N > 0 && pr.Rate.D > 0 {
+		vfrom -= 0.25 / pr.Rate.Float()
+	}
+	from, win := fmt.Sprintf("%.6f", start), fmt.Sprintf("%.3f", WinLen)
 	if pr.Video && !pr.StillImage {
 		if err := p.once(ctx, p.WinPath(id, k, true), func(tmp string) []string {
-			return []string{"-hide_banner", "-loglevel", "error", "-y", "-ss", from, "-t", win, "-i", src,
+			return []string{"-hide_banner", "-loglevel", "error", "-y", "-ss", fmt.Sprintf("%.6f", math.Max(0, vfrom)), "-t", win, "-i", src,
 				"-map", "0:v:0", "-an", "-vf", pr.Normalize() + "scale=-2:540:flags=lanczos,format=yuv420p",
 				"-c:v", "libx264", "-preset", "ultrafast", "-tune", "fastdecode", "-g", "1", "-crf", "20",
 				"-movflags", "+faststart", "-f", "mp4", tmp}

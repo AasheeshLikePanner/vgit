@@ -526,3 +526,71 @@ func TestEveryAudioStreamHeard(t *testing.T) {
 		}
 	}
 }
+
+// A long source (proxy windows) at 29.97 fps, where window starts fall between
+// frames: a frame read through a window proxy must be the same source frame as
+// one read from the original. Each frame shows its number in 16 bars.
+func TestProxyWindowFrameExact(t *testing.T) {
+	if testing.Short() {
+		t.Skip("makes an 11-minute video")
+	}
+	need(t)
+	d := t.TempDir()
+	src := filepath.Join(d, "long.mp4")
+	ff(t, "-f", "lavfi", "-i", `color=c=black:s=320x90:r=30000/1001:d=660,format=gray,geq=lum='255*mod(floor(N/pow(2\,floor(X/20)))\,2)'`,
+		"-c:v", "libx264", "-preset", "ultrafast", "-qp", "0", "-pix_fmt", "yuv420p", "-g", "300", src)
+	reg, _ := media.OpenRegistry(filepath.Join(d, "m.json"))
+	px := media.NewProxies(filepath.Join(d, "px"), reg, 2)
+	id := reg.ID(src)
+	pr, err := px.Probe(context.Background(), id)
+	if err != nil || pr.Duration < media.LongSource {
+		t.Fatalf("want a long source: %+v %v", pr, err)
+	}
+	rate := tl.R(30000, 1001)
+	x := tl.New("long", rate)
+	x.Media[id] = &tl.Media{ID: id, Rate: rate}
+	at := int64(19000) // 633.97 s in: window 10, which starts at 600 s, between two frames at 29.97 fps
+	x.Items["c"] = &tl.Item{ID: "c", Kind: tl.KClip, Media: id, In: tl.I(at).Div(rate), Out: tl.I(at + 60).Div(rate), Rate: rate}
+	x.Storyline = []tl.ItemID{"c"}
+	decode := func(b []byte) int {
+		img, err := jpeg.Decode(bytes.NewReader(b))
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for bit := 0; bit < 16; bit++ { // 320x90 fitted to 960x270: bars 60 px wide, picture rows 135..405
+			if g, _, _, _ := img.At(bit*60+30, 270).RGBA(); g > 0x8000 {
+				n |= 1 << bit
+			}
+		}
+		return n
+	}
+	frame := func(r *Renderer, i int64) int {
+		b, err := r.Frame(context.Background(), x, tl.I(i).Div(rate))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if os.Getenv("VGIT_KEEP") != "" {
+			os.WriteFile(filepath.Join(os.Getenv("VGIT_KEEP"), fmt.Sprintf("f%d.jpg", i)), b, 0o644)
+		}
+		return decode(b)
+	}
+	frames := []int64{0, 1, 17, 59}
+	orig := NewRenderer(filepath.Join(d, "c1"), reg, px) // before the window exists: the original
+	orig.Background = false
+	var fromOrig []int
+	for _, i := range frames {
+		fromOrig = append(fromOrig, frame(orig, i))
+	}
+	if err := px.EnsureWindow(context.Background(), id, media.Window(float64(at)*1001/30000)); err != nil {
+		t.Fatal(err)
+	}
+	prox := NewRenderer(filepath.Join(d, "c2"), reg, px)
+	prox.Background = false
+	for k, i := range frames {
+		a, b := fromOrig[k], frame(prox, i)
+		if a != int(at+i) || b != int(at+i) {
+			t.Fatalf("timeline frame %d: original shows %d, proxy window shows %d, want %d", i, a, b, at+i)
+		}
+	}
+}
