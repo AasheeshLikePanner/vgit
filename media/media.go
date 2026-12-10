@@ -42,6 +42,7 @@ type seen struct {
 	Mtime int64      `json:"mtime"`
 	ID    tl.MediaID `json:"id"`
 	Full  string     `json:"full,omitempty"` // SHA-256 of every byte, filled in later (VerifyFull)
+	Tag   string     `json:"tag,omitempty"`  // a URL's ETag (or Last-Modified)
 }
 
 // Registry is persisted as one JSON file (normally .vgit/media.json).
@@ -298,6 +299,9 @@ func QuickHash(p string) (string, int64, error) {
 // the file is reachable (cached by path+size+mtime, so unchanged files are
 // never re-read), otherwise "path:<url>" until it is relinked.
 func (r *Registry) ID(u string) tl.MediaID {
+	if IsURL(u) {
+		return r.remoteID(u)
+	}
 	p := PathOf(u)
 	abs, err := filepath.Abs(p)
 	if err != nil {
@@ -399,6 +403,12 @@ func without(ps []string, x string) []string {
 func (r *Registry) Locate(id tl.MediaID) (string, error) {
 	if strings.HasPrefix(string(id), "path:") {
 		p := PathOf(strings.TrimPrefix(string(id), "path:"))
+		if IsURL(p) {
+			if _, err := headURL(p); err == nil {
+				return p, nil
+			}
+			return "", fmt.Errorf("media %s is offline", id)
+		}
 		if _, err := os.Stat(p); err == nil {
 			return p, nil
 		}
@@ -412,6 +422,12 @@ func (r *Registry) Locate(id tl.MediaID) (string, error) {
 	}
 	r.mu.Unlock()
 	for _, p := range paths {
+		if IsURL(p) {
+			if r.locateURL(p, e) {
+				return p, nil
+			}
+			continue
+		}
 		fi, err := os.Stat(p)
 		if err != nil || fi.Size() != e.Size {
 			continue
@@ -1083,6 +1099,9 @@ func (r *Registry) VerifyFull(ctx context.Context, progress func(path string, si
 	var jobs []job
 	for id, e := range r.Entries {
 		for _, p := range e.Paths {
+			if IsURL(p) {
+				continue // a full read would download the whole file; remote footage is checked by sampling
+			}
 			if s, ok := r.Seen[p]; ok && s.ID == id && s.Full == "" {
 				jobs = append(jobs, job{id, p})
 			}

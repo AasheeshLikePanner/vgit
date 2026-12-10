@@ -588,7 +588,7 @@ func run(cmd string, args []string) error {
 		for _, pc := range play.Pieces(t) {
 			for _, l := range pc.Layers {
 				pr, err := px.Probe(context.Background(), l.Media)
-				if err != nil || pr.Duration <= media.LongSource || pr.StillImage {
+				if err != nil || pr.StillImage || !r.Media.Entry(l.Media).Windowed() {
 					continue
 				}
 				at := play.FileTime(l.Src, pr).Float()
@@ -603,7 +603,7 @@ func run(cmd string, args []string) error {
 		ids := r.Media.IDs()
 		for i, id := range ids {
 			start := time.Now()
-			if pr, err := px.Probe(context.Background(), id); err == nil && pr.Duration > media.LongSource && !pr.StillImage {
+			if _, err := px.Probe(context.Background(), id); err == nil && r.Media.Entry(id).Windowed() {
 				var ks []int64
 				for k := range wins[id] {
 					ks = append(ks, k)

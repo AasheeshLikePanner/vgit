@@ -457,7 +457,7 @@ func (r *Renderer) source(id tl.MediaID, video bool, at, dur float64) source {
 		}
 		return source{Path: src, Still: still, OK: true}
 	}
-	if e != nil && e.Probe != nil && e.Probe.Duration > media.LongSource && !still {
+	if e.Windowed() {
 		if dur <= media.MaxWinClip && at >= 0 && at < e.Probe.Duration {
 			k := media.Window(at)
 			if p := r.Proxies.WinPath(id, k, video); fileExists(p) {

@@ -265,6 +265,8 @@ func cmdMedia(r *repo.Repo, fs *flag.FlagSet, asJSON *bool, args []string) error
 			row.Online, row.File = true, p
 			if fi, err := os.Stat(p); err == nil {
 				row.Size = fi.Size()
+			} else if e := r.Media.Entry(id); e != nil {
+				row.Size = e.Size // footage at a URL
 			}
 			if pr, err := px.Probe(context.Background(), id); err == nil {
 				row.Probe = pr

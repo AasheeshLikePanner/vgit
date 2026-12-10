@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""mkotio.py out.otio name rate  file:start:dur[:track[:mediarate]] ...
+"""mkotio.py out.otio name rate  file:start:dur[:track[:mediarate]] ...   (file may be an https:// URL)
 Builds a plain OTIO cut (what an editor would export): one Video track per track id, no vgit metadata."""
 import json, sys, subprocess
 out, name, rate = sys.argv[1], sys.argv[2], float(sys.argv[3])
@@ -7,6 +7,8 @@ def rt(v, r): return {"OTIO_SCHEMA": "RationalTime.1", "rate": r, "value": v}
 tracks = {}
 for spec in sys.argv[4:]:
     p = spec.split(":")
+    if p[0].lower() in ("http", "https", "file"):  # a URL: its own colon is not a field separator
+        p = [p[0] + ":" + p[1]] + p[2:]
     f, s, d = p[0], float(p[1]), float(p[2])
     tr = p[3] if len(p) > 3 else "V1"
     mr = float(p[4]) if len(p) > 4 else rate
