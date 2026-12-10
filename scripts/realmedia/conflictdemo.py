@@ -12,7 +12,7 @@ with `vgit attach`, which is how a real app's render arrives.
 Writes OUTDIR/demo.json (what vgit stored, positions on every track, every
 combination's file) and OUTDIR/media/*.mp4 (web copies of vgit's renders).
 """
-import itertools, json, os, shutil, subprocess, sys
+import array, itertools, json, math, os, shutil, subprocess, sys
 from fractions import Fraction
 
 from PIL import Image, ImageDraw, ImageFont
@@ -175,6 +175,9 @@ def render(rev, name, look=None, shot3=None):
     web = os.path.join(media_dir, f"{name}.mp4")
     run("ffmpeg", "-v", "error", "-y", "-i", final, "-vf", "scale=960:-2", "-c:v", "libx264", "-crf", "26",
         "-preset", "slow", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", web)
+    # a filmstrip for the timeline: one 112x63 frame per second, side by side
+    run("ffmpeg", "-v", "error", "-y", "-i", final, "-vf", f"fps=1,scale=112:63,tile={math.ceil(n / RATE)}x1",
+        "-frames:v", "1", "-q:v", "5", os.path.join(media_dir, f"{name}.jpg"))
     return n
 
 
@@ -234,7 +237,15 @@ for picks in itertools.product(("ours", "theirs"), repeat=len(conflicts)):
 vgit("switch", "main")
 run(VGIT, "fsck")
 
-json.dump({"rate": RATE, "line_starts": round(line, 2), "agent_branch": AGENT, "versions": versions, "conflicts": conflicts, "combos": combos,
+# The music's waveform for the timeline: peak level every 1/20 s of the source,
+# before the clip's own volume (the page scales it by each version's gain).
+pcm = subprocess.run(["ffmpeg", "-v", "error", "-ss", "660", "-t", "9.5", "-i", movie, "-vn", "-ac", "1", "-ar", "8000",
+                      "-f", "s16le", "-"], capture_output=True, check=True).stdout
+m = array.array("h", pcm)
+peaks = [round(max(abs(x) for x in m[i:i + 400]) / 32768, 3) for i in range(0, len(m) - 399, 400)]
+
+json.dump({"rate": RATE, "line_starts": round(line, 2), "merge": merge, "music_peaks": peaks,
+           "music_gain": {"base": -4, "editor": -10, "agent": None}, "agent_branch": AGENT, "versions": versions, "conflicts": conflicts, "combos": combos,
            "grade_by": "stand-in for the editing app (ffmpeg colorbalance), attached with vgit attach"},
           open(os.path.join(out, "demo.json"), "w"), indent=1)
 print("ok")

@@ -1,46 +1,79 @@
 <!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#171815">
-  <title>Resolve a video merge · vgit</title>
-  <link rel="stylesheet" href="style.css?v=1796930301">
-  <script defer src="demo.js?v=1796930301"></script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#000000">
+<title>vgit · resolve a merge</title>
+<meta name="description" content="A prepared vgit demo: an editor and an agent edited the same cut. Decide four conflicts by sight and sound.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500&family=Geist+Mono:wght@400;500&family=Instrument+Serif&display=swap">
+<link rel="stylesheet" href="style.css?v=8ac4bb66">
+<script defer src="demo.js?v=98c7fdf8"></script>
 </head>
 <body>
-  <main>
-    <header>
-      <a class="wordmark" href="https://github.com/AasheeshLikePanner/vgit">vgit</a>
-      <span>Prepared demo</span>
-    </header>
-    <h1>Resolve a video merge.</h1>
-    <p class="intro">An editor and an agent changed the same cut. vgit merged everything they agree on and stopped at four disagreements. Decide each one on its own, by sight and sound, and the whole cut plays with your choices.</p>
+<aside id="side">
+  <div class="brand">vgit</div>
+  <nav aria-label="Branches">
+    <h2>Branches</h2>
+    <ul id="branches"></ul>
+  </nav>
+  <div class="about">
+    <p><span class="pill">Prepared demo</span></p>
+    <p>Every frame and sound here is a vgit render of a real merge. The grade is drawn by a stand-in for the editing app and attached with <code>vgit attach</code>.</p>
+    <p><a href="https://github.com/AasheeshLikePanner/vgit#readme">Run vgit yourself</a></p>
+    <p class="credit">Footage: <cite>Tears of Steel</cite> © Blender Foundation, <a href="https://mango.blender.org/">mango.blender.org</a>, <a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>. Trimmed and regraded for this demo.</p>
+  </div>
+</aside>
 
-    <section class="review" aria-label="Resolve the merge">
-      <div class="screen">
-        <video id="player" controls playsinline preload="metadata" poster="media/poster.jpg" aria-label="The cut"></video>
-        <div id="now" class="now" aria-live="polite">Your merge</div>
-      </div>
-      <div class="decisions">
-        <div class="tally"><strong id="count">4 conflicts</strong><span id="left">Undecided ones play the editor’s side</span></div>
-        <ol id="conflicts" class="conflicts"></ol>
-        <p id="result" class="result" role="status"></p>
-        <button type="button" id="reset" class="quiet">Start over</button>
-      </div>
-    </section>
-
-    <section class="versions" aria-label="Versions">
-      <div class="tabs" role="tablist" id="tabs"></div>
-      <div id="timeline" class="timeline" role="tabpanel"></div>
-      <p id="caption" class="caption"></p>
-    </section>
-
-    <div class="notes">
-      <p>Every picture and sound is a vgit render of a real merge, resolved by vgit for each combination of choices. The grade is the one thing vgit cannot draw: a stand-in for the editing app graded it, attached with <code>vgit attach</code>.</p>
-      <a href="https://github.com/AasheeshLikePanner/vgit#readme">Run vgit</a>
+<main id="center">
+  <header id="bar">
+    <div>
+      <h1 id="title">Tears of Steel</h1>
+      <p id="subtitle" class="mono muted"></p>
     </div>
-    <p class="credit">Footage: <cite>Tears of Steel</cite> © Blender Foundation, <a href="https://mango.blender.org/">mango.blender.org</a>, <a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>. Excerpts trimmed and regraded for this demonstration.</p>
-  </main>
+    <button type="button" id="commit" class="primary" aria-describedby="subtitle">Commit merge</button>
+  </header>
+
+  <section id="stage" aria-label="Viewer">
+    <div class="screen">
+      <video id="va" playsinline preload="auto"></video>
+      <video id="vb" playsinline preload="auto"></video>
+      <div id="tag"></div>
+    </div>
+  </section>
+
+  <div id="transport">
+    <div class="tc"><output id="time">00:00:00:00</output> <span id="dur"></span></div>
+    <div class="play">
+      <button type="button" class="ghost icon" id="prev" aria-label="Previous frame (←)">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 3v10M13 3 6 8l7 5z" fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg></button>
+      <button type="button" id="playBtn" aria-label="Play (space)">
+        <svg viewBox="0 0 16 16" aria-hidden="true" class="i-play"><path d="M4.5 2.8v10.4L13 8z" fill="currentColor"/></svg>
+        <svg viewBox="0 0 16 16" aria-hidden="true" class="i-pause"><path d="M4 3h3v10H4zM9 3h3v10H9z" fill="currentColor"/></svg></button>
+      <button type="button" class="ghost icon" id="next" aria-label="Next frame (→)">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M12 3v10M3 3l7 5-7 5z" fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg></button>
+    </div>
+    <div class="viewing mono" id="viewing"></div>
+  </div>
+</main>
+
+<aside id="panel">
+  <section id="history" aria-labelledby="hHist">
+    <h2 id="hHist">History</h2>
+    <ol id="commits"></ol>
+  </section>
+  <section id="detail" aria-live="polite"></section>
+</aside>
+
+<section id="tl" aria-label="Timeline">
+  <div id="heads"></div>
+  <div id="lanes">
+    <div id="ruler" aria-hidden="true"></div>
+    <div id="tracks"></div>
+    <div id="playhead" aria-hidden="true"><span></span></div>
+  </div>
+</section>
 </body>
 </html>

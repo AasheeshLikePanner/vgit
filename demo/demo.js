@@ -1,175 +1,408 @@
-// Everything here comes from demo.json, written by
-// scripts/realmedia/conflictdemo.py from what vgit stored and rendered.
+// The prepared merge, laid out like vgit's review UI. Everything shown comes
+// from demo.json, which scripts/realmedia/conflictdemo.py writes from what
+// vgit stored and rendered.
 const $ = s => document.querySelector(s);
-const player = $("#player");
 const el = (tag, cls, text) => {
   const e = document.createElement(tag);
   if (cls) e.className = cls;
   if (text != null) e.textContent = text;
   return e;
 };
-const button = (cls, text) => { const b = el("button", cls, text); b.type = "button"; return b; };
+const btn = (cls, text) => { const b = el("button", cls, text); b.type = "button"; return b; };
+const pill = (cls, text) => el("span", `pill ${cls}`, text);
+const NS = "http://www.w3.org/2000/svg";
+const svg = (tag, attrs) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); return e; };
 
-let data, picks, tab = "merge", request = 0;
+let D, view = "merge", picks = {}, committed = false, total = 1, compare = 0;
+const RATE = 24;
+const HEADLINE = {
+  Trim: "Shot 2 · both moved its start",
+  Title: "Lower third · both replaced the graphic",
+  Music: "Music · lowered on one side, removed on the other",
+  Grade: "Shot 3 · both changed the grade",
+};
+const SIDE = { main: "editor", agent: "agent" };
 
-const comboKey = () => data.conflicts.map(c => picks[c.what] === "agent" ? "a" : "m").join("");
-const decided = () => data.conflicts.filter(c => picks[c.what]).length;
+// ---- what each view is -----------------------------------------------------
+const key = (over = {}) => D.conflicts.map(c => ((over[c.what] ?? picks[c.what]) === "agent" ? "a" : "m")).join("");
+const fileOf = v => (v === "merge" ? `choose-${key()}` : v);
+const layoutOf = v => (v === "merge" ? D.combos[key()] : D.versions[v]);
+const lenOf = lay => lay.tracks.find(t => t.track === "V1").clips.reduce((t, c) => Math.max(t, c.start + c.dur), 0);
+const decided = () => D.conflicts.filter(c => picks[c.what]).length;
+const sideIn = (what, v) => (v === "base" ? "base" : v === "editor" ? "main" : v === "agent" ? "agent" : picks[what] || "main");
 
-function layoutOf(name) {
-  return name === "merge" ? data.combos[comboKey()] : data.versions[name];
+// ---- viewer: two videos, so switching versions never flashes black -------
+const vids = [$("#va"), $("#vb")];
+let front = vids[0];
+vids[1].dataset.back = "";
+let loadToken = 0;
+
+async function show(file, t, play) {
+  const id = ++loadToken;
+  const url = `media/${file}.mp4`;
+  if (front.dataset.file === file) {
+    front.currentTime = t;
+    if (play) front.play().catch(() => {});
+    return id;
+  }
+  const back = vids.find(v => v !== front);
+  back.dataset.file = file;
+  // a new src resets the element to 0 a moment later: wait for the new file's
+  // metadata, never trust readyState left over from the previous one
+  const ready = new Promise(r => back.addEventListener("loadedmetadata", r, { once: true }));
+  back.src = url;
+  await ready;
+  if (id !== loadToken) return 0;
+  back.currentTime = Math.min(t, back.duration - 1 / RATE);
+  await new Promise(r => back.addEventListener("seeked", r, { once: true }));
+  if (id !== loadToken) return 0;
+  const wasPlaying = !front.paused;
+  front.pause();
+  delete back.dataset.back;
+  front.dataset.back = "";
+  front = back;
+  if (play || wasPlaying) front.play().catch(() => {});
+  return id;
 }
 
-// Where a conflict happens in a version: so choosing plays the moment itself.
+function setTag(text, side) {
+  const tag = $("#tag");
+  if (tag.textContent === text) return;
+  tag.classList.add("swap");
+  setTimeout(() => {
+    tag.textContent = text;
+    side ? (tag.dataset.side = side) : delete tag.dataset.side;
+    tag.classList.remove("swap");
+  }, 100);
+}
+
+function viewLabel(v) {
+  if (v === "merge") return committed ? "Merged" : "Your merge";
+  if (v === "base") return "Before both";
+  const x = D.versions[v];
+  return `${x.branch} · ${x.author}`;
+}
+
+// Switch what is on screen, keeping the playhead where it is.
+async function open(v, { play = false, at } = {}) {
+  compare++;
+  view = v;
+  const t = at ?? front.currentTime ?? 0;
+  renderHistory();
+  renderDetail();
+  renderTimeline();
+  setTag(viewLabel(v), v === "editor" ? "main" : v === "agent" ? "agent" : null);
+  $("#viewing").textContent = v === "merge" ? `merge ${key().split("").join(" ")}` : `version ${D.versions[v].version}`;
+  await show(fileOf(v), Math.min(t, lenOf(layoutOf(v)) - 1 / RATE), play);
+}
+
+// The same moment on each side: editor's, then the agent's.
 function momentOf(what, lay) {
   const v1 = lay.tracks.find(t => t.track === "V1").clips;
-  if (what === "Trim") return Math.max(0, v1[1].start - 1);
-  if (what === "Grade") return Math.max(0, v1[2].start - 0.5);
-  return 0;
+  if (what === "Trim") return Math.max(0, v1[1].start - 0.8);
+  if (what === "Grade") return Math.max(0, v1[2].start - 0.6);
+  return what === "Title" ? 0 : 0.4;
 }
-
-async function play(file, label, at = 0) {
-  const id = ++request;
-  $("#now").textContent = label;
-  if (!player.src.endsWith(file)) {
-    player.src = file;
-    await new Promise(r => player.addEventListener("loadedmetadata", r, { once: true }));
-    if (id !== request) return;
+async function compareBoth(c) {
+  const run = ++compare;
+  for (const side of ["main", "agent"]) {
+    const k = key({ [c.what]: side });
+    const lay = D.combos[k];
+    const at = momentOf(c.what, lay);
+    renderTimeline(lay, c.what, side);
+    setTag(side === "main" ? "main · editor" : "agent/tighten-dialogue", side);
+    if (!(await show(`choose-${k}`, at, true)) || run !== compare) return;
+    await new Promise(r => {
+      const stop = () => { if (run !== compare || front.currentTime >= at + 3.2 || front.ended) { front.removeEventListener("timeupdate", stop); r(); } };
+      front.addEventListener("timeupdate", stop);
+    });
+    if (run !== compare) return;
+    front.pause();
   }
-  player.currentTime = at;
-  try { await player.play(); } catch (e) {
-    if (id === request && e.name !== "AbortError") $("#result").textContent = "Playback could not start. Use the video controls.";
-  }
-}
-
-function playMerge(at = 0) {
-  play(`media/choose-${comboKey()}.mp4`, decided() === data.conflicts.length ? "Your merge · resolved" : "Your merge", at);
-}
-
-function renderConflicts() {
-  const list = $("#conflicts");
-  list.replaceChildren();
-  for (const c of data.conflicts) {
-    const li = el("li", "conflict");
-    li.dataset.state = picks[c.what] ? "decided" : "open";
-    const head = el("div", "chead");
-    head.append(el("span", "kind", c.what), el("span", "before", `Before: ${c.sides.base}`));
-    const opts = el("div", "options");
-    for (const side of ["main", "agent"]) {
-      const v = data.versions[side === "main" ? "editor" : "agent"];
-      const b = button("option");
-      b.setAttribute("aria-pressed", String(picks[c.what] === side));
-      const who = el("span", "who");
-      who.append(el("code", null, v.branch));
-      if (v.agent) who.append(el("span", "tag", "agent"));
-      b.append(who, el("span", "what", c.sides[side]));
-      if (c.what === "Grade") b.append(el("span", "by", "drawn by the editing app"));
-      b.addEventListener("click", () => {
-        picks[c.what] = side;
-        renderConflicts();
-        if (tab !== "merge") selectTab("merge", false);
-        else renderTimeline();
-        playMerge(momentOf(c.what, layoutOf("merge")));
-      });
-      opts.append(b);
-    }
-    li.append(head, opts);
-    list.append(li);
-  }
-  const n = decided(), all = data.conflicts.length;
-  $("#count").textContent = n === all ? "Merge resolved" : `${all - n} of ${all} conflicts left`;
-  $("#left").textContent = n === all ? "This is the cut vgit commits" : "Undecided ones play the editor’s side, as vgit does";
-  $("#result").textContent = n === all ? `vgit resolve, ${all} times: version ${data.combos[comboKey()].version}` : "";
-}
-
-const TABS = [
-  ["merge", "Your merge"],
-  ["editor", null],
-  ["agent", null],
-  ["base", "Before both"],
-];
-
-function renderTabs() {
-  const bar = $("#tabs");
-  bar.replaceChildren();
-  for (const [key, label] of TABS) {
-    const b = button("tab");
-    b.setAttribute("role", "tab");
-    b.setAttribute("aria-selected", String(tab === key));
-    if (label) b.append(label);
-    else {
-      const v = data.versions[key];
-      b.append(el("code", null, v.branch));
-      if (v.agent) b.append(el("span", "tag", "agent"));
-      b.append(el("span", "author", v.author));
-    }
-    b.addEventListener("click", () => selectTab(key, true));
-    bar.append(b);
-  }
-}
-
-function selectTab(key, andPlay) {
-  tab = key;
-  renderTabs();
+  // back to what is being reviewed, at the moment just compared
   renderTimeline();
-  if (!andPlay) return;
-  if (key === "merge") playMerge();
-  else play(`media/${key}.mp4`, key === "base" ? "Before both" : `${data.versions[key].branch} · ${data.versions[key].author}`);
+  setTag(viewLabel(view), null);
+  await show(fileOf(view), momentOf(c.what, layoutOf(view)), false);
 }
 
-function renderTimeline() {
-  const lay = layoutOf(tab);
-  const total = Math.max(...Object.values(data.versions).map(v => v.tracks[0].clips.reduce((t, c) => Math.max(t, c.start + c.dur), 0)));
-  const ids = new Set(data.conflicts.map(c => c.item));
-  const order = ["V2", "V1", "A2"];
-  const box = $("#timeline");
+function decide(c, side) {
+  picks[c.what] = side;
+  committed = false;
+  open("merge", { play: true, at: momentOf(c.what, D.combos[key()]) });
+}
+
+// ---- history: the branches as lanes ---------------------------------------
+function renderHistory() {
+  const rows = [
+    { v: "merge", lane: 0, msg: `Merge ${D.agent_branch}`, who: "editor", hash: committed ? D.combos[key()].version : D.merge },
+    { v: "editor", lane: 0, ...D.versions.editor },
+    { v: "agent", lane: 1, ...D.versions.agent },
+    { v: "base", lane: 0, ...D.versions.base },
+  ];
+  const list = $("#commits");
+  list.replaceChildren();
+  const H = 54, X = [18, 34], y = i => i * H + H / 2;
+  const g = svg("svg", { class: "graph", viewBox: `0 0 44 ${H * rows.length}`, preserveAspectRatio: "none", "aria-hidden": "true" });
+  const main = "#8a8a8e", agent = "#8f82ff";
+  g.append(
+    svg("path", { d: `M${X[0]} ${y(0)} V${y(3)}`, stroke: main, "stroke-width": 1.5, fill: "none" }),
+    svg("path", { d: `M${X[0]} ${y(3)} C${X[0]} ${y(3) - 20} ${X[1]} ${y(3) - 14} ${X[1]} ${y(2) + 10} V${y(2)} V${y(1)} C${X[1]} ${y(0) + 16} ${X[0]} ${y(0) + 22} ${X[0]} ${y(0)}`, stroke: agent, "stroke-width": 1.5, fill: "none" }),
+  );
+  rows.forEach((r, i) => {
+    const cur = view === r.v;
+    const color = r.lane ? agent : r.v === "merge" && !committed ? "#ff5c5c" : "#e6e6e6";
+    g.append(svg("circle", { cx: X[r.lane], cy: y(i), r: cur ? 5 : 4, fill: r.v === "merge" && !committed ? "#0e0e0f" : color, stroke: color, "stroke-width": 1.5 }));
+    const li = el("li");
+    li.tabIndex = 0;
+    li.setAttribute("aria-current", String(cur));
+    const msg = el("div", "msg");
+    msg.append(el("span", null, r.msg ?? r.message));
+    if (r.v === "merge") msg.append(committed ? pill("chip-good", "committed") : pill("chip-bad", `${D.conflicts.length - decided()} to decide`));
+    if (r.agent) msg.append(pill("chip-agent", "agent"));
+    const meta = el("div", "meta");
+    meta.append(el("span", null, `${r.who ?? r.author} · ${String(r.hash ?? r.version).slice(0, 10)}`));
+    if (r.v === "merge") meta.append(pill("chip-ref", "main"));
+    if (r.v === "agent") meta.append(pill("chip-ref", D.agent_branch));
+    li.append(msg, meta);
+    const go = () => open(r.v);
+    li.addEventListener("click", go);
+    li.addEventListener("keydown", e => { if (e.key === "Enter") go(); });
+    list.append(li);
+  });
+  list.prepend(g);
+  const left = D.conflicts.length - decided();
+  $("#subtitle").textContent = committed ? `merged ${D.agent_branch} · ${D.combos[key()].version}`
+    : `merging ${D.agent_branch} · ${left ? `${left} of ${D.conflicts.length} to decide` : "ready to commit"}`;
+  const b = $("#commit");
+  b.textContent = committed ? "Committed" : "Commit merge";
+  b.disabled = committed;
+}
+
+// ---- the panel under the history ------------------------------------------
+function renderDetail() {
+  const box = $("#detail");
   box.replaceChildren();
-  const ruler = el("div", "ruler");
-  for (let s = 0; s <= Math.floor(total); s += 2) {
-    const t = el("span", null, `${s}s`);
-    t.style.left = `${(s / total) * 100}%`;
-    ruler.append(t);
-  }
-  box.append(el("span", "lane-name"), ruler);
-  for (const name of order) {
-    const track = lay.tracks.find(t => t.track === name) || { clips: [] };
-    const lane = el("div", name === "A2" ? "lane sound" : "lane");
-    for (const c of track.clips) {
-      const what = data.conflicts.find(x => x.item === c.item)?.what;
-      const b = el("div", ids.has(c.item) ? "clip disputed" : "clip");
-      b.style.left = `${(c.start / total) * 100}%`;
-      b.style.width = `${(c.dur / total) * 100}%`;
-      b.title = `${c.name} · ${c.start.toFixed(2)}–${(c.start + c.dur).toFixed(2)} s`;
-      b.append(el("span", null, c.name));
-      if (what && tab === "merge") b.dataset.state = picks[what] ? "decided" : "open";
-      lane.append(b);
+  if (view !== "merge") {
+    const v = D.versions[view];
+    box.append(el("h3", null, v.message), el("p", "sub mono", `${v.author} · ${v.branch} · ${v.version}`));
+    if (view === "base") {
+      box.append(el("p", "section", "The cut both versions started from."));
+    } else {
+      box.append(el("p", "section", "What changed since the shared cut"));
+      const ul = el("ul", "changes");
+      for (const c of D.conflicts) {
+        const li = el("li");
+        li.append(pill("chip-change", c.what.toLowerCase()), el("span", null, c.sides[view === "editor" ? "main" : "agent"]));
+        ul.append(li);
+      }
+      box.append(ul);
     }
-    if (!track.clips.length && name === "A2") lane.append(el("span", "empty", "no music"));
-    box.append(el("span", "lane-name", name), lane);
+    const back = btn("ghost", "← Back to the merge");
+    back.style.marginTop = "12px";
+    back.addEventListener("click", () => open("merge"));
+    box.append(back);
+    return;
   }
-  const v = tab === "merge" ? null : data.versions[tab];
-  $("#caption").textContent = tab === "merge"
-    ? "The merge as you have decided it so far. Outlined clips are in conflict."
-    : `${v.message} · version ${v.version}${v.agent ? " · saved on an agent branch" : ""}`;
+  const left = D.conflicts.length - decided();
+  box.append(el("h3", null, `Merge ${D.agent_branch} into main`), el("p", "sub mono", `editor · ${D.merge}`));
+  const call = el("p", left ? "callout" : "callout done");
+  const b = el("b", null, committed ? "Committed." : left ? `${left} decision${left > 1 ? "s" : ""} to make.` : "Every conflict is decided.");
+  call.append(b, document.createTextNode(committed ? ` The merged cut is version ${D.combos[key()].version}.`
+    : left ? " The cut already plays with main’s side of each until you choose. Compare both plays the same moment on each side."
+      : " Commit to save this cut as a version of main."));
+  box.append(call);
+  const cards = el("div", "cards");
+  for (const c of D.conflicts) {
+    const card = el("article", picks[c.what] ? "card decided" : "card");
+    const head = el("div", "head");
+    if (picks[c.what]) {
+      head.append(pill("chip-good", picks[c.what] === "main" ? "kept main" : "took agent’s"), el("b", null, HEADLINE[c.what]));
+      const undo = btn("ghost undo", "Change");
+      undo.addEventListener("click", () => { delete picks[c.what]; committed = false; open("merge", { at: momentOf(c.what, D.combos[key()]) }); });
+      head.append(undo);
+      card.append(head);
+      cards.append(card);
+      continue;
+    }
+    head.append(pill("chip-bad", c.what.toLowerCase()), el("b", null, HEADLINE[c.what]));
+    const dl = el("dl", "vals");
+    const row = (label, chip, text, extra) => {
+      const dt = el("dt");
+      dt.append(el("code", null, label));
+      if (chip) dt.append(chip);
+      const dd = el("dd", null, text);
+      if (extra) dd.append(el("span", "muted", ` · ${extra}`));
+      dl.append(dt, dd);
+    };
+    const by = c.what === "Grade" ? "drawn by the editing app" : null;
+    row("main", null, c.sides.main, by);
+    row(D.agent_branch, pill("chip-agent", "agent"), c.sides.agent, by);
+    row("before both", null, c.sides.base);
+    const acts = el("div", "acts");
+    const cmp = btn("", "");
+    cmp.append(svg("svg", { viewBox: "0 0 16 16", "aria-hidden": "true" }));
+    cmp.firstChild.append(svg("path", { d: "M4.5 2.8v10.4L13 8z", fill: "currentColor" }));
+    cmp.append("Compare both");
+    cmp.addEventListener("click", () => compareBoth(c));
+    const keep = btn("primary", "Keep main");
+    keep.addEventListener("click", () => decide(c, "main"));
+    const take = btn("", "Take agent’s");
+    take.addEventListener("click", () => decide(c, "agent"));
+    acts.append(keep, take, cmp);
+    card.append(head, dl, acts);
+    cards.append(card);
+  }
+  box.append(cards);
 }
 
-$("#reset").addEventListener("click", () => {
-  picks = {};
-  renderConflicts();
-  selectTab("merge", false);
-  request++;
-  player.pause();
-  player.removeAttribute("src");
-  player.load();
-  $("#now").textContent = "Your merge";
+// ---- timeline ---------------------------------------------------------------
+function renderTimeline(lay = layoutOf(view), only, onlySide) {
+  const file = only ? `choose-${key({ [only]: onlySide })}` : fileOf(view);
+  const fileLen = lenOf(lay);
+  const tracks = $("#tracks");
+  tracks.replaceChildren();
+  const pct = s => `${(s / total) * 100}%`;
+  const v = only ? null : view;
+  for (const [name, kind] of [["V2", "title"], ["V1", "video"], ["A2", "audio"]]) {
+    const row = el("div", "track");
+    const clips = lay.tracks.find(t => t.track === name)?.clips ?? [];
+    for (const c of clips) {
+      const what = D.conflicts.find(x => x.item === c.item)?.what;
+      const box = el("div", `clip ${kind === "video" ? "" : kind}`);
+      box.style.left = pct(c.start);
+      box.style.width = pct(c.dur);
+      box.title = `${c.name} · ${c.start.toFixed(2)}–${(c.start + c.dur).toFixed(2)} s`;
+      let label = c.name;
+      if (kind === "video") {
+        box.style.backgroundImage = `url(media/${file}.jpg)`;
+        box.style.backgroundSize = `${(fileLen / c.dur) * 100}% 100%`;
+        box.style.backgroundPosition = `${fileLen > c.dur ? (c.start / (fileLen - c.dur)) * 100 : 0}% 0`;
+      }
+      if (kind === "title") {
+        const side = only === "Title" ? onlySide : sideIn("Title", v ?? "merge");
+        label = D.conflicts.find(x => x.what === "Title").sides[side].replace(/[“”]/g, "");
+      }
+      if (kind === "audio") {
+        const side = only === "Music" ? onlySide : sideIn("Music", v ?? "merge");
+        const gain = side === "base" ? D.music_gain.base : D.music_gain.editor;
+        box.append(wave(D.music_peaks, Math.pow(10, (gain - D.music_gain.base) / 20))); // drawn relative to the shared cut's level
+      }
+      box.append(el("span", "label", label));
+      if (what && view === "merge" && !only && !committed) box.dataset.state = picks[what] ? "decided" : "open";
+      if (what && only === what) box.dataset.state = "open";
+      row.append(box);
+    }
+    if (!clips.length) row.append(el("span", "gone", kind === "audio" ? "No music in this version" : ""));
+    tracks.append(row);
+  }
+}
+
+function wave(peaks, amp) {
+  const w = peaks.length, h = 20, top0 = Math.max(...peaks);
+  const s = svg("svg", { viewBox: `0 0 ${w} ${h}`, preserveAspectRatio: "none", "aria-hidden": "true" });
+  let top = `M0 ${h / 2}`, bottom = "";
+  peaks.forEach((p, i) => {
+    const a = Math.max(0.04, (p / top0) * amp) * (h / 2);
+    top += ` L${i} ${h / 2 - a}`;
+    bottom = ` L${i} ${h / 2 + a}` + bottom;
+  });
+  s.append(svg("path", { d: `${top}${bottom.replace(/^ L/, " L")} Z` }));
+  return s;
+}
+
+function renderStatic() {
+  const heads = $("#heads");
+  for (const [n, k] of [["V2", "Titles"], ["V1", "Video"], ["A2", "Music"]]) {
+    const d = el("div");
+    d.append(el("b", null, n), el("span", null, k));
+    heads.append(d);
+  }
+  const ruler = $("#ruler");
+  for (let s = 0; s <= total + 1e-6; s += 0.5) {
+    const tick = el("i", Number.isInteger(s) ? "major" : "");
+    tick.style.left = `${(s / total) * 100}%`;
+    ruler.append(tick);
+    if (Number.isInteger(s) && s % 2 === 0 && s < total - 0.6) {
+      const lab = el("span", null, `00:${String(s).padStart(2, "0")}`);
+      lab.style.left = `${(s / total) * 100}%`;
+      ruler.append(lab);
+    }
+  }
+  const branches = $("#branches");
+  for (const [name, v, cur] of [["main", D.versions.editor, true], [D.agent_branch, D.versions.agent, false]]) {
+    const li = el("li");
+    li.setAttribute("aria-current", String(cur));
+    const n = el("span", "name");
+    const dot = el("span", "dot");
+    dot.style.background = v.agent ? "#8f82ff" : "#e6e6e6";
+    n.append(dot, el("code", null, name));
+    if (v.agent) n.append(pill("chip-agent", "agent"));
+    li.append(n, el("small", null, `${v.author} · ${v.version.slice(0, 7)}`));
+    branches.append(li);
+  }
+}
+
+// ---- clock, playhead, scrubbing, keys ---------------------------------------
+const tc = t => {
+  const f = Math.round(t * RATE);
+  const p = n => String(n).padStart(2, "0");
+  return `00:${p(Math.floor(f / RATE / 60))}:${p(Math.floor(f / RATE) % 60)}:${p(f % RATE)}`;
+};
+function tick() {
+  const t = front.currentTime || 0;
+  $("#playhead").style.left = `${(t / total) * 100}%`;
+  $("#time").textContent = tc(t);
+  const len = Number.isFinite(front.duration) ? front.duration : 0;
+  $("#dur").textContent = `/ ${tc(len)}`;
+  document.body.toggleAttribute("data-playing", !front.paused && !front.ended);
+  requestAnimationFrame(tick);
+}
+
+function seekFrom(e) {
+  const r = $("#lanes").getBoundingClientRect();
+  const t = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * total;
+  compare++;
+  front.currentTime = Math.min(t, (front.duration || t) - 1 / RATE);
+}
+$("#lanes").addEventListener("pointerdown", e => {
+  if (e.button !== 0) return;
+  $("#lanes").setPointerCapture(e.pointerId);
+  seekFrom(e);
+  const move = ev => seekFrom(ev);
+  const up = () => { $("#lanes").removeEventListener("pointermove", move); $("#lanes").removeEventListener("pointerup", up); };
+  $("#lanes").addEventListener("pointermove", move);
+  $("#lanes").addEventListener("pointerup", up);
 });
 
-fetch("demo.json?v=1796930301")
+const toggle = () => { compare++; front.paused || front.ended ? front.play().catch(() => {}) : front.pause(); };
+const step = n => { compare++; front.pause(); front.currentTime = Math.max(0, Math.min(front.duration - 1 / RATE, front.currentTime + n / RATE)); };
+$("#playBtn").addEventListener("click", toggle);
+$("#prev").addEventListener("click", () => step(-1));
+$("#next").addEventListener("click", () => step(1));
+document.addEventListener("keydown", e => {
+  if (e.target.closest("button, input, a, li") && e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+  if (e.key === " ") { e.preventDefault(); toggle(); }
+  if (e.key === "ArrowLeft") { e.preventDefault(); step(e.shiftKey ? -RATE : -1); }
+  if (e.key === "ArrowRight") { e.preventDefault(); step(e.shiftKey ? RATE : 1); }
+});
+$("#commit").addEventListener("click", () => {
+  const open1 = D.conflicts.find(c => !picks[c.what]);
+  if (open1) {
+    const call = document.querySelector(".callout");
+    if (call) call.querySelector("b").textContent = `Decide ${D.conflicts.length - decided()} more first.`;
+    return;
+  }
+  committed = true;
+  open("merge", { play: true, at: 0 });
+});
+
+fetch("demo.json?v=4e65d0db")
   .then(r => r.json())
   .then(d => {
-    data = d;
-    picks = {};
-    renderConflicts();
-    renderTabs();
-    renderTimeline();
+    D = d;
+    total = Math.max(...Object.values(D.versions).map(lenOf));
+    renderStatic();
+    open("merge", { at: 0 });
+    requestAnimationFrame(tick);
   })
-  .catch(() => { $("#result").textContent = "The merge data could not load."; });
+  .catch(() => { $("#detail").textContent = "The merge data could not load."; });
