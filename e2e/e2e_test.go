@@ -14,6 +14,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -371,4 +373,79 @@ func stripVgit(v any) {
 			stripVgit(c)
 		}
 	}
+}
+
+// vgit render of a whole cut and of a range: the exact number of frames, the
+// sound exactly as long, and the right picture at both ends (each frame of the
+// source shows its own number as 8 black/white bars, decoded from the output).
+func TestRenderExact(t *testing.T) {
+	d := t.TempDir()
+	s := sh{t, d}
+	src := filepath.Join(d, "bits.mp4")
+	ff(t, "-f", "lavfi", "-i", `color=c=black:s=320x180:r=25:d=8,format=gray,geq=lum='255*mod(floor(N/pow(2\,floor(X/40)))\,2)'`,
+		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:d=8", "-c:v", "libx264", "-qp", "0", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", src)
+	os.WriteFile(filepath.Join(d, "cut.otio"), timeline(track("V1", "Video", clip("a", "bits.mp4", 0, 100), clip("b", "bits.mp4", 150, 50))), 0o644)
+	s.vgit("init", "cut.otio")
+	s.vgit("commit", "-m", "cut")
+	frames := func(f string) []int {
+		var got []int
+		for bit := 0; bit < 8; bit++ {
+			out, err := exec.Command("ffprobe", "-v", "error", "-f", "lavfi", "-i",
+				fmt.Sprintf("movie=%s,crop=60:100:%d:100,signalstats", f, bit*120+30),
+				"-show_entries", "frame_tags=lavfi.signalstats.YAVG", "-of", "csv=p=0").Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			vals := regexp.MustCompile(`(?m)^[\d.]+`).FindAllString(string(out), -1)
+			if got == nil {
+				got = make([]int, len(vals))
+			}
+			for i, v := range vals {
+				if x, _ := strconv.ParseFloat(v, 64); x > 128 && i < len(got) {
+					got[i] |= 1 << bit
+				}
+			}
+		}
+		return got
+	}
+	audio := func(f string) float64 {
+		out, _ := exec.Command("ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "stream=duration", "-of", "csv=p=0", f).Output()
+		v, _ := strconv.ParseFloat(strings.TrimSpace(string(out)), 64)
+		return v
+	}
+	for _, c := range []struct {
+		args        []string
+		n           int
+		first, last int     // source frames shown first and last
+		sound       float64 // seconds asked for
+	}{
+		{[]string{"-o", "all.mp4"}, 150, 0, 199, 6},
+		{[]string{"-from", "1", "-to", "3", "-o", "r1.mp4"}, 50, 25, 74, 2},
+		// across the cut: a's 87..99, then b's 150..174; 3.5 s falls between two frames
+		{[]string{"-from", "3.5", "-to", "5", "-o", "r2.mp4"}, 38, 87, 174, 1.5},
+	} {
+		s.vgit(append([]string{"render"}, c.args...)...)
+		f := filepath.Join(d, c.args[len(c.args)-1])
+		got := frames(f)
+		if len(got) != c.n || got[0] != c.first || got[len(got)-1] != c.last {
+			t.Errorf("render %v: %d frames %v..%v, want %d frames %d..%d", c.args, len(got), first(got), last(got), c.n, c.first, c.last)
+		}
+		if a := audio(f); a < c.sound-0.001 || a > c.sound+0.03 { // AAC ends on a 21 ms block
+			t.Errorf("render %v: sound %.3fs, want %.3fs", c.args, a, c.sound)
+		}
+	}
+}
+
+func first(x []int) any {
+	if len(x) == 0 {
+		return "-"
+	}
+	return x[0]
+}
+
+func last(x []int) any {
+	if len(x) == 0 {
+		return "-"
+	}
+	return x[len(x)-1]
 }

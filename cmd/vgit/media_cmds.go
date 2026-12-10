@@ -178,9 +178,14 @@ func cmdRender(r *repo.Repo, fs *flag.FlagSet, args []string) error {
 	}
 	args2 := []string{"-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i", list.Name()}
 	if *from != "" || *to != "" {
-		// pieces are whole; cut to the exact range (re-encode: the range may not sit on a keyframe)
-		args2 = append(args2, "-ss", fmt.Sprintf("%.6f", lo-ps[0].Start.Float()), "-t", fmt.Sprintf("%.6f", hi-lo),
-			"-frames:v", fmt.Sprint(int((hi-lo)*t.Rate.Float()+0.5)),
+		// pieces are whole; cut to the exact range inside the filters (an output -ss would
+		// apply after them). Inside a piece the video starts a little after the audio (AAC
+		// priming), so each stream is put on its own clock first, then cut: the picture by
+		// frame count, the sound by duration.
+		st := lo - ps[0].Start.Float()
+		args2 = append(args2,
+			"-vf", fmt.Sprintf("setpts=PTS-STARTPTS,trim=start=%.6f,setpts=PTS-STARTPTS,trim=end_frame=%d", st-0.5/t.Rate.Float(), int((hi-lo)*t.Rate.Float()+0.5)),
+			"-af", fmt.Sprintf("asetpts=PTS-STARTPTS,atrim=start=%.6f:duration=%.6f,asetpts=PTS-STARTPTS", st, hi-lo),
 			"-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-c:a", "aac", "-b:a", "192k")
 	} else {
 		args2 = append(args2, "-c", "copy", "-bsf:a", "aac_adtstoasc")
