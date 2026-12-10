@@ -496,7 +496,7 @@ $("#zoom").addEventListener("input", (e) => {
 // Hover requests one exact frame. A paused pointer takes priority over an older
 // request, while continuous dragging keeps at most one fetch in flight.
 const scrubImage = $("#scrub");
-let dragging = false, hovering = false, scrubTarget, scrubRequest, scrubTimer, scrubURL;
+let dragging = false, scrubTarget, scrubRequest, scrubTimer, scrubURL;
 const timeAt = (e) => {
   const r = strip.getBoundingClientRect();
   const f = Math.max(0, Math.min(1, (e.clientX - r.left + scroller.scrollLeft) / fullW()));
@@ -557,7 +557,6 @@ function stopScrub() {
   scrubRequest?.abort();
 }
 strip.addEventListener("pointerdown", (e) => {
-  hovering = false;
   dragging = true;
   strip.setPointerCapture(e.pointerId);
   video.pause();
@@ -567,13 +566,11 @@ strip.addEventListener("pointerdown", (e) => {
 });
 strip.addEventListener("pointermove", (e) => {
   if (!dragging && !video.paused) return;     // don't fight playback
-  hovering = !dragging;
   const t = timeAt(e);
   if (dragging) $("#time").value = tc(t);
   preview(t);
 });
 strip.addEventListener("pointerleave", () => {
-  hovering = false;
   if (!dragging) {
     stopScrub();
     scrubImage.hidden = true;
@@ -595,10 +592,14 @@ strip.addEventListener("pointerup", (e) => {
   }
 });
 strip.addEventListener("pointercancel", () => {
-  dragging = hovering = false;
+  dragging = false;
   stopScrub();
   scrubSeek?.abort();
   $("#scrub").hidden = true;
+});
+video.addEventListener("play", () => {
+  stopScrub();
+  scrubImage.hidden = true;
 });
 
 // keys (instant: no animation on keyboard actions). J/K/L shuttle, I/O mark a range, \ plays it.

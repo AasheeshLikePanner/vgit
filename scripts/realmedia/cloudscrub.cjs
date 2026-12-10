@@ -93,6 +93,18 @@ async function bench() {
     console.log(`warm target replaced a stalled request in ${replacement.ms} ms`);
     console.log(summary("cold"));
     console.log(summary("repeat"));
+    await page.mouse.down();
+    const drop = xAt(targets[3]);
+    await page.mouse.move(drop, y, { steps: 8 });
+    const released = performance.now();
+    await page.mouse.up();
+    const dropTime = (drop - rect.x) / rect.width * timeline.duration;
+    await page.waitForFunction(target => {
+      const video = document.querySelector("#video");
+      return video.paused && !video.seeking && video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA &&
+        Math.abs(video.currentTime - target) < 0.14 && document.querySelector("#scrub").hidden;
+    }, dropTime, { timeout: 30000 });
+    console.log(`drag release at ${dropTime.toFixed(3)}s → decoded player frame in ${Math.round(performance.now() - released)} ms`);
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();
