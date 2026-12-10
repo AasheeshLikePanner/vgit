@@ -3,6 +3,8 @@ package play
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
 	"image"
 	"image/jpeg"
 	"math"
@@ -233,3 +235,86 @@ func TestPlaylistAndChanges(t *testing.T) {
 }
 
 func ptr(r tl.Rat) *tl.Rat { return &r }
+
+// Speed, reverse and freeze from OTIO time effects, checked frame by frame:
+// each source frame shows its number as 8 black/white bars, every output frame
+// is decoded, and it must be the frame OTIO defines (media = start + t*speed).
+func TestTimeEffectsFrameExact(t *testing.T) {
+	need(t)
+	d := t.TempDir()
+	src := filepath.Join(d, "bits.mp4")
+	ff(t, "-f", "lavfi", "-i", `color=c=black:s=320x180:r=24:d=5.5,format=gray,geq=lum='255*mod(floor(N/pow(2\,floor(X/40)))\,2)'`,
+		"-c:v", "libx264", "-qp", "0", "-pix_fmt", "yuv420p", src)
+	reg, _ := media.OpenRegistry(filepath.Join(d, "m.json"))
+	px := media.NewProxies(filepath.Join(d, "px"), reg, 2)
+	r := NewRenderer(filepath.Join(d, "cache"), reg, px)
+	r.Background = false
+	id := reg.ID(src)
+	f := func(n int64) tl.Rat { return tl.R(n, 24) }
+	x := tl.New("speed", tl.I(24))
+	x.Media[id] = &tl.Media{ID: id, Rate: tl.I(24)}
+	warp := func(js string) map[string]json.RawMessage {
+		return map[string]json.RawMessage{"otio.effects": json.RawMessage(js)}
+	}
+	add := func(name string, start int64, props map[string]json.RawMessage) {
+		x.Items[tl.ItemID(name)] = &tl.Item{ID: tl.ItemID(name), Kind: tl.KClip, Media: id, In: f(start), Out: f(start + 48), Rate: tl.I(24), Props: props}
+		x.Storyline = append(x.Storyline, tl.ItemID(name))
+	}
+	add("normal", 0, nil)
+	add("half", 10, warp(`[{"OTIO_SCHEMA":"LinearTimeWarp.1","time_scalar":0.5}]`))
+	add("double", 20, warp(`[{"OTIO_SCHEMA":"LinearTimeWarp.1","time_scalar":2}]`))
+	add("reverse", 100, warp(`[{"OTIO_SCHEMA":"LinearTimeWarp.1","time_scalar":-1}]`))
+	add("freeze", 60, warp(`[{"OTIO_SCHEMA":"FreezeFrame.1","time_scalar":0}]`))
+	var want []int
+	for i := 0; i < 48; i++ {
+		want = append(want, i)
+	}
+	for i := 0; i < 48; i++ {
+		want = append(want, 10+i/2)
+	}
+	for i := 0; i < 48; i++ {
+		want = append(want, 20+2*i)
+	}
+	for i := 0; i < 48; i++ {
+		want = append(want, 100-i)
+	}
+	for i := 0; i < 48; i++ {
+		want = append(want, 60)
+	}
+	// render and join exactly as vgit render does
+	list := filepath.Join(d, "list.txt")
+	var b strings.Builder
+	for _, p := range Pieces(x) {
+		out, err := r.Render(context.Background(), p, "ts")
+		if err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintf(&b, "file '%s'\nduration %.6f\n", out, p.Dur.Float())
+	}
+	os.WriteFile(list, []byte(b.String()), 0o644)
+	joined := filepath.Join(d, "out.mp4")
+	ff(t, "-f", "concat", "-safe", "0", "-i", list, "-c", "copy", "-bsf:a", "aac_adtstoasc", joined)
+	got := make([]int, len(want))
+	for bit := 0; bit < 8; bit++ { // each bar: 120 px wide at 960x540
+		out, err := exec.Command("ffprobe", "-v", "error", "-f", "lavfi", "-i",
+			fmt.Sprintf("movie=%s,crop=60:100:%d:100,signalstats", joined, bit*120+30),
+			"-show_entries", "frame_tags=lavfi.signalstats.YAVG", "-of", "csv=p=0").Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := regexp.MustCompile(`(?m)^[\d.]+`).FindAllString(string(out), -1)
+		if len(lines) != len(want) {
+			t.Fatalf("rendered %d frames, want %d", len(lines), len(want))
+		}
+		for i, l := range lines {
+			if v, _ := strconv.ParseFloat(l, 64); v > 128 {
+				got[i] |= 1 << bit
+			}
+		}
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("output frame %d (%s) shows source frame %d, want %d", i, []string{"normal", "half", "double", "reverse", "freeze"}[i/48], got[i], want[i])
+		}
+	}
+}

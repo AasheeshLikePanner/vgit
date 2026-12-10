@@ -46,7 +46,42 @@ type Layer struct {
 	Video bool       `json:"v,omitempty"`
 	Audio bool       `json:"au,omitempty"`
 	Fades []Fade     `json:"f,omitempty"`
+	// Speed is the OTIO time scalar (0 means normal speed, 1); negative plays
+	// backwards. Freeze holds the frame at Src for the whole layer.
+	Speed  float64 `json:"sp,omitempty"`
+	Freeze bool    `json:"fz,omitempty"`
 }
+
+// timeWarp reads an item's OTIO time effects: LinearTimeWarp (a speed;
+// negative plays backwards) and FreezeFrame. As in OTIO, a time effect does
+// not change how long the item lasts on the timeline, only which source
+// frames fill it. Several warps multiply.
+func timeWarp(it *tl.Item) (speed float64, freeze bool) {
+	speed = 1
+	var effs []struct {
+		Schema string   `json:"OTIO_SCHEMA"`
+		Scalar *float64 `json:"time_scalar"`
+	}
+	if b, ok := it.Props["otio.effects"]; ok {
+		json.Unmarshal(b, &effs)
+	}
+	for _, e := range effs {
+		switch strings.SplitN(e.Schema, ".", 2)[0] {
+		case "FreezeFrame":
+			freeze = true
+		case "LinearTimeWarp":
+			if e.Scalar != nil && !math.IsNaN(*e.Scalar) && !math.IsInf(*e.Scalar, 0) {
+				speed *= *e.Scalar
+			}
+		}
+	}
+	if speed == 0 {
+		freeze = true
+	}
+	return speed, freeze
+}
+
+func ratOf(x float64) tl.Rat { return tl.R(int64(math.Round(x*1e6)), 1e6) }
 
 // Fade ramps a layer in or out over [St, St+D) in timeline seconds: picture
 // by alpha (a dissolve over what lies below), sound by gain.
@@ -71,7 +106,7 @@ type Piece struct {
 
 // renderVer is part of every cache key: bump it whenever the output of a
 // render changes for the same piece, so stale cached pieces are never served.
-const renderVer = "6"
+const renderVer = "9"
 
 func (p *Piece) Hash() string {
 	b, _ := json.Marshal(p)
@@ -327,8 +362,15 @@ func Pieces(t *tl.Timeline) []*Piece {
 					fades = append(fades, f)
 				}
 			}
-			pc.Layers = append(pc.Layers, Layer{Media: it.Media, Src: a.in.Add(s.Sub(a.s)).Sub(mediaStart(t.Media[it.Media])),
-				Dur: e.Sub(s), At: s.Sub(p0), Lane: a.lane, Video: v, Audio: au, Fades: fades})
+			L := Layer{Media: it.Media, Dur: e.Sub(s), At: s.Sub(p0), Lane: a.lane, Video: v, Audio: au, Fades: fades}
+			src := a.in.Add(s.Sub(a.s))
+			if sp, fz := timeWarp(it); fz {
+				src, L.Freeze = a.in, true
+			} else if sp != 1 {
+				src, L.Speed = a.in.Add(ratOf(s.Sub(a.s).Float()*sp)), sp
+			}
+			L.Src = src.Sub(mediaStart(t.Media[it.Media]))
+			pc.Layers = append(pc.Layers, L)
 		}
 		out = append(out, pc)
 		p0 = p1
@@ -457,7 +499,8 @@ func (r *Renderer) args(p *Piece, out string, frameOnly bool, probes map[tl.Medi
 		pr := probes[l.Media]
 		if l.Video && (pr == nil || pr.Video) {
 			fsrc := fileTime(l.Src, pr).Float()
-			sc := r.source(l.Media, true, fsrc, l.Dur.Float())
+			need, needDur := l.window(fsrc, srcFrame(pr)) // the stretch of the file this layer reads
+			sc := r.source(l.Media, true, need, needDur)
 			path, still, ok := sc.Path, sc.Still, sc.OK
 			if !ok {
 				// offline media: a dark red slate in its place, never a crash
@@ -465,17 +508,18 @@ func (r *Renderer) args(p *Piece, out string, frameOnly bool, probes map[tl.Medi
 			} else if still {
 				a = append(a, "-stream_loop", "-1", "-t", secs(l.Dur), "-i", path)
 			} else {
-				src := fsrc
+				src := need
 				if h := holdFor(l, pr); h > 0 && pr.Duration-src < 0.1 {
 					src = math.Max(0, pr.Duration-0.1) // past the last frame: start from it so there is one to hold
 				}
-				a = append(a, "-ss", fmt.Sprintf("%.6f", math.Max(0, src-sc.Off)), "-t", secs(l.Dur), "-i", path)
+				a = append(a, "-ss", fmt.Sprintf("%.6f", math.Max(0, src-sc.Off)), "-t", fmt.Sprintf("%.6f", needDur), "-i", path)
 			}
 			fmtOut := "format=yuv420p"
 			norm := ""
 			if !sc.Proxy {
 				norm = pr.Normalize() // proxies are already normalized; originals are not
 			}
+			warp := l.videoWarp(rate)
 			fc := fadeChain(l, p.Start.Add(l.At), true)
 			if hold := holdFor(l, pr); ok && !still && hold > 0 {
 				// the outgoing side of a dissolve ran out of handle: hold its last frame
@@ -487,24 +531,24 @@ func (r *Renderer) args(p *Piece, out string, frameOnly bool, probes map[tl.Medi
 			}
 			if fc != "" {
 				fmtOut = "format=yuva420p"
-				fg = append(fg, fmt.Sprintf("[%d:v]%snull[f%d]", in, fc, li))
+				fg = append(fg, fmt.Sprintf("[%d:v]%s%snull[f%d]", in, warp, fc, li))
 				fg = append(fg, fmt.Sprintf("[f%d]%ssetpts=PTS-STARTPTS+%s/TB,scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:(ow-iw)/2:(oh-ih)/2:color=black@0,%s[v%d]",
 					li, norm, secs(l.At), W, H, W, H, fmtOut, li))
 			} else {
-				fg = append(fg, fmt.Sprintf("[%d:v]%ssetpts=PTS-STARTPTS+%s/TB,scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:(ow-iw)/2:(oh-ih)/2,%s[v%d]",
-					in, norm, secs(l.At), W, H, W, H, fmtOut, li))
+				fg = append(fg, fmt.Sprintf("[%d:v]%s%ssetpts=PTS-STARTPTS+%s/TB,scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:(ow-iw)/2:(oh-ih)/2,%s[v%d]",
+					in, warp, norm, secs(l.At), W, H, W, H, fmtOut, li))
 			}
 			fg = append(fg, fmt.Sprintf("%s[v%d]overlay=eof_action=pass:repeatlast=0[o%d]", vlast, li, li))
 			vlast = fmt.Sprintf("[o%d]", li)
 			in++
 		}
-		if l.Audio && !frameOnly && pr != nil && pr.Audio {
-			asrc := fileTime(l.Src, pr)
-			if sc := r.source(l.Media, false, asrc.Float(), l.Dur.Float()); sc.OK {
+		if l.Audio && !l.Freeze && !frameOnly && pr != nil && pr.Audio { // a frozen picture is silent
+			aneed, aneedDur := l.window(fileTime(l.Src, pr).Float(), srcFrame(pr))
+			if sc := r.source(l.Media, false, aneed, aneedDur); sc.OK {
 				path := sc.Path
 				ms := int64(l.At.Float()*1000 + 0.5)
-				a = append(a, "-ss", fmt.Sprintf("%.6f", math.Max(0, asrc.Float()-sc.Off)), "-t", secs(l.Dur), "-i", path)
-				fg = append(fg, fmt.Sprintf("[%d:a]aresample=48000,aformat=channel_layouts=stereo,%sadelay=%d:all=1[a%d]", in, fadeChain(l, p.Start.Add(l.At), false), ms, li))
+				a = append(a, "-ss", fmt.Sprintf("%.6f", math.Max(0, aneed-sc.Off)), "-t", fmt.Sprintf("%.6f", aneedDur), "-i", path)
+				fg = append(fg, fmt.Sprintf("[%d:a]%saresample=48000,aformat=channel_layouts=stereo,%sadelay=%d:all=1[a%d]", in, l.audioWarp(), fadeChain(l, p.Start.Add(l.At), false), ms, li))
 				audio = append(audio, fmt.Sprintf("[a%d]", li))
 				in++
 			}
@@ -632,7 +676,13 @@ func (r *Renderer) Frame(ctx context.Context, tline *tl.Timeline, at tl.Rat) ([]
 				off := at.Sub(p.Start)
 				if l.At.Cmp(off) <= 0 && off.Less(l.At.Add(l.Dur)) {
 					l2 := l
-					l2.Src = l.Src.Add(off.Sub(l.At))
+					d := off.Sub(l.At)
+					if l.Freeze {
+						d = tl.Rat{}
+					} else if l.Speed != 0 {
+						d = ratOf(d.Float() * l.Speed)
+					}
+					l2.Src = l.Src.Add(d)
 					l2.At = tl.Rat{}
 					l2.Dur = minR(one, l.Dur.Sub(off.Sub(l.At)))
 					pc.Layers = append(pc.Layers, l2)
@@ -842,4 +892,71 @@ func (r *Renderer) Peaks(ctx context.Context, t *tl.Timeline, id tl.ItemID, n in
 	}
 	os.WriteFile(cache, peaks, 0o644)
 	return peaks, nil
+}
+
+// window is the stretch of the file a layer reads, given the file time of its
+// first frame: longer or shorter under a speed change, ending at src when
+// playing backwards, a single frame when frozen.
+func (l Layer) window(src, frame float64) (from, dur float64) {
+	d := l.Dur.Float()
+	switch {
+	case l.Freeze:
+		return src, 0.25
+	case l.Speed < 0: // backwards from the frame at src: include it, stop half a frame after it
+		return math.Max(0, src+d*l.Speed+frame/2), d * -l.Speed
+	case l.Speed != 0:
+		return src, d*l.Speed + frame
+	}
+	return src, d
+}
+
+// srcFrame is one frame of the media, for windows that must include an edge frame.
+func srcFrame(pr *media.Probe) float64 {
+	if pr != nil && pr.Rate.N > 0 && pr.Rate.D > 0 {
+		return 1 / pr.Rate.Float()
+	}
+	return 1.0 / 24
+}
+
+// videoWarp retimes the decoded frames to the layer's length. Output frame at
+// time T shows the source frame on screen at media time start+T*speed. When two
+// source frames land in one output slot the fps filter keeps the later one, so
+// rounding up leaves each slot the earlier, correct frame;
+// the end is padded and trimmed so the layer is exactly its length.
+func (l Layer) videoWarp(rate string) string {
+	pad := fmt.Sprintf("fps=%s:round=up,tpad=stop_mode=clone:stop_duration=0.25,trim=duration=%s,setpts=PTS-STARTPTS,", rate, secs(l.Dur))
+	switch {
+	case l.Freeze:
+		return fmt.Sprintf("trim=end_frame=1,setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop_duration=%s,", secs(l.Dur))
+	case l.Speed < 0:
+		return fmt.Sprintf("reverse,setpts=(PTS-STARTPTS)/%.9g,", -l.Speed) + pad
+	case l.Speed != 0:
+		return fmt.Sprintf("setpts=(PTS-STARTPTS)/%.9g,", l.Speed) + pad
+	}
+	return ""
+}
+
+// audioWarp changes the sound's speed keeping its pitch (atempo accepts 0.5x
+// to 100x per stage, so slow speeds chain stages); backwards is reversed.
+func (l Layer) audioWarp() string {
+	if l.Speed == 0 || l.Speed == 1 {
+		return ""
+	}
+	f := ""
+	if l.Speed < 0 {
+		f = "areverse,"
+	}
+	k := math.Abs(l.Speed)
+	for k < 0.5 {
+		f += "atempo=0.5,"
+		k *= 2
+	}
+	for k > 100 {
+		f += "atempo=100,"
+		k /= 100
+	}
+	if math.Abs(k-1) > 1e-9 {
+		f += fmt.Sprintf("atempo=%.9g,", k)
+	}
+	return f
 }
