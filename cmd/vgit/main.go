@@ -64,6 +64,8 @@ Everything:
   vgit frame [rev] -t 12.5 -o f.jpg one exact frame as a JPEG
   vgit render [rev] -o out.mp4 [-from t -to t]   the whole version (or a range) as one video
   vgit doctor                       check ffmpeg and disk before something fails halfway
+  vgit changed [rev] [-json]        what the editing app still has to render (its grades, effects)
+  vgit attach [rev] app.mov [-from t]   the app's own render of a stretch: plays instead of vgit's
   vgit proxies                      build playback proxies for all footage
   vgit serve [-addr 127.0.0.1:7878] player + API for review tools and agents
   vgit fsck                         verify every version is intact
@@ -208,6 +210,10 @@ func run(cmd string, args []string) error {
 		return cmdMedia(r, fs, asJSON, args)
 	case "preview":
 		return cmdPreview(r, fs, args)
+	case "attach":
+		return cmdAttach(r, fs, args)
+	case "changed":
+		return cmdChanged(r, fs, asJSON, args)
 	case "status":
 		pos := parse(fs, args)
 		f, err := fileArg(r, pos)

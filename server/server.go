@@ -217,21 +217,24 @@ func (s *Server) play(w http.ResponseWriter, r *http.Request) {
 		s.failErr(w, err)
 		return
 	}
-	ps := play.Pieces(t)
-	if string(h) == rev {
-		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-	} else {
-		w.Header().Set("Cache-Control", "no-cache") // a branch name can move
-	}
+	ps := s.R.PlayPieces(t)
+	// the list of pieces can change (an app render attached later); a piece is
+	// immutable only when asked for by its hash (?h=), which names its content
+	w.Header().Set("Cache-Control", "no-cache")
 	if file == "index.m3u8" {
 		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
-		fmt.Fprint(w, play.Playlist(ps, func(i int) string { return strconv.Itoa(i) + ".ts" }))
+		fmt.Fprint(w, play.Playlist(ps, func(i int) string { return strconv.Itoa(i) + ".ts?h=" + ps[i].Hash() }))
 		return
 	}
 	if file == "pieces.json" { // for browser players that append pieces themselves
-		out := make([]spanJSON, len(ps))
+		type pieceJSON struct {
+			Start float64 `json:"start"`
+			End   float64 `json:"end"`
+			Hash  string  `json:"hash"`
+		}
+		out := make([]pieceJSON, len(ps))
 		for i, p := range ps {
-			out[i] = spanJSON{p.Start.Float(), p.Start.Add(p.Dur).Float()}
+			out[i] = pieceJSON{p.Start.Float(), p.Start.Add(p.Dur).Float(), p.Hash()}
 		}
 		send(w, map[string]any{"commit": h, "pieces": out})
 		return
@@ -245,6 +248,9 @@ func (s *Server) play(w http.ResponseWriter, r *http.Request) {
 	if i >= len(ps) {
 		fail(w, http.StatusNotFound, "piece %d past the end (%d pieces)", i, len(ps))
 		return
+	}
+	if r.URL.Query().Get("h") == ps[i].Hash() {
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
 	defer cancel()
@@ -271,7 +277,7 @@ func (s *Server) frame(w http.ResponseWriter, r *http.Request) {
 	}
 	// snap to the frame grid so equal requests share the cache
 	at := tl.I(int64(sec * t.Rate.Float())).Div(t.Rate)
-	b, err := s.Play.Frame(r.Context(), t, at)
+	b, err := s.Play.FrameIn(r.Context(), s.R.PlayPieces(t), t.Rate, at)
 	if err != nil {
 		fail(w, http.StatusNotFound, "%v", err)
 		return

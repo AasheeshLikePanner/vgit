@@ -704,10 +704,15 @@ func (r *Renderer) run(ctx context.Context, p *Piece, out string) error {
 
 // Frame renders the picture at timeline time t as JPEG.
 func (r *Renderer) Frame(ctx context.Context, tline *tl.Timeline, at tl.Rat) ([]byte, error) {
+	return r.FrameIn(ctx, Pieces(tline), tline.Rate, at)
+}
+
+// FrameIn is Frame from pieces already cut (app renders included).
+func (r *Renderer) FrameIn(ctx context.Context, ps []*Piece, rate tl.Rat, at tl.Rat) ([]byte, error) {
 	// a one-frame piece starting at t
-	one := tl.I(1).Div(tline.Rate)
+	one := tl.I(1).Div(rate)
 	var pc *Piece
-	for _, p := range Pieces(tline) {
+	for _, p := range ps {
 		if !at.Less(p.Start) && at.Less(p.Start.Add(p.Dur)) {
 			pc = &Piece{V: 1, Start: at, Dur: one, Rate: p.Rate}
 			for _, l := range p.Layers {

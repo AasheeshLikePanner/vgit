@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -82,7 +83,7 @@ func cmdFrame(r *repo.Repo, fs *flag.FlagSet, args []string) error {
 		return fmt.Errorf("%s is past the end of the cut (%.2fs)", *at, d)
 	}
 	start := time.Now()
-	b, err := newRenderer(r).Frame(context.Background(), t, tl.I(int64(sec*t.Rate.Float())).Div(t.Rate))
+	b, err := newRenderer(r).FrameIn(context.Background(), r.PlayPieces(t), t.Rate, tl.I(int64(sec*t.Rate.Float())).Div(t.Rate))
 	if err != nil {
 		return err
 	}
@@ -125,7 +126,7 @@ func cmdRender(r *repo.Repo, fs *flag.FlagSet, args []string) error {
 		return fmt.Errorf("nothing to render between %.2fs and %.2fs (the cut is %.2fs)", lo, hi, t.Duration().Float())
 	}
 	var ps []*play.Piece
-	for _, p := range play.Pieces(t) {
+	for _, p := range r.PlayPieces(t) { // app renders where there are some
 		if p.Start.Float()+p.Dur.Float() > lo && p.Start.Float() < hi {
 			ps = append(ps, p)
 		}
@@ -467,4 +468,78 @@ func cmdPreview(r *repo.Repo, fs *flag.FlagSet, args []string) error {
 		hi = math.Min(t.Duration().Float(), lo+3)
 	}
 	return cmdRender(r, flag.NewFlagSet("render", flag.ExitOnError), []string{string(h), "-o", out, "-from", fmt.Sprint(lo), "-to", fmt.Sprint(hi)})
+}
+
+// vgit attach [rev] render.mov [-from t] [-app name]: the editing app's own
+// render of a stretch of a version (its grades and effects, which only it can
+// draw). Every piece it fully covers plays and renders from it from now on.
+func cmdAttach(r *repo.Repo, fs *flag.FlagSet, args []string) error {
+	from := fs.String("from", "0", "where the render starts on the version's timeline")
+	app := fs.String("app", "", "which app rendered it (resolve, premiere, ...)")
+	pos := parse(fs, args)
+	rev, file := "HEAD", ""
+	switch len(pos) {
+	case 1:
+		file = pos[0]
+	case 2:
+		rev, file = pos[0], pos[1]
+	default:
+		return errors.New("usage: vgit attach [version] render.mov [-from t] [-app name]")
+	}
+	t, c, err := r.Load(rev)
+	if err != nil {
+		return err
+	}
+	at, err := parseTime(*from, t.Rate)
+	if err != nil {
+		return err
+	}
+	n, err := r.Attach(string(c.Hash), file, tl.R(int64(at*1e6+0.5), 1e6), *app)
+	if err != nil {
+		return err
+	}
+	left := r.Unrendered(t)
+	fmt.Printf("attached %s to %s: %d piece(s) now play from it; %d stretch(es) still have no app render\n", filepath.Base(file), short(c.Hash), n, len(left))
+	return nil
+}
+
+// vgit changed [rev]: the stretches of a version with no app render yet, the
+// least an app plugin has to render (piece-aligned, in timeline seconds).
+func cmdChanged(r *repo.Repo, fs *flag.FlagSet, asJSON *bool, args []string) error {
+	pos := parse(fs, args)
+	rev := "HEAD"
+	if len(pos) > 0 {
+		rev = pos[0]
+	}
+	t, c, err := r.Load(rev)
+	if err != nil {
+		return err
+	}
+	type span struct {
+		From float64 `json:"from"`
+		To   float64 `json:"to"`
+	}
+	var out []span
+	total := 0.0
+	for _, s := range r.Unrendered(t) {
+		out = append(out, span{s[0].Float(), s[1].Float()})
+		total += s[1].Float() - s[0].Float()
+	}
+	outJSON := map[string]any{"commit": c.Hash, "duration": t.Duration().Float(), "to_render": out}
+	(func() {
+		if *asJSON {
+			b, _ := json.MarshalIndent(outJSON, "", "  ")
+			fmt.Println(string(b))
+			return
+		}
+		if len(out) == 0 {
+			fmt.Printf("every piece of %s has an app render\n", short(c.Hash))
+			return
+		}
+		fmt.Printf("%s: %.2fs of %.2fs to render in the editing app\n", short(c.Hash), total, t.Duration().Float())
+		for _, s := range out {
+			fmt.Printf("  %.3f - %.3f\n", s.From, s.To)
+		}
+	})()
+	return nil
 }

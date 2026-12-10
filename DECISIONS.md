@@ -118,3 +118,15 @@ Git for video edits. This answers Cardboard's Hard Problem #10, "Version Control
 **Not yet:** a non-default anchor point, flips, crop, Dynamic Zoom, composite modes other than Normal, pitch/yaw, and color grades (Resolve does not export grades in OTIO; the editing app must render those itself, see PRODUCT.md).
 
 **Rejected:** guessing the units from one sample file. A wrong guess renders confidently wrong pictures, which is worse than rendering none.
+
+## The editing app renders what only it can draw (app renders)
+
+**Decision:** vgit does not imitate app effects. It draws what every app means the same way and that is stored as plain numbers (cuts, layers, placement, speed, fades, volume). For everything else (color grades, plugins, motion graphics, which differ per app and often never leave the app at all; Resolve does not even export its grades in OTIO) the editing app renders, and attaches its render to the version: `vgit attach [version] app.mov -from t`. Playback, `vgit render` and the review UI then play the app's frames for every piece the render covers, and vgit's own render only where there is none yet.
+
+**Why per piece content, not per version:** an app render is filed under the content of each 2-second piece it covers (which clips, which source frames, which settings). A later version with the same piece reuses it with no work. `vgit changed` lists exactly the pieces still without one: after an edit, only the stretch whose frames changed. Trimming the end of a clip changes nothing that still plays, so it asks for nothing. Starting a shot a second later asks for that shot's stretch only.
+
+**How a plugin uses it:** on save, the app's plugin runs `vgit changed -json`, renders those stretches with the app's own engine (Resolve's render queue, Premiere's encoder, Cardboard's renderer) and attaches each one. The version then plays exactly as the editor saw it.
+
+**Measured:** a black-and-white "grade" standing in for the app, on real 4K footage. After attaching, all 408 frames play from the app's render. After the last shot starts a second later, `vgit changed` lists 12.0-16.0 s only, and playback is the app's frames for 0-12 s and vgit's for 12-16 s. Attaching the app's render of those 4 s makes all 384 frames the app's.
+
+**Caching:** a piece's URL carries its hash (`/api/play/<commit>/<i>.mp4?h=...`), so attaching a render never leaves a browser showing the old picture.

@@ -108,7 +108,7 @@ class Player {
         const i0 = this.index(this.v.currentTime);
         for (let i = i0; i < Math.min(i0 + 3, this.pieces.length); i++) {
           if (this.have.has(i)) continue;
-          const r = await fetch(`/api/play/${this.commit}/${i}.mp4`);
+          const r = await fetch(`/api/play/${this.commit}/${i}.mp4?h=${this.pieces[i].hash || ""}`);
           if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `piece ${i}: ${r.status}`);
           const buf = await r.arrayBuffer();
           if (gen !== this.gen) return;

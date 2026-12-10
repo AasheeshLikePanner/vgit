@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -376,5 +377,69 @@ func TestTakeAndUndo(t *testing.T) {
 	}
 	if _, err := r.Take(string(trim), "main", ""); !errors.Is(err, ErrConflicts) {
 		t.Fatalf("a branch with open conflicts must not take more changes: %v", err)
+	}
+}
+
+// The editing app's own render (its grades and effects) attaches to a version
+// and plays instead of vgit's; after an edit only the pieces whose content
+// changed need a new one, the rest keep playing from the app's render.
+func TestAppRenders(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg not installed")
+	}
+	r := newRepo(t)
+	d := t.TempDir()
+	ff := func(args ...string) {
+		t.Helper()
+		if out, err := exec.Command("ffmpeg", append([]string{"-hide_banner", "-loglevel", "error", "-y"}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("ffmpeg: %v %s", err, out)
+		}
+	}
+	src, app := filepath.Join(d, "red.mov"), filepath.Join(d, "app.mov")
+	ff("-f", "lavfi", "-i", "color=c=red:s=320x180:r=24:d=12", "-c:v", "libx264", "-preset", "ultrafast", src)
+	ff("-f", "lavfi", "-i", "color=c=gray:s=320x180:r=24:d=8", "-c:v", "libx264", "-preset", "ultrafast", app) // the app's look
+	id := r.Media.ID(src)
+	x := tl.New("cut", tl.I(24))
+	x.Media[id] = &tl.Media{ID: id, Rate: tl.I(24)}
+	x.Lanes[0] = tl.Lane{Name: "V1", Kind: "Video"}
+	for i, in := range []int64{0, 120} {
+		cid := tl.ItemID(fmt.Sprint("c", i))
+		x.Items[cid] = &tl.Item{ID: cid, Kind: tl.KClip, Media: id, In: f(in), Out: f(in + 96), Rate: tl.I(24)}
+		x.Storyline = append(x.Storyline, cid)
+	}
+	h, err := r.Commit(x, "cut", CommitOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u := r.Unrendered(x); len(u) != 1 || !u[0][0].IsZero() || !u[0][1].Eq(f(192)) {
+		t.Fatalf("before any app render the whole 8 s should be listed: %v", u)
+	}
+	n, err := r.Attach(string(h), app, tl.Rat{}, "test")
+	if err != nil || n != 4 {
+		t.Fatalf("attach: %d pieces, %v", n, err)
+	}
+	if u := r.Unrendered(x); len(u) != 0 {
+		t.Fatalf("all pieces should have an app render: %v", u)
+	}
+	appID := r.Media.ID(app)
+	for _, p := range r.PlayPieces(x) {
+		if len(p.Layers) != 1 || p.Layers[0].Media != appID {
+			t.Fatalf("piece at %v should play from the app render: %+v", p.Start, p.Layers)
+		}
+	}
+	// the second clip starts a second later: only its stretch needs the app again
+	y, _ := x.Apply([]tl.Edit{{Op: "trim", ID: "c1", In: ptr(f(144))}})
+	if _, err := r.Commit(y, "trim", CommitOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	u := r.Unrendered(y)
+	if len(u) != 1 || !u[0][0].Eq(f(96)) || !u[0][1].Eq(f(168)) {
+		t.Fatalf("only the changed clip's stretch (4 s to 7 s) should need rendering: %v", u)
+	}
+	for _, p := range r.PlayPieces(y) {
+		fromApp := p.Layers[0].Media == appID
+		if fromApp != p.Start.Less(f(96)) {
+			t.Fatalf("piece at %v: from app render %v; unchanged pieces keep it, changed ones do not", p.Start, fromApp)
+		}
 	}
 }
