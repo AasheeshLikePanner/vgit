@@ -54,6 +54,7 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("POST /api/apply", s.apply)
 	m.HandleFunc("POST /api/merge", s.merge)
 	m.HandleFunc("POST /api/resolve", s.resolve)
+	m.HandleFunc("GET /api/preview", s.preview)
 	m.HandleFunc("POST /api/branch", s.branch)
 	return s.guard(m)
 }
@@ -298,6 +299,28 @@ func (s *Server) waveform(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Write(b)
+}
+
+// preview: the version as it would be with one conflict decided one way, not
+// decided. Plays like any version; start/end say where the disputed item is.
+func (s *Server) preview(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	h, cf, err := s.R.Preview(revOr(r, "rev", "HEAD"), q.Get("id"), q.Get("choice"))
+	if err != nil {
+		fail(w, http.StatusUnprocessableEntity, "%v", err)
+		return
+	}
+	span := func(rev string) *spanJSON {
+		t, _, err := s.R.Load(rev)
+		if err != nil {
+			return nil
+		}
+		if x, ok := t.Derive()[cf.Item]; ok {
+			return &spanJSON{x.Start.Float(), x.End.Float()}
+		}
+		return nil
+	}
+	send(w, map[string]any{"commit": h, "conflict": cf, "span": span(string(h)), "before": span(revOr(r, "rev", "HEAD"))})
 }
 
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {

@@ -549,3 +549,54 @@ func (r *Repo) Branches() ([]string, map[string]store.Hash, error) {
 	sort.Strings(names)
 	return names, m, err
 }
+
+// Preview answers "what would this version look like if conflict id were
+// decided as choice?" without deciding it. The answer is a commit no branch
+// points at (gc removes it in time), so it plays and renders like any other
+// version. Its time is its parent's, so the same question always gives the
+// same commit and its renders are reused. The other conflicts stay open in it.
+func (r *Repo) Preview(rev, id, choice string) (store.Hash, tl.Conflict, error) {
+	switch choice {
+	case "ours", "theirs", "base":
+	default:
+		return "", tl.Conflict{}, fmt.Errorf("choice must be ours, theirs or base, not %q", choice)
+	}
+	h, err := r.S.ResolveRev(rev)
+	if err != nil {
+		return "", tl.Conflict{}, err
+	}
+	c, err := r.S.ReadCommit(h)
+	if err != nil {
+		return "", tl.Conflict{}, err
+	}
+	t, err := r.S.ReadTree(c.Tree)
+	if err != nil {
+		return "", tl.Conflict{}, err
+	}
+	var cf *tl.Conflict
+	var others []tl.Conflict
+	for i := range c.Conflicts {
+		x := c.Conflicts[i]
+		if cf == nil && (x.ID == id || len(id) >= 4 && strings.HasPrefix(x.ID, id)) {
+			cf = &x
+			continue
+		}
+		others = append(others, x)
+	}
+	if cf == nil {
+		return "", tl.Conflict{}, fmt.Errorf("version %s has no conflict %q (vgit conflicts lists them)", short(h), id)
+	}
+	if err := t.Resolve(*cf, choice); err != nil {
+		return "", *cf, fmt.Errorf("%s alone cannot be chosen for this one: %w (decide the related conflict first)", choice, err)
+	}
+	if err := t.Err(); err != nil {
+		return "", *cf, fmt.Errorf("%s alone cannot be chosen for this one: %w (decide the related conflict first)", choice, err)
+	}
+	tree, err := r.S.WriteTree(t)
+	if err != nil {
+		return "", *cf, err
+	}
+	p, err := r.S.WriteCommit(&store.Commit{Tree: tree, Parents: []store.Hash{h}, Author: "vgit preview", Time: c.Time,
+		Message: fmt.Sprintf("preview: %s for %s", choice, cf.ID), Conflicts: others, Warnings: c.Warnings})
+	return p, *cf, err
+}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -405,4 +406,55 @@ func cmdDoctor() error {
 	}
 	fmt.Println("everything vgit needs is here")
 	return nil
+}
+
+// spanOf is where an item plays in a version (seconds), ok=false if it is not in it.
+func spanOf(r *repo.Repo, rev string, item tl.ItemID) (float64, float64, bool) {
+	t, _, err := r.Load(rev)
+	if err != nil {
+		return 0, 0, false
+	}
+	s, ok := t.Derive()[item]
+	if !ok {
+		return 0, 0, false
+	}
+	return s.Start.Float(), s.End.Float(), true
+}
+
+// vgit preview <conflict> <ours|theirs|base>: render the disputed moment as it
+// would be with that choice, without choosing. Compare the files, then resolve.
+func cmdPreview(r *repo.Repo, fs *flag.FlagSet, args []string) error {
+	rev := fs.String("rev", "HEAD", "version with the conflict")
+	o := fs.String("o", "", "output .mp4 (default preview-<conflict>-<choice>.mp4)")
+	pad := fs.Float64("pad", 1.5, "seconds of context before and after")
+	pos := parse(fs, args)
+	if len(pos) != 2 {
+		return errors.New("usage: vgit preview <conflict-id> <ours|theirs|base> [-o file.mp4]")
+	}
+	h, cf, err := r.Preview(*rev, pos[0], pos[1])
+	if err != nil {
+		return err
+	}
+	a, b, ok := spanOf(r, string(h), cf.Item)
+	where := "where it plays with this choice"
+	if !ok { // the choice removes the item: show where it was
+		if a, b, ok = spanOf(r, *rev, cf.Item); !ok {
+			a, b = 0, 0
+		}
+		where = "it is gone with this choice; this is where it was"
+	}
+	out := *o
+	if out == "" {
+		out = fmt.Sprintf("preview-%s-%s.mp4", cf.ID[:min(8, len(cf.ID))], pos[1])
+	}
+	fmt.Printf("%s %s: %s %s -> preview %s, %.2fs-%.2fs (%s)\n", pos[1], cf.Kind, cf.Item, cf.Field, short(h), a, b, where)
+	t, _, err := r.Load(string(h))
+	if err != nil {
+		return err
+	}
+	lo, hi := math.Max(0, a-*pad), math.Min(t.Duration().Float(), b+*pad)
+	if hi <= lo {
+		hi = math.Min(t.Duration().Float(), lo+3)
+	}
+	return cmdRender(r, flag.NewFlagSet("render", flag.ExitOnError), []string{string(h), "-o", out, "-from", fmt.Sprint(lo), "-to", fmt.Sprint(hi)})
 }

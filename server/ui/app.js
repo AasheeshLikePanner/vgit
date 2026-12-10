@@ -177,7 +177,7 @@ function showMsg(t) {
 
 function tag(t) {
   const e = $("#tag");
-  const set = () => { e.textContent = t || ""; e.classList.toggle("after", t === "AFTER"); e.classList.remove("swap"); };
+  const set = () => { e.textContent = t || ""; e.classList.toggle("after", t === "AFTER" || t === "THEIRS"); e.classList.remove("swap"); };
   if (t && !e.hidden && e.textContent !== t) {   // BEFORE -> AFTER: blur bridges the two states
     e.classList.add("swap");
     setTimeout(set, 110);
@@ -341,8 +341,8 @@ function drawStrip() {
         g.fillText(c.it.name || "", Math.max(x0, 0) + 6, y + 11, Math.max(0, Math.min(x1, vw) - Math.max(x0, 0) - 10));
       }
       g.restore();
-      if (state.changed.has(c.id)) {
-        g.strokeStyle = col("--change"); g.lineWidth = 2;
+      if (state.focus === c.id || state.changed.has(c.id)) {
+        g.strokeStyle = state.focus === c.id ? col("--bad") : col("--change"); g.lineWidth = state.focus === c.id ? 3 : 2;
         g.beginPath(); g.roundRect(x0 + 1, y + 3, cw - 2, ch - 2, 5); g.stroke();
       }
     }
@@ -605,6 +605,7 @@ function conflictRow(cf, items, tip) {
     },
   }, label);
   const sp = state.tl?.spans?.[cf.item];
+  const compare = el("button", { type: "button", class: "primary", onclick: () => compareConflict(cf, compare) }, "▶ Compare both");
   return el("li", {},
     el("span", { class: "what" }, el("span", { class: "kind" }, cf.kind.replace(/_/g, " ")), `${name}: ${what}`),
     el("div", { class: "vals" },
@@ -612,8 +613,41 @@ function conflictRow(cf, items, tip) {
       el("span", {}, "merged in"), el("code", {}, fmtVal(cf.theirs)),
       el("span", {}, "before both"), el("code", {}, fmtVal(cf.base))),
     el("div", { class: "acts" },
-      sp ? el("button", { type: "button", class: "ghost", onclick: () => { player.seek(Math.max(0, sp.start - 1)); video.play(); } }, "▶ Watch") : null,
-      act("ours", "Keep this branch's", "primary"), act("theirs", "Take merged-in"), act("base", "Use original")));
+      compare,
+      act("ours", "Keep this branch's"), act("theirs", "Take merged-in"), act("base", "Use original")));
+}
+
+// Show, don't list: play the disputed moment as it is with this branch's choice,
+// then as it would be with the merged-in one (a preview version, nothing decided),
+// labelled on the picture, the clip outlined on the timeline.
+async function compareConflict(cf, btn) {
+  const li = btn.closest("li");
+  btn.disabled = true;
+  const ask = (choice) => api(`/api/preview?rev=${state.commit}&id=${encodeURIComponent(cf.id)}&choice=${choice}`)
+    .catch((e) => ({ error: e.message }));
+  const [ours, theirs] = await Promise.all([ask("ours"), ask("theirs")]);
+  state.focus = cf.item;
+  const own = state.tl; // the timeline shows the version that is playing
+  try {
+    for (const [label, p] of [["YOURS", ours], ["THEIRS", theirs]]) {
+      if (p.error) { alertIn(li, `${label === "YOURS" ? "Yours" : "Theirs"} cannot be shown on its own: ${p.error}`); continue; }
+      const sp = p.span || p.before || { start: 0, end: 3 };
+      state.tl = await api(`/api/timeline?rev=${p.commit}`).catch(() => own);
+      $("#dur").textContent = `/ ${tc(state.tl.duration)}`;
+      layout();
+      tag(label);
+      await player.range(p.commit, Math.max(0, sp.start - 1.5), sp.end + 1.5);
+    }
+  } finally {
+    state.tl = own;
+    $("#dur").textContent = `/ ${tc(own.duration)}`;
+    layout();
+    tag("");
+    state.focus = null;
+    btn.disabled = false;
+    if (player.commit !== state.commit) await player.load(state.commit, video.currentTime);
+    redraw();
+  }
 }
 
 function alertIn(node, text) {

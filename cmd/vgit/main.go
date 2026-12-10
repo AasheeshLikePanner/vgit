@@ -16,6 +16,7 @@ import (
 	"runtime/debug"
 	"runtime/pprof"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -43,6 +44,7 @@ commit it, branch, merge, and play any version instantly.
   vgit checkout rev [cut.otio] [-force]   write a version out for your editing app
   vgit merge rev [-m msg]           merge into the current branch
   vgit conflicts                    list what needs a decision
+  vgit preview <id> <ours|theirs|base> [-o f.mp4]   render the disputed moment with that choice, without choosing
   vgit resolve <id|all> <ours|theirs|base>
   vgit label name [rev] [-move]     name a version ("v2-client")
   vgit relink dir...                find moved footage by content
@@ -166,6 +168,8 @@ func run(cmd string, args []string) error {
 		return cmdRender(r, fs, args)
 	case "media":
 		return cmdMedia(r, fs, asJSON, args)
+	case "preview":
+		return cmdPreview(r, fs, args)
 	case "status":
 		pos := parse(fs, args)
 		f, err := fileArg(r, pos)
@@ -285,7 +289,7 @@ func run(cmd string, args []string) error {
 					fmt.Printf("  %8s  floating lane %d  %s %s\n", fmtSecs(sp[id].Start), a.Lane, trunc(t.Items[id].Name, 24), id)
 				}
 			}
-			printConflicts(c)
+			printConflicts(r, c)
 		})
 	case "diff":
 		pos := parse(fs, args)
@@ -399,10 +403,11 @@ func run(cmd string, args []string) error {
 			}
 			if len(res.Conflicts) > 0 {
 				fmt.Printf("%d conflicts: the merged cut plays with your side's choices until you decide.\n", len(res.Conflicts))
+				mt, _, _ := r.Load(string(res.Commit))
 				for _, c := range res.Conflicts {
-					fmt.Println("  " + describeConflict(c))
+					fmt.Println("  " + describeConflict(mt, c))
 				}
-				fmt.Println("decide with: vgit resolve <id> ours|theirs|base   (or: vgit resolve all theirs)")
+				fmt.Println("watch a side: vgit preview <id> ours|theirs   decide: vgit resolve <id> ours|theirs|base")
 			}
 		})
 	case "conflicts":
@@ -415,7 +420,7 @@ func run(cmd string, args []string) error {
 			if len(c.Conflicts) == 0 {
 				fmt.Println("no conflicts")
 			}
-			printConflicts(c)
+			printConflicts(r, c)
 		})
 	case "resolve":
 		pos := parse(fs, args)
@@ -721,23 +726,56 @@ func warnOffline(r *repo.Repo, t *tl.Timeline) {
 	}
 }
 
-func printConflicts(c *store.Commit) {
+func printConflicts(r *repo.Repo, c *store.Commit) {
+	var t *tl.Timeline
+	if r != nil {
+		t, _ = r.S.ReadTree(c.Tree)
+	}
 	for _, x := range c.Conflicts {
-		fmt.Println("  " + describeConflict(x))
+		fmt.Println("  " + describeConflict(t, x))
+	}
+	if len(c.Conflicts) > 0 {
+		fmt.Println("  watch a side before choosing: vgit preview <id> ours|theirs|base")
 	}
 	for _, w := range c.Warnings {
 		printWarning(w)
 	}
 }
 
-func describeConflict(c tl.Conflict) string {
+// niceVal shows a conflict value the way an editor reads it: times in seconds.
+func niceVal(raw json.RawMessage) string {
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		if r, err := tl.ParseRat(s); err == nil {
+			return fmt.Sprintf("%.3fs", r.Float())
+		}
+		return trunc(strconv.Quote(s), 30)
+	}
+	if len(raw) == 0 || string(raw) == "null" {
+		return "(none)"
+	}
+	return trunc(string(raw), 30)
+}
+
+var fieldWords = map[string]string{"in": "in point", "out": "out point", "name": "name", "media": "footage", "anchor": "attachment", "rate": "frame rate"}
+
+func describeConflict(t *tl.Timeline, c tl.Conflict) string {
 	id := c.ID
 	if len(id) > 8 {
 		id = id[:8]
 	}
+	item := string(c.Item)
+	if t != nil && t.Items[c.Item] != nil && t.Items[c.Item].Name != "" {
+		item = fmt.Sprintf("%q", t.Items[c.Item].Name)
+	}
+	field := c.Field
+	if w, ok := fieldWords[field]; ok {
+		field = w
+	}
+	c.Item = tl.ItemID(item)
 	switch c.Kind {
 	case "same_cell":
-		return fmt.Sprintf("%s  %s: both changed %s (ours %s, theirs %s)", id, c.Item, c.Field, trunc(string(c.Ours), 30), trunc(string(c.Theirs), 30))
+		return fmt.Sprintf("%s  %s: both changed its %s (yours %s, theirs %s, before both %s)", id, item, field, niceVal(c.Ours), niceVal(c.Theirs), niceVal(c.Base))
 	case "delete_vs_modify":
 		return fmt.Sprintf("%s  %s: deleted on one side, changed on the other", id, c.Item)
 	case "divergent_move":
