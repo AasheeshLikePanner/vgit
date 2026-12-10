@@ -214,7 +214,24 @@ type mediaRow struct {
 
 func cmdMedia(r *repo.Repo, fs *flag.FlagSet, asJSON *bool, args []string) error {
 	rev := fs.String("rev", "HEAD", "version whose footage to list")
+	verify := fs.Bool("verify", false, "hash every byte of each file once (slow) and report files that share an id")
 	parse(fs, args)
+	if *verify {
+		start := time.Now()
+		n, problems := r.Media.VerifyFull(context.Background(), func(p string, size int64) {
+			fmt.Fprintf(os.Stderr, "  hashing %s (%s)\n", filepath.Base(p), human(size))
+		})
+		if err := r.Media.Save(); err != nil {
+			return err
+		}
+		fmt.Printf("checked %d file(s) in %.1fs\n", n, time.Since(start).Seconds())
+		for _, p := range problems {
+			fmt.Println("  PROBLEM:", p)
+		}
+		if len(problems) > 0 {
+			return fmt.Errorf("%d problem(s)", len(problems))
+		}
+	}
 	t, _, err := r.Load(*rev)
 	if err != nil {
 		return err

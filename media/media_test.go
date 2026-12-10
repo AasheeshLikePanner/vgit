@@ -35,7 +35,7 @@ func TestHashIdentityAndCache(t *testing.T) {
 	os.WriteFile(b, []byte("same bytes"), 0o644)
 	r, _ := OpenRegistry(filepath.Join(d, "media.json"))
 	ia, ib := r.ID("file://"+a), r.ID(b)
-	if ia != ib || !strings.HasPrefix(string(ia), "sha256:") {
+	if ia != ib || !strings.HasPrefix(string(ia), "s1:") {
 		t.Fatalf("same content, different ids: %s %s", ia, ib)
 	}
 	if len(r.Entries[ia].Paths) != 2 {
@@ -175,5 +175,49 @@ func TestProbeStillAndSilent(t *testing.T) {
 	os.WriteFile(filepath.Join(d, "junk.mov"), []byte("not video"), 0o644)
 	if _, _, err := px.Ensure(context.Background(), r.ID(filepath.Join(d, "junk.mov"))); err == nil {
 		t.Fatal("junk file produced a proxy")
+	}
+}
+
+// Big files are identified by sampled blocks. A change inside a sampled block
+// changes the id; VerifyFull catches two different files that sampling took for
+// one; a repository with old full-hash ids keeps them.
+func TestSampledIdentity(t *testing.T) {
+	d := t.TempDir()
+	big := make([]byte, 40<<20) // over the 32 MiB whole-file threshold
+	for i := range big {
+		big[i] = byte(i * 7 % 251)
+	}
+	a, b, c := filepath.Join(d, "a.mov"), filepath.Join(d, "b.mov"), filepath.Join(d, "c.mov")
+	os.WriteFile(a, big, 0o644)
+	big2 := append([]byte(nil), big...)
+	big2[0] ^= 1 // inside the first sampled block
+	os.WriteFile(b, big2, 0o644)
+	ia, _, _ := SampleID(a)
+	ib, _, _ := SampleID(b)
+	if ia == ib || !strings.HasPrefix(string(ia), "s1:") {
+		t.Fatalf("a change in a sampled block must change the id: %s %s", ia, ib)
+	}
+	big3 := append([]byte(nil), big...)
+	big3[1<<20+1000] ^= 1 // just after the first 1 MiB block, before the second: between samples
+	os.WriteFile(c, big3, 0o644)
+	ic, _, _ := SampleID(c)
+	if ic != ia {
+		t.Fatalf("a change between samples should not change the sampled id")
+	}
+	r, _ := OpenRegistry(filepath.Join(d, "media.json"))
+	r.ID(a)
+	r.ID(c)
+	n, problems := r.VerifyFull(context.Background(), nil)
+	if n != 2 || len(problems) != 1 || !strings.Contains(problems[0], "share id") {
+		t.Fatalf("collision not reported: checked %d, %v", n, problems)
+	}
+
+	// an old repository: the file was registered under its full sha256 id
+	old, _ := OpenRegistry(filepath.Join(d, "old.json"))
+	full, size, _ := HashFile(a)
+	q, _, _ := QuickHash(a)
+	old.Entries[full] = &Entry{ID: full, Size: size, Quick: q}
+	if got := old.ID(a); got != full {
+		t.Fatalf("old full-hash id not kept: %s want %s", got, full)
 	}
 }

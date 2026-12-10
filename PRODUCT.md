@@ -170,11 +170,16 @@ Rule: **no mocks, no synthetic stand-ins for the thing under test.** Every test 
 - Only the first audio stream of a file is used; cameras that record four mono tracks lose three.
 - Dissolves render; wipes, speed ramps, effects and color do not.
 
-## Open questions (your call)
-1. **Hashing huge files.** A full SHA-256 of a 100 GB file takes minutes the first time. Options: sample-based identity (fast, tiny collision risk we can bound), or full hash in the background with a sampled id first. Decide before we claim "fast on huge footage".
-2. **How far do we go on formats?** EDL/FCPXML is a few days each; AAF is large. Which app do your first users edit in?
-3. **Remote sync model.** Push/pull of metadata only (small, simple) or also a hosted service? This decides how soon "teams" is real.
-4. **Do we ever render effects?** If not, the review UI is honest only for cuts and dissolves; clients will ask about color and titles.
+## Decisions made
+1. **Hashing huge files: sampled id plus a background full check.** New footage is identified by its size plus 32 evenly spaced 1 MiB blocks (`s1:` ids), so a 100 GB file costs a 32 MiB read, not a full pass (a full pass is about 1 minute on an SSD, 15 minutes on a NAS, hours over the internet). `vgit media -verify` and `vgit serve` later hash every byte once and report any two different files that sampling took for one. Old `sha256:` ids keep working.
+2. **Target apps:** DaVinci Resolve, Premiere Pro, Cardboard, After Effects. Order of work: Resolve (native OTIO), Premiere (FCP XML), Cardboard (needs their integration surface), After Effects last (compositions are a different data model, close to Cardboard's hard problem #7).
+3. **Render everything people see.** vgit renders everything the timeline data carries (layers, audio tracks, opacity, transforms, speed, audio levels, transitions, LUT files, basic titles). What only the editing app can draw (its color grades, third-party effects) the app renders itself, for just the ranges the diff says changed, and vgit stores those renders with the version.
+4. **Local first, cloud next, same engine.** Footage in the cloud cannot play instantly from the original: a real 10.9 GB 4K file read over a 7 Mbit/s line took 6 s to probe and 7–9 s per frame. So proxies and 2-second pieces are made next to the footage (your machine locally, a worker next to the bucket in the cloud) and only those small pieces travel. Cloudflare R2 (10 GB free, no download fees) is the first cloud target.
+5. **Conflicts are shown, not listed.** An editor sees both versions of the disputed moment play, with the clip in question highlighted, and picks one with a click.
+
+## Open questions
+1. **Remote sync model.** Push/pull of metadata only (small, simple) or also a hosted service? This decides how soon "teams" is real.
+2. **Cardboard integration.** Their timeline format and plugin surface are not public; we need their docs or a contact.
 
 ## Non-goals
 - A video editor, a transcoder, or a DAM. vgit does not store footage.

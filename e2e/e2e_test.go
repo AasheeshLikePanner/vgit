@@ -146,7 +146,7 @@ func TestEditorAndAgentEndToEnd(t *testing.T) {
 		if it.Anchor != nil && it.Anchor.Lane == -1 && it.Anchor.How != "linked" {
 			t.Fatalf("sync audio %s not linked: %+v", id, it.Anchor)
 		}
-		if !strings.HasPrefix(string(it.Media), "sha256:") {
+		if !strings.HasPrefix(string(it.Media), "s1:") {
 			t.Fatalf("media not content-addressed: %s", it.Media)
 		}
 	}

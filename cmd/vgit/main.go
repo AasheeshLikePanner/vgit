@@ -46,7 +46,7 @@ commit it, branch, merge, and play any version instantly.
   vgit resolve <id|all> <ours|theirs|base>
   vgit label name [rev] [-move]     name a version ("v2-client")
   vgit relink dir...                find moved footage by content
-  vgit media                        footage this version uses: online?, codecs, size, proxies
+  vgit media [-verify]              footage this version uses: online?, codecs, size, proxies
   vgit frame [rev] -t 12.5 -o f.jpg one exact frame as a JPEG
   vgit render [rev] -o out.mp4 [-from t -to t]   the whole version (or a range) as one video
   vgit doctor                       check ffmpeg and disk before something fails halfway
@@ -556,6 +556,14 @@ func run(cmd string, args []string) error {
 		srv := &http.Server{Addr: *addr, Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 		defer stop()
+		go func() { // full hashes in the background: sampled ids get checked without making anyone wait
+			if _, problems := r.Media.VerifyFull(ctx, nil); len(problems) > 0 {
+				for _, p := range problems {
+					fmt.Fprintln(os.Stderr, "vgit: media problem:", p)
+				}
+			}
+			r.Media.Save()
+		}()
 		go func() { // keep the playback cache bounded while serving
 			max, err := parseSize(os.Getenv("VGIT_CACHE_MAX"))
 			if os.Getenv("VGIT_CACHE_MAX") == "" || err != nil {

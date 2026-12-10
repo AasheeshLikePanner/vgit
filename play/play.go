@@ -297,9 +297,19 @@ func Pieces(t *tl.Timeline) []*Piece {
 		}
 		return all[i].id < all[j].id
 	})
+	// a piece is a whole number of frames: 2 s at 23.976 fps is 47.95 frames, and
+	// rounding each piece separately adds a frame every so often (A/V drift)
+	step := PieceLen
+	if t.Rate.N > 0 {
+		n := int64(math.Round(PieceLen.Float() * t.Rate.Float()))
+		if n < 1 {
+			n = 1
+		}
+		step = tl.I(n).Div(t.Rate)
+	}
 	var out []*Piece
 	for i, p0 := 0, (tl.Rat{}); p0.Less(dur); i++ {
-		p1 := p0.Add(PieceLen)
+		p1 := p0.Add(step)
 		if dur.Less(p1) {
 			p1 = dur
 		}
@@ -655,7 +665,13 @@ func (r *Renderer) Frame(ctx context.Context, tline *tl.Timeline, at tl.Rat) ([]
 func Playlist(ps []*Piece, url func(i int) string) string {
 	var b strings.Builder
 	b.WriteString("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-INDEPENDENT-SEGMENTS\n")
-	fmt.Fprintf(&b, "#EXT-X-TARGETDURATION:%d\n#EXT-X-MEDIA-SEQUENCE:0\n", int(PieceLen.Float()+0.999))
+	target := int(PieceLen.Float() + 0.999)
+	for _, p := range ps {
+		if d := int(math.Ceil(p.Dur.Float() - 1e-9)); d > target {
+			target = d
+		}
+	}
+	fmt.Fprintf(&b, "#EXT-X-TARGETDURATION:%d\n#EXT-X-MEDIA-SEQUENCE:0\n", target)
 	for i, p := range ps {
 		fmt.Fprintf(&b, "#EXTINF:%.6f,\n%s\n", p.Dur.Float(), url(i))
 	}
