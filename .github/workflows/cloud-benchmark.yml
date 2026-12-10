@@ -1,0 +1,42 @@
+name: Cloud footage benchmark
+on:
+  workflow_dispatch:
+  push:
+    branches: [codex/cloud-benchmark]
+    paths: [.github/workflows/cloud-benchmark.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  cloud-benchmark:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ffmpeg
+      - name: Run the 4K collaboration benchmark against public S3
+        run: |
+          go build -o "$RUNNER_TEMP/vgit" ./cmd/vgit
+          workdir="$RUNNER_TEMP/cloudlab"
+          VGIT="$RUNNER_TEMP/vgit" scripts/realmedia/cloudlab.sh "$workdir"
+          for output in merged undone; do
+            count=$(ffprobe -v error -count_frames -select_streams v:0 \
+              -show_entries stream=nb_read_frames -of csv=p=0 "$workdir/$output.mp4")
+            echo "$output decoded frames: $count"
+            test "$count" = 324
+          done
+          {
+            echo '## 4K footage from public S3'
+            echo 'GitHub-hosted Ubuntu runner. Runner location is managed by GitHub.'
+            echo
+            echo '```'
+            cat "$workdir/times.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
