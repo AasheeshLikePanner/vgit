@@ -9,8 +9,8 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500&family=Geist+Mono:wght@400;500&family=Instrument+Serif&display=swap">
-<link rel="stylesheet" href="style.css?v=35d355c7">
-<script defer src="demo.js?v=3265cd6f"></script>
+<link rel="stylesheet" href="style.css?v=f5a78d23">
+<script defer src="demo.js?v=3d2c9261"></script>
 </head>
 <body>
 <aside id="side">
@@ -29,12 +29,20 @@
 
 <main id="center">
   <header id="bar">
-    <div>
+    <div class="where">
       <h1 id="title">Tears of Steel</h1>
+      <button type="button" id="refBtn" class="ref" aria-haspopup="menu" aria-expanded="false" popovertarget="refMenu">
+        <span class="dot" id="refDot"></span><span id="refName">main</span>
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
       <p id="subtitle" class="mono muted"></p>
     </div>
-    <button type="button" id="commit" class="primary" aria-describedby="subtitle">Commit merge</button>
+    <div class="actions">
+      <button type="button" id="aboutBtn" class="ghost">About</button>
+      <button type="button" id="action" class="primary">Commit merge</button>
+    </div>
   </header>
+  <div id="refMenu" popover role="menu" aria-label="Branches and versions"></div>
 
   <section id="stage" aria-label="Viewer">
     <div class="screen">
@@ -75,5 +83,14 @@
     <div id="playhead" aria-hidden="true"><span></span></div>
   </div>
 </section>
+<dialog id="about" closedby="any" aria-labelledby="aboutTitle">
+  <h2 id="aboutTitle">A merge you can play</h2>
+  <p>An editor (on <code>main</code>) and an AI agent (on <code>agent/tighten-dialogue</code>) edited the same cut. vgit merged everything they agreed on and stopped at four disagreements. Decide each one by watching and listening, then commit the merge.</p>
+  <p>Every frame and sound here is a vgit render of a real merge: all 16 combinations of choices were resolved and rendered by vgit. The grade is drawn by a stand-in for the editing app and attached with <code>vgit attach</code>, because grades belong to the editing app.</p>
+  <p class="keys"><kbd>Space</kbd> play · <kbd>←</kbd> <kbd>→</kbd> one frame · <kbd>Shift</kbd> + arrow one second · drag the timeline to scrub</p>
+  <p class="credit">Footage: <cite>Tears of Steel</cite> © Blender Foundation, <a href="https://mango.blender.org/">mango.blender.org</a>, <a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>. Trimmed and regraded for this demo.</p>
+  <form method="dialog"><menu><a href="https://github.com/AasheeshLikePanner/vgit#readme">Run vgit yourself</a><button class="primary" autofocus>Got it</button></menu></form>
+</dialog>
+<div id="toast" role="status" aria-live="polite"></div>
 </body>
 </html>

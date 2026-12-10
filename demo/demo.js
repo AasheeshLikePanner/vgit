@@ -92,6 +92,7 @@ async function open(v, { play = false, at } = {}) {
   view = v;
   const t = at ?? front.currentTime ?? 0;
   renderHistory();
+  renderHeader();
   renderDetail();
   renderTimeline();
   setTag(viewLabel(v), v === "editor" ? "main" : v === "agent" ? "agent" : null);
@@ -175,12 +176,61 @@ function renderHistory() {
     list.append(li);
   });
   list.prepend(g);
+}
+
+// ---- header: what you are looking at, and the one thing to do there --------
+const AGENT_COLOR = "#8f82ff";
+const branchOf = v => (v === "agent" ? D.agent_branch : v === "base" ? null : "main");
+function renderHeader() {
   const left = D.conflicts.length - decided();
-  $("#subtitle").textContent = committed ? `merged ${D.agent_branch} · ${D.combos[key()].version}`
-    : `merging ${D.agent_branch} · ${left ? `${left} of ${D.conflicts.length} to decide` : "ready to commit"}`;
-  const b = $("#commit");
-  b.textContent = committed ? "Committed" : "Commit merge";
-  b.disabled = committed;
+  const merged = D.combos[key()].version;
+  const v = D.versions[view];
+  const b = branchOf(view);
+  $("#refName").textContent = b ? mid(b, 28) : "shared cut";
+  $("#refBtn").title = b ?? "Shared cut";
+  $("#refDot").style.background = view === "agent" ? AGENT_COLOR : "#e6e6e6";
+  $("#subtitle").textContent =
+    view === "merge" ? (committed ? `merged · version ${merged}` : `merging ${mid(D.agent_branch, 26)} · ${left ? `${left} of ${D.conflicts.length} to decide` : "ready to commit"}`)
+      : view === "base" ? `the cut both started from · version ${v.version}`
+        : `${v.author} · version ${v.version}${view === "editor" && committed ? " · before the merge" : ""}`;
+  const a = $("#action");
+  // one action per view: commit while merging, start over after, back to the merge elsewhere
+  a.className = view === "merge" && !committed ? "primary" : "";
+  a.textContent = view !== "merge" ? (committed ? "Open the merged cut" : "Back to the merge") : committed ? "Start over" : "Commit merge";
+  // the rail follows the branch you are on
+  document.querySelectorAll("#branches li").forEach(li => li.setAttribute("aria-current", String(li.dataset.branch === b)));
+  const mainSmall = document.querySelector('#branches li[data-branch="main"] small');
+  if (mainSmall) mainSmall.textContent = `${committed ? "editor" : D.versions.editor.author} · ${(committed ? merged : D.versions.editor.version).slice(0, 7)}${committed ? " · merged" : ""}`;
+}
+
+// ---- the switcher: branches and versions in one menu -------------------------
+function renderMenu() {
+  const menu = $("#refMenu");
+  menu.replaceChildren();
+  const item = (label, sub, dot, v, chip, isBranch = false) => {
+    const b = btn("item", "");
+    b.setAttribute("role", "menuitemradio");
+    b.setAttribute("aria-checked", String(view === v));
+    const d = el("span", "dot");
+    d.style.background = dot;
+    const text = el("span", "text");
+    // branch names keep both ends; messages read from the start
+    const l = isBranch ? named("span", "label", label, 40) : el("span", "label", label);
+    if (!isBranch) l.title = label;
+    if (chip) l.append(chip);
+    text.append(l, el("span", "sub", sub));
+    b.append(d, text);
+    b.addEventListener("click", () => { menu.hidePopover(); open(v); });
+    menu.append(b);
+  };
+  menu.append(el("p", "group", "Branches"));
+  item("main", committed ? `merged · ${D.combos[key()].version.slice(0, 7)}` : `${D.versions.editor.author} · ${D.versions.editor.version.slice(0, 7)}`, "#e6e6e6", committed ? "merge" : "editor", null, true);
+  item(D.agent_branch, `${D.versions.agent.author} · ${D.versions.agent.version.slice(0, 7)}`, AGENT_COLOR, "agent", pill("chip-agent", "agent"), true);
+  menu.append(el("p", "group", "Versions"));
+  item(committed ? `Merge ${D.agent_branch}` : "Your merge, in progress", committed ? `on main · ${D.combos[key()].version.slice(0, 7)}` : `${D.conflicts.length - decided()} of ${D.conflicts.length} to decide`, committed ? "#e6e6e6" : "#ff5c5c", "merge");
+  item(D.versions.editor.message, `main · ${D.versions.editor.version.slice(0, 7)}`, "#e6e6e6", "editor");
+  item(D.versions.agent.message, `${mid(D.agent_branch, 24)} · ${D.versions.agent.version.slice(0, 7)}`, AGENT_COLOR, "agent");
+  item(D.versions.base.message, `shared · ${D.versions.base.version.slice(0, 7)}`, "#8a8a8e", "base");
 }
 
 // ---- the panel under the history ------------------------------------------
@@ -213,10 +263,10 @@ function renderDetail() {
   const left = D.conflicts.length - decided();
   const h = el("h3", "clamp", `Merge ${D.agent_branch} into main`);
   h.title = h.textContent;
-  box.append(h, el("p", "sub mono", `editor · ${D.merge}`));
+  box.append(h, el("p", "sub mono", committed ? `editor · version ${D.combos[key()].version} · on main` : `editor · ${D.merge} · not saved yet`));
   const call = el("p", left ? "callout" : "callout done");
   const b = el("b", null, committed ? "Committed." : left ? `${left} decision${left > 1 ? "s" : ""} to make.` : "Every conflict is decided.");
-  call.append(b, document.createTextNode(committed ? ` The merged cut is version ${D.combos[key()].version}.`
+  call.append(b, document.createTextNode(committed ? ` main now points at version ${D.combos[key()].version}, the cut playing above. The editor’s and the agent’s versions stay in the history.`
     : left ? " The cut already plays with main’s side of each until you choose. Compare both plays the same moment on each side."
       : " Commit to save this cut as a version of main."));
   box.append(call);
@@ -226,9 +276,11 @@ function renderDetail() {
     const head = el("div", "head");
     if (picks[c.what]) {
       head.append(pill("chip-good", picks[c.what] === "main" ? "kept main" : "took agent’s"), el("b", null, HEADLINE[c.what]));
-      const undo = btn("ghost undo", "Change");
-      undo.addEventListener("click", () => { delete picks[c.what]; committed = false; open("merge", { at: momentOf(c.what, D.combos[key()]) }); });
-      head.append(undo);
+      if (!committed) {
+        const undo = btn("ghost undo", "Change");
+        undo.addEventListener("click", () => { delete picks[c.what]; open("merge", { at: momentOf(c.what, D.combos[key()]) }); });
+        head.append(undo);
+      }
       card.append(head);
       cards.append(card);
       continue;
@@ -338,9 +390,13 @@ function renderStatic() {
     }
   }
   const branches = $("#branches");
-  for (const [name, v, cur] of [["main", D.versions.editor, true], [D.agent_branch, D.versions.agent, false]]) {
+  for (const [name, v] of [["main", D.versions.editor], [D.agent_branch, D.versions.agent]]) {
     const li = el("li");
-    li.setAttribute("aria-current", String(cur));
+    li.dataset.branch = name;
+    li.tabIndex = 0;
+    const go = () => open(name === "main" ? (committed ? "merge" : "editor") : "agent");
+    li.addEventListener("click", go);
+    li.addEventListener("keydown", e => { if (e.key === "Enter") go(); });
     const n = el("span", "name");
     const dot = el("span", "dot");
     dot.style.background = v.agent ? "#8f82ff" : "#e6e6e6";
@@ -396,15 +452,52 @@ document.addEventListener("keydown", e => {
   if (e.key === "ArrowLeft") { e.preventDefault(); step(e.shiftKey ? -RATE : -1); }
   if (e.key === "ArrowRight") { e.preventDefault(); step(e.shiftKey ? RATE : 1); }
 });
-$("#commit").addEventListener("click", () => {
-  const open1 = D.conflicts.find(c => !picks[c.what]);
-  if (open1) {
-    const call = document.querySelector(".callout");
-    if (call) call.querySelector("b").textContent = `Decide ${D.conflicts.length - decided()} more first.`;
+function toast(text) {
+  const t = $("#toast");
+  t.textContent = text;
+  t.dataset.on = "";
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => delete t.dataset.on, 3600);
+}
+function startOver() {
+  picks = {};
+  committed = false;
+  renderMenu();
+  open("merge", { at: 0 });
+}
+$("#action").addEventListener("click", () => {
+  if (view !== "merge") return open("merge");
+  if (committed) return startOver();
+  const left = D.conflicts.length - decided();
+  if (left) {
+    const first = [...document.querySelectorAll(".card:not(.decided)")][0];
+    first?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    toast(`Decide ${left} more conflict${left > 1 ? "s" : ""} first`);
     return;
   }
   committed = true;
+  renderMenu();
   open("merge", { play: true, at: 0 });
+  toast(`Saved on main as version ${D.combos[key()].version}`);
+});
+$("#aboutBtn").addEventListener("click", () => $("#about").showModal());
+const menu = $("#refMenu");
+menu.addEventListener("beforetoggle", e => {
+  const opening = e.newState === "open";
+  $("#refBtn").setAttribute("aria-expanded", String(opening));
+  if (!opening) return;
+  renderMenu();
+  const r = $("#refBtn").getBoundingClientRect();
+  menu.style.top = `${r.bottom + 6}px`;
+  menu.style.left = `${Math.min(r.left, innerWidth - 336)}px`;
+});
+menu.addEventListener("toggle", e => { if (e.newState === "open") menu.querySelector('[aria-checked="true"]')?.focus(); });
+menu.addEventListener("keydown", e => {
+  if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+  e.preventDefault();
+  const items = [...menu.querySelectorAll(".item")];
+  const i = items.indexOf(document.activeElement);
+  items[(i + (e.key === "ArrowDown" ? 1 : items.length - 1)) % items.length].focus();
 });
 
 // break-ui: worst-case data behind a toggle, on localhost only (never live)
@@ -425,6 +518,7 @@ fetch(worst ? "demo.worst.json" : "demo.json?v=4e65d0db")
     D = d;
     total = Math.max(...Object.values(D.versions).map(lenOf));
     renderStatic();
+    renderMenu();
     open("merge", { at: 0 });
     requestAnimationFrame(tick);
   })
