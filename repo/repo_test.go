@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/AasheeshLikePanner/vgit/otio"
 	"github.com/AasheeshLikePanner/vgit/store"
 	tl "github.com/AasheeshLikePanner/vgit/timeline"
 )
@@ -272,6 +273,78 @@ func TestExportNeverClobbersUnsavedWork(t *testing.T) {
 	}
 }
 
+func TestExportRefusesUnsavedWorkWithUnregisteredMedia(t *testing.T) {
+	r := newRepo(t)
+	if _, err := r.Commit(base(), "assembly", CommitOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	footage := filepath.Join(dir, "new.mov")
+	if err := os.WriteFile(footage, []byte("footage identity is independent of codec"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	edit := base()
+	edit.Media["m"].URL = footage
+	edit.Items["c1"].Name = "unsaved edit"
+	data, err := otio.Export(edit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "cut.otio")
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Export("main", path, false); !errors.Is(err, ErrWouldOverwrite) {
+		t.Fatalf("want overwrite refusal, got %v", err)
+	}
+	if got := mustRead(path); string(got) != string(data) {
+		t.Fatal("checkout changed the unsaved file")
+	}
+	if ids := r.Media.IDs(); len(ids) != 0 {
+		t.Fatalf("overwrite check registered media: %v", ids)
+	}
+}
+
+func TestSaveOTIORejectsBranchAdvanceDuringImport(t *testing.T) {
+	r := newRepo(t)
+	if _, err := r.Commit(base(), "assembly", CommitOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	footage := filepath.Join(dir, "camera.mov")
+	if err := os.WriteFile(footage, []byte("camera contents"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	editor := base()
+	editor.Media["m"].URL = footage
+	data, err := otio.Export(editor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "cut.otio")
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Publish another edit after SaveOTIO has read the branch and imported
+	// the file, at the media registry's cross-process write boundary.
+	var intervening store.Hash
+	r.Media.Lock = func() (func(), error) {
+		changed := base()
+		changed.Items["c1"].Name = "another editor's change"
+		intervening, err = r.Commit(changed, "concurrent edit", CommitOpts{Branch: "main"})
+		if err != nil {
+			return nil, err
+		}
+		return r.S.Lock()
+	}
+	if _, err := r.SaveOTIO(path, "save", SaveOptions{}); !errors.Is(err, store.ErrStale) {
+		t.Fatalf("save should require a retry on the new branch tip: %v", err)
+	}
+	if got := tip(t, r, "main"); intervening == "" || got != intervening {
+		t.Fatalf("the concurrent edit must remain at the branch tip: %s, want %s", got, intervening)
+	}
+}
+
 func mustRead(p string) []byte {
 	b, _ := os.ReadFile(p)
 	return b
@@ -380,9 +453,86 @@ func TestTakeAndUndo(t *testing.T) {
 	}
 }
 
+func TestTakeRejectsUnresolvedSource(t *testing.T) {
+	r := newRepo(t)
+	if _, err := r.Commit(base(), "assembly", CommitOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"alternate", "review"} {
+		if _, err := r.Branch(name, "main"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ours, theirs := base(), base()
+	ours.Items["c2"].Out = f(140)
+	theirs.Items["c2"].Out = f(130)
+	theirs.Items["c3"].Name = "alternate ending"
+	if _, err := r.Commit(ours, "editor trim", CommitOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Commit(theirs, "alternate trim and ending", CommitOpts{Branch: "alternate"}); err != nil {
+		t.Fatal(err)
+	}
+	merged, err := r.Merge("alternate", "main", "")
+	if err != nil || len(merged.Conflicts) != 1 {
+		t.Fatalf("want one open conflict: %+v, %v", merged, err)
+	}
+	before := tip(t, r, "review")
+	if _, err := r.Take(string(merged.Commit), "review", ""); !errors.Is(err, ErrConflicts) {
+		t.Errorf("taking an unresolved version must report open conflicts, got %v", err)
+	}
+	if got := tip(t, r, "review"); got != before {
+		t.Errorf("rejected take moved the destination from %s to %s", before, got)
+	}
+}
+
 // The editing app's own render (its grades and effects) attaches to a version
 // and plays instead of vgit's; after an edit only the pieces whose content
 // changed need a new one, the rest keep playing from the app's render.
+func TestMergeAppRenderState(t *testing.T) {
+	r := newRepo(t)
+	x := base()
+	save := func(branch, state string, cut *tl.Timeline) store.Hash {
+		t.Helper()
+		hash, err := r.Commit(cut, "", CommitOpts{Branch: branch, AppState: &state})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return hash
+	}
+	save("main", "original", x)
+	if _, err := r.Branch("editor", "main"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Branch("alternate", "main"); err != nil {
+		t.Fatal(err)
+	}
+	editor := save("editor", "new grade", x)
+	save("alternate", "another grade", x)
+	cut := x.Clone()
+	cut.Items["c1"].Name = "renamed by agent"
+	save("main", "original", cut)
+	merged, err := r.Merge("editor", "main", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mergedCut, c, err := r.Load(string(merged.Commit))
+	if err != nil || c.RenderState() != "new grade" || mergedCut.Items["c1"].Name != "renamed by agent" {
+		t.Fatalf("merge should keep both changes: %v (%v)", c, err)
+	}
+	if _, err := r.Merge("alternate", "main", ""); err == nil || tip(t, r, "main") != merged.Commit {
+		t.Fatalf("divergent opaque app state must leave the tip alone: %v", err)
+	}
+	undone, err := r.Undo(string(editor), "main", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	undoneCut, c, err := r.Load(string(undone.Commit))
+	if err != nil || c.RenderState() != "original" || undoneCut.Items["c1"].Name != "renamed by agent" {
+		t.Fatalf("undo should restore only the app state: %v (%v)", c, err)
+	}
+}
+
 func TestAppRenders(t *testing.T) {
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("ffmpeg not installed")
@@ -397,7 +547,9 @@ func TestAppRenders(t *testing.T) {
 	}
 	src, app := filepath.Join(d, "red.mov"), filepath.Join(d, "app.mov")
 	ff("-f", "lavfi", "-i", "color=c=red:s=320x180:r=24:d=12", "-c:v", "libx264", "-preset", "ultrafast", src)
-	ff("-f", "lavfi", "-i", "color=c=gray:s=320x180:r=24:d=8", "-c:v", "libx264", "-preset", "ultrafast", app) // the app's look
+	ff("-f", "lavfi", "-i", "color=c=gray:s=320x180:r=24:d=8",
+		"-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-shortest",
+		"-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", app)
 	id := r.Media.ID(src)
 	x := tl.New("cut", tl.I(24))
 	x.Media[id] = &tl.Media{ID: id, Rate: tl.I(24)}
@@ -411,32 +563,50 @@ func TestAppRenders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if u := r.Unrendered(x); len(u) != 1 || !u[0][0].IsZero() || !u[0][1].Eq(f(192)) {
+	c, _ := r.S.ReadCommit(h)
+	if u, err := r.Unrendered(x, c); err != nil || len(u) != 1 || !u[0][0].IsZero() || !u[0][1].Eq(f(192)) {
 		t.Fatalf("before any app render the whole 8 s should be listed: %v", u)
 	}
 	n, err := r.Attach(string(h), app, tl.Rat{}, "test")
 	if err != nil || n != 4 {
 		t.Fatalf("attach: %d pieces, %v", n, err)
 	}
-	if u := r.Unrendered(x); len(u) != 0 {
+	if u, err := r.Unrendered(x, c); err != nil || len(u) != 0 {
 		t.Fatalf("all pieces should have an app render: %v", u)
 	}
-	appID := r.Media.ID(app)
-	for _, p := range r.PlayPieces(x) {
+	archived, err := r.RenderMedia(x, c)
+	if err != nil || len(archived) != 1 {
+		t.Fatalf("render assets: %v (%v)", archived, err)
+	}
+	var appID tl.MediaID
+	for id := range archived {
+		appID = id
+	}
+	pieces, err := r.PlayPieces(x, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range pieces {
 		if len(p.Layers) != 1 || p.Layers[0].Media != appID {
 			t.Fatalf("piece at %v should play from the app render: %+v", p.Start, p.Layers)
 		}
 	}
 	// the second clip starts a second later: only its stretch needs the app again
 	y, _ := x.Apply([]tl.Edit{{Op: "trim", ID: "c1", In: ptr(f(144))}})
-	if _, err := r.Commit(y, "trim", CommitOpts{}); err != nil {
+	yh, err := r.Commit(y, "trim", CommitOpts{})
+	if err != nil {
 		t.Fatal(err)
 	}
-	u := r.Unrendered(y)
-	if len(u) != 1 || !u[0][0].Eq(f(96)) || !u[0][1].Eq(f(168)) {
+	yc, _ := r.S.ReadCommit(yh)
+	u, err := r.Unrendered(y, yc)
+	if err != nil || len(u) != 1 || !u[0][0].Eq(f(96)) || !u[0][1].Eq(f(168)) {
 		t.Fatalf("only the changed clip's stretch (4 s to 7 s) should need rendering: %v", u)
 	}
-	for _, p := range r.PlayPieces(y) {
+	pieces, err = r.PlayPieces(y, yc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range pieces {
 		fromApp := p.Layers[0].Media == appID
 		if fromApp != p.Start.Less(f(96)) {
 			t.Fatalf("piece at %v: from app render %v; unchanged pieces keep it, changed ones do not", p.Start, fromApp)

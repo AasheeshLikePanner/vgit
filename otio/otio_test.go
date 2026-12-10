@@ -173,6 +173,61 @@ func TestDuplicatedClipGetsNewID(t *testing.T) {
 	}
 }
 
+func TestDeletingOneDuplicateKeepsSurvivingClipID(t *testing.T) {
+	x := tl.New("duplicates", tl.I(25))
+	x.Media["path:/camera.mov"] = &tl.Media{ID: "path:/camera.mov", URL: "/camera.mov", Rate: tl.I(25)}
+	for _, id := range []tl.ItemID{"first-clip", "second-clip"} {
+		x.Items[id] = &tl.Item{ID: id, Kind: tl.KClip, Name: string(id), Media: "path:/camera.mov", Out: tl.I(2), Rate: tl.I(25)}
+		x.Storyline = append(x.Storyline, id)
+	}
+	out, err := Export(x)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bare := edit(t, out, func(v map[string]any) {
+		strip(v)
+		track := tracks(v)[0].(map[string]any)
+		track["children"] = kids(track)[1:]
+	})
+	y, err := Import(bare, x, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(y.Storyline) != 1 || y.Storyline[0] != "second-clip" {
+		t.Fatalf("deletion inherited the wrong clip identity: %v", y.Storyline)
+	}
+}
+
+func BenchmarkMatchTrimmedClips(b *testing.B) {
+	const size = 7000
+	prev := tl.New("trimmed cuts", tl.I(25))
+	clips := make([]tl.Item, size)
+	for i := range clips {
+		id := tl.ItemID(fmt.Sprintf("clip-%d", i))
+		start := tl.I(int64(i * 3))
+		clip := &tl.Item{ID: id, Kind: tl.KClip, Media: "one-source", In: start, Out: start.Add(tl.I(2)), Rate: tl.I(25)}
+		prev.Items[id] = clip
+		prev.Storyline = append(prev.Storyline, id)
+		clips[i] = *clip
+		clips[i].In = start.Add(tl.R(1, 25))
+		clips[i].ID = ""
+	}
+	pp := make([]*piece, size)
+	for i := range pp {
+		pp[i] = &piece{it: &clips[i]}
+	}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		for j := range clips {
+			clips[j].ID = ""
+		}
+		assignIDs(pp, prev)
+		if clips[size-1].ID != prev.Storyline[size-1] {
+			b.Fatal("trim lost its clip ID")
+		}
+	}
+}
+
 func TestMovedInAppReanchors(t *testing.T) {
 	x, _ := load(t)
 	out, _ := Export(x)

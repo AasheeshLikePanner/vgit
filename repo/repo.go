@@ -107,13 +107,18 @@ type CommitOpts struct {
 	Branch string // default: current branch
 	// Expect is the commit the caller based its work on. The commit fails
 	// with store.ErrStale if the branch moved since. Empty = current tip.
-	Expect     store.Hash
-	ExpectNone bool // branch must not exist yet
-	AllowEmpty bool
-	Parents    []store.Hash // extra parents (merges)
-	Conflicts  []tl.Conflict
-	Warnings   []tl.SyncWarning
-	keepConf   bool
+	Expect       store.Hash
+	ExpectNone   bool // branch must not exist yet
+	AllowEmpty   bool
+	AppState     *string      // nil inherits the first parent's editor state
+	Parents      []store.Hash // extra parents (merges)
+	Conflicts    []tl.Conflict
+	Warnings     []tl.SyncWarning
+	keepConf     bool
+	renderSource *store.Commit
+	inbound      *integration
+	agent        bool
+	apply        bool
 }
 
 // Commit records t on a branch. With no message one is written from the
@@ -158,7 +163,12 @@ func (r *Repo) Commit(t *tl.Timeline, msg string, o CommitOpts) (store.Hash, err
 	if err != nil {
 		return "", err
 	}
-	if parentC != nil && tree == parentC.Tree && !o.AllowEmpty && len(o.Parents) == 0 {
+	state := parentC.RenderState()
+	if o.AppState != nil {
+		state = *o.AppState
+	}
+	stateChanged := state != parentC.RenderState()
+	if parentC != nil && tree == parentC.Tree && !stateChanged && !o.AllowEmpty && len(o.Parents) == 0 {
 		return "", ErrNothingToCommit
 	}
 	if msg == "" {
@@ -166,6 +176,9 @@ func (r *Repo) Commit(t *tl.Timeline, msg string, o CommitOpts) (store.Hash, err
 			msg = fmt.Sprintf("first commit: %d items, %s", len(t.Items), fmtDur(t.Duration()))
 		} else {
 			msg = tl.Summarize(tl.Diff(parent, t))
+			if stateChanged && tree == parentC.Tree {
+				msg = "change editing app render state"
+			}
 		}
 	}
 	conf := o.Conflicts
@@ -173,7 +186,7 @@ func (r *Repo) Commit(t *tl.Timeline, msg string, o CommitOpts) (store.Hash, err
 		// unresolved conflicts stay listed until resolved
 		conf = stillOpen(parentC.Conflicts, t)
 	}
-	c := &store.Commit{Tree: tree, Author: r.Author, Time: r.Now(), Message: msg, Conflicts: conf, Warnings: o.Warnings}
+	c := &store.Commit{Tree: tree, Agent: o.agent || IsAgentBranch(branch), AppState: &state, Author: r.Author, Time: r.Now(), Message: msg, Conflicts: conf, Warnings: o.Warnings}
 	if expect != "" {
 		c.Parents = append(c.Parents, expect)
 	}
@@ -182,7 +195,10 @@ func (r *Repo) Commit(t *tl.Timeline, msg string, o CommitOpts) (store.Hash, err
 	if err != nil {
 		return "", err
 	}
-	if err := r.S.UpdateRef("heads/"+branch, expect, h); err != nil {
+	if err := r.inheritRenders(c, t, parentC, o.renderSource); err != nil {
+		return "", err
+	}
+	if err := r.publishBranch(branch, expect, h, o.inbound, o.apply); err != nil {
 		return "", err
 	}
 	return h, nil
@@ -216,22 +232,19 @@ func fmtDur(d tl.Rat) string { return fmt.Sprintf("%.2fs", d.Float()) }
 // ReadOTIO imports an .otio file against the current branch (so clip ids
 // survive apps that drop metadata) and registers its media.
 func (r *Repo) ReadOTIO(path string) (*tl.Timeline, error) {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
 	_, _, prev, err := r.Head()
 	if err != nil {
 		return nil, err
 	}
-	base := filepath.Dir(path)
-	t, err := otio.Import(b, prev, func(u string) tl.MediaID {
-		p := media.PathOf(u)
-		if !filepath.IsAbs(p) && !strings.Contains(u, "://") {
-			p = filepath.Join(base, p) // relative paths are relative to the .otio file
-		}
-		return r.Media.ID(p)
-	})
+	return r.readOTIO(path, prev)
+}
+
+func (r *Repo) readOTIO(path string, prev *tl.Timeline) (*tl.Timeline, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	t, err := importOTIO(path, b, prev, r.Media)
 	if err != nil {
 		return nil, err
 	}
@@ -240,13 +253,60 @@ func (r *Repo) ReadOTIO(path string) (*tl.Timeline, error) {
 	return t, r.Media.Save()
 }
 
-// Status compares the editing app's current export with the branch tip.
-func (r *Repo) Status(path string) ([]tl.Change, error) {
-	t, err := r.ReadOTIO(path)
+func importOTIO(path string, b []byte, prev *tl.Timeline, registry *media.Registry) (*tl.Timeline, error) {
+	base := filepath.Dir(path)
+	return otio.Import(b, prev, func(u string) tl.MediaID {
+		p := media.PathOf(u)
+		if !filepath.IsAbs(p) && !strings.Contains(u, "://") {
+			p = filepath.Join(base, p) // relative paths are relative to the .otio file
+		}
+		return registry.ID(p)
+	})
+}
+
+type SaveOptions struct {
+	AllowEmpty bool
+	AppState   *string
+}
+
+type SavedEdit struct {
+	Branch   string
+	Commit   *store.Commit
+	Timeline *tl.Timeline
+}
+
+// SaveOTIO matches clip identities against the same branch version it updates.
+func (r *Repo) SaveOTIO(path, message string, options SaveOptions) (*SavedEdit, error) {
+	branch, base, prev, err := r.Head()
 	if err != nil {
 		return nil, err
 	}
+	t, err := r.readOTIO(path, prev)
+	if err != nil {
+		return nil, err
+	}
+	opts := CommitOpts{Branch: branch, ExpectNone: base == nil, AllowEmpty: options.AllowEmpty, AppState: options.AppState}
+	if base != nil {
+		opts.Expect = base.Hash
+	}
+	h, err := r.Commit(t, message, opts)
+	if err != nil {
+		return nil, err
+	}
+	c, err := r.S.ReadCommit(h)
+	if err != nil {
+		return nil, err
+	}
+	return &SavedEdit{Branch: branch, Commit: c, Timeline: t}, nil
+}
+
+// Status compares the editing app's current export with the branch tip.
+func (r *Repo) Status(path string) ([]tl.Change, error) {
 	_, _, head, err := r.Head()
+	if err != nil {
+		return nil, err
+	}
+	t, err := r.readOTIO(path, head)
 	if err != nil {
 		return nil, err
 	}
@@ -292,10 +352,16 @@ func (r *Repo) Export(rev, path string, force bool) error {
 	}
 	defer unlock()
 	log := r.exports()
-	if cur, err := os.ReadFile(abs); err == nil && !force {
-		h := hashBytes(cur)
-		if h != log[abs] && h != hashBytes(b) && !r.committed(abs) {
-			return fmt.Errorf("%s: %w (commit it first, or use --force to discard those changes)", path, ErrWouldOverwrite)
+	if !force {
+		cur, err := os.ReadFile(abs)
+		switch {
+		case err == nil:
+			h := hashBytes(cur)
+			if h != log[abs] && h != hashBytes(b) && !r.committed(abs, cur) {
+				return fmt.Errorf("%s: %w (commit it first, or use --force to discard those changes)", path, ErrWouldOverwrite)
+			}
+		case !errors.Is(err, os.ErrNotExist):
+			return err
 		}
 	}
 	tmp := abs + ".vgit-tmp"
@@ -313,8 +379,18 @@ func (r *Repo) Export(rev, path string, force bool) error {
 
 // committed reports whether the file's timeline is exactly a version still
 // reachable from a branch or label, i.e. overwriting it loses nothing.
-func (r *Repo) committed(path string) bool {
-	t, err := r.ReadOTIO(path)
+func (r *Repo) committed(path string, data []byte) bool {
+	// Checkout already holds the repository lock. Classifying the existing
+	// file must not save media registrations or take that lock again.
+	registry, err := media.OpenRegistry(r.S.Path("media.json"))
+	if err != nil {
+		return false
+	}
+	_, _, prev, err := r.Head()
+	if err != nil {
+		return false
+	}
+	t, err := importOTIO(path, data, prev, registry)
 	if err != nil {
 		return false
 	}
@@ -434,10 +510,11 @@ func (r *Repo) Merge(rev, branch, msg string) (*MergeResult, error) {
 	if err != nil {
 		return nil, err
 	}
+	inbound := &integration{candidate: tc, base: ours, agentRef: IsAgentBranch(rev)}
 	if ok, err := r.S.IsAncestor(ours, theirs); err != nil {
 		return nil, err
 	} else if ok {
-		if err := r.S.UpdateRef("heads/"+branch, ours, theirs); err != nil {
+		if err := r.publishBranch(branch, ours, theirs, inbound, false); err != nil {
 			return nil, err
 		}
 		return &MergeResult{Commit: theirs, FastForward: true, Changes: tl.Diff(ot, tt)}, nil
@@ -448,14 +525,19 @@ func (r *Repo) Merge(rev, branch, msg string) (*MergeResult, error) {
 	}
 	base := tl.New(ot.Name, ot.Rate)
 	base.Lanes = map[int]tl.Lane{}
+	var bc *store.Commit
 	if bh != "" {
-		bc, err := r.S.ReadCommit(bh)
+		bc, err = r.S.ReadCommit(bh)
 		if err != nil {
 			return nil, err
 		}
 		if base, err = r.S.ReadTree(bc.Tree); err != nil {
 			return nil, err
 		}
+	}
+	state, err := mergeRenderState(bc.RenderState(), oc.RenderState(), tc.RenderState())
+	if err != nil {
+		return nil, err
 	}
 	m := tl.Merge(base, ot, tt)
 	if msg == "" {
@@ -465,7 +547,7 @@ func (r *Repo) Merge(rev, branch, msg string) (*MergeResult, error) {
 		}
 	}
 	h, err := r.Commit(m.T, msg, CommitOpts{Branch: branch, Expect: ours, Parents: []store.Hash{theirs},
-		Conflicts: m.Conflicts, Warnings: m.Warnings, keepConf: true, AllowEmpty: true})
+		Conflicts: m.Conflicts, Warnings: m.Warnings, keepConf: true, AllowEmpty: true, AppState: &state, renderSource: tc, inbound: inbound})
 	if err != nil {
 		return nil, err
 	}
@@ -475,6 +557,11 @@ func (r *Repo) Merge(rev, branch, msg string) (*MergeResult, error) {
 // Resolve settles conflicts on the branch tip ("all" = every one) by taking
 // ours, theirs or base, and commits.
 func (r *Repo) Resolve(branch, id, choice string) (store.Hash, []tl.Conflict, error) {
+	return r.ResolveAt(branch, id, choice, "")
+}
+
+// ResolveAt requires the version the reviewer saw when expect is given.
+func (r *Repo) ResolveAt(branch, id, choice string, expect store.Hash) (store.Hash, []tl.Conflict, error) {
 	if branch == "" {
 		var err error
 		if branch, _, err = r.S.Head(); err != nil {
@@ -484,6 +571,9 @@ func (r *Repo) Resolve(branch, id, choice string) (store.Hash, []tl.Conflict, er
 	tip, err := r.S.Ref("heads/" + branch)
 	if err != nil {
 		return "", nil, err
+	}
+	if expect != "" && tip != expect {
+		return "", nil, fmt.Errorf("the branch moved since you opened this decision: %w", store.ErrStale)
 	}
 	c, err := r.S.ReadCommit(tip)
 	if err != nil {
@@ -532,7 +622,7 @@ func (r *Repo) Apply(branch string, expect store.Hash, edits []tl.Edit, msg stri
 	if err != nil {
 		return "", nil, err
 	}
-	h, err := r.Commit(nt, msg, CommitOpts{Branch: branch, Expect: expect})
+	h, err := r.Commit(nt, msg, CommitOpts{Branch: branch, Expect: expect, agent: true, apply: true})
 	if err != nil {
 		return "", nil, err
 	}
@@ -596,8 +686,13 @@ func (r *Repo) Preview(rev, id, choice string) (store.Hash, tl.Conflict, error) 
 	if err != nil {
 		return "", *cf, err
 	}
-	p, err := r.S.WriteCommit(&store.Commit{Tree: tree, Parents: []store.Hash{h}, Author: "vgit preview", Time: c.Time,
-		Message: fmt.Sprintf("preview: %s for %s", choice, cf.ID), Conflicts: others, Warnings: c.Warnings})
+	state := c.RenderState()
+	preview := &store.Commit{Tree: tree, Parents: []store.Hash{h}, Author: "vgit preview", Time: c.Time, AppState: &state,
+		Message: fmt.Sprintf("preview: %s for %s", choice, cf.ID), Conflicts: others, Warnings: c.Warnings}
+	p, err := r.S.WriteCommit(preview)
+	if err == nil {
+		err = r.inheritRenders(preview, t, c)
+	}
 	return p, *cf, err
 }
 
@@ -651,6 +746,9 @@ func (r *Repo) applyChange(rev, branch, msg string, undo bool) (*MergeResult, er
 		return nil, fmt.Errorf("%s has %d %w: resolve them first", branch, len(tc.Conflicts), ErrConflicts)
 	}
 	if !undo {
+		if len(c.Conflicts) > 0 {
+			return nil, fmt.Errorf("source version %s has %d %w: resolve them on the source branch first", short(h), len(c.Conflicts), ErrConflicts)
+		}
 		if ok, err := r.S.IsAncestor(h, tip); err != nil {
 			return nil, err
 		} else if ok {
@@ -674,12 +772,20 @@ func (r *Repo) applyChange(rev, branch, msg string, undo bool) (*MergeResult, er
 		return nil, err
 	}
 	base, theirs := before, after
+	baseState, theirState := pc.RenderState(), c.RenderState()
+	renderSource := c
 	if undo {
 		base, theirs = after, before
+		baseState, theirState = theirState, baseState
+		renderSource = pc
+	}
+	state, err := mergeRenderState(baseState, tc.RenderState(), theirState)
+	if err != nil {
+		return nil, err
 	}
 	m := tl.Merge(base, ours, theirs)
 	ch := tl.Diff(ours, m.T)
-	if len(ch) == 0 && len(m.Conflicts) == 0 {
+	if len(ch) == 0 && len(m.Conflicts) == 0 && state == tc.RenderState() {
 		if undo {
 			return nil, fmt.Errorf("%s already has none of what %s changed: nothing to undo", branch, short(h))
 		}
@@ -691,9 +797,32 @@ func (r *Repo) applyChange(rev, branch, msg string, undo bool) (*MergeResult, er
 			msg += fmt.Sprintf(" (%d conflicts)", n)
 		}
 	}
-	nh, err := r.Commit(m.T, msg, CommitOpts{Branch: branch, Expect: tip, Conflicts: m.Conflicts, Warnings: m.Warnings, keepConf: true, AllowEmpty: true})
+	var inbound *integration
+	agent := false
+	if !undo {
+		inbound = &integration{candidate: c, base: pc.Hash, agentRef: IsAgentBranch(rev)}
+		agent, err = r.S.IntroducesAgentEdit(pc.Hash, c.Hash)
+		if err != nil {
+			return nil, err
+		}
+		agent = agent || inbound.agentRef
+	}
+	nh, err := r.Commit(m.T, msg, CommitOpts{Branch: branch, Expect: tip, Conflicts: m.Conflicts, Warnings: m.Warnings, keepConf: true, AllowEmpty: true, AppState: &state, renderSource: renderSource, inbound: inbound, agent: agent})
 	if err != nil {
 		return nil, err
 	}
 	return &MergeResult{Commit: nh, Conflicts: m.Conflicts, Warnings: m.Warnings, Changes: ch}, nil
+}
+
+// Native state is opaque, so only a one-sided change or agreement can merge
+// without asking the editor to reconcile the native settings.
+func mergeRenderState(base, ours, theirs string) (string, error) {
+	switch {
+	case ours == theirs || theirs == base:
+		return ours, nil
+	case ours == base:
+		return theirs, nil
+	default:
+		return "", errors.New("both sides changed the editing app render state; reconcile the native settings in the editing app")
+	}
 }

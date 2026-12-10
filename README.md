@@ -16,6 +16,7 @@ vgit preview 7287 theirs      # render a conflict's moment with their choice, wi
 vgit render -from 10 -to 20   # any version (or a range of it) as one .mp4, frame-exact
 vgit frame -t 01:00:12:05     # one exact frame as a JPEG
 vgit media                    # footage: online?, codecs, audio streams, proxies
+vgit verify                   # check the current version's footage and attached renders
 vgit doctor                   # ffmpeg, encoders and disk space, before anything fails halfway
 ```
 
@@ -34,6 +35,47 @@ vgit doctor                   # ffmpeg, encoders and disk space, before anything
 - **Instant playback with no export.** Each version is cut into 2 s pieces, each rendered on demand by one ffmpeg graph from all-intra 540p proxies and cached by content. Two versions that share a stretch of edit share its pieces. Offline footage plays from its proxy, or as a red slate. Dissolves render, with an audio crossfade; when a clip runs out of handle, its last frame is held. Footage with a start timecode (01:00:00:00, drop-frame too) plays from the right frame, whether or not the app wrote an `available_range`.
 - **Exact time at any frame rate.** 23.976, 29.97, 59.94, 47.952, 44.1/48/96 kHz, and odd rates like 7.3 fps all round-trip exactly. Times that aren't whole frames are kept on a 1/705,600,000 s grid, so sums can't overflow.
 - **Disk stays bounded.** `vgit gc` caps the playback cache (least recently watched first), drops proxies no version uses, and prunes unreachable data older than a grace period (14 days by default, 10 minutes minimum, so it can never race a commit). `vgit serve` keeps its cache under `VGIT_CACHE_MAX` (default 10 GB).
+
+For effects the editing app owns, save with `vgit save -app-state <fingerprint>`, use `vgit changed <commit> -json` to plan the renders, then attach them with `vgit attach <commit> render.mov -from <seconds>`. The fingerprint comes from the editing app and must change when native rendering settings change outside OTIO. Each version keeps a copy of its attachments in the repository, deduplicated by checksum. Once `attach` succeeds, you can move or delete the exported file. `vgit fsck` checks the saved bytes, and `vgit gc` can reclaim unused renders after the grace period. Attachments saved by older versions of vgit can be archived by attaching the same export again.
+
+Use `vgit show` to find a clip ID. `vgit log --item <id>` shows when changes to that clip entered the branch. `vgit blame <id>` traces the latest change back through a merge when one of its parents already contains it. Add `--stat` to `vgit status` or `vgit diff` for a summary, and `-json` for structured output.
+
+Open **Review version** in the browser to leave a note at the playhead, jump to a note, approve the displayed playback, or copy a link to the version and frame. A link opens that saved version even if the branch has moved. Approval becomes outdated when the playback pieces change. Notes and approval decisions travel with the version when checkouts sync. The link requires access to a vgit server with that history, and reviewer names come from the server's `VGIT_AUTHOR` setting.
+
+## Share a project
+
+Use a shared repository folder on a filesystem that supports exclusive locks and atomic renames. The shared repository can be a clone and needs no separate server.
+
+```bash
+vgit clone /shared/project my-project
+cd my-project
+vgit relink /my/media
+vgit checkout HEAD cut.otio
+vgit push /shared/project my-branch
+vgit pull /shared/project teammate-branch -into incoming/teammate
+vgit bring incoming/teammate
+```
+
+A push or pull refuses to replace divergent history. Pull into a new branch to review and merge it. Clone brings all branches and labels. Use `push <folder> <name> -label` or `pull <folder> <name> -label` to transfer a label later. Sync copies saved history and archived app renders. It leaves camera originals, media registrations, working exports, and caches in their original checkout.
+
+## Connect an editing agent
+
+Add a local stdio server in your MCP client's configuration. Use the absolute paths to the vgit binary and project.
+
+```json
+{
+  "mcpServers": {
+    "vgit": {
+      "command": "/path/to/vgit",
+      "args": ["mcp", "-repo", "/path/to/project"]
+    }
+  }
+}
+```
+
+An agent can read versions, compare them, preview a frame, and propose edits on an `agent/` branch. Each edit batch takes the full hash the agent read. If the branch has moved, the tool returns `stale` and the agent must reread before trying again.
+
+To require approval, run `vgit policy -agent-approval=true` in the repository. On an opted-in checkout, merge, take, and incoming branch transfers into editor branches check for current playback approval when agent changes would enter. The MCP server cannot approve or merge. Clone preserves the policy, while push and pull leave the destination policy in place. This is a local workflow rule for editors and agents using vgit commands. It does not isolate processes or users with write access to the repository files.
 
 ## Measured
 
@@ -89,7 +131,7 @@ The server is localhost-only by default. It rejects foreign `Host` headers and n
 ## Build
 
 ```bash
-go build -o vgit ./cmd/vgit    # needs Go 1.22+, and ffmpeg/ffprobe for proxies and playback
+go build -o vgit ./cmd/vgit    # needs Go 1.25.4+, and ffmpeg/ffprobe for proxies and playback
 ```
 
 `RESEARCH.md` holds the design notes and prior art.

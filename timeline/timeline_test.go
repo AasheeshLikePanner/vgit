@@ -276,10 +276,63 @@ func TestMergeDeleteVsModify(t *testing.T) {
 	if err := res.Err(); err != nil {
 		t.Fatal(err)
 	}
+	for _, result := range []*MergeResult{r, Merge(base, mod, del)} {
+		restored := result.T.Clone()
+		if err := restored.Resolve(result.Conflicts[0], "base"); err != nil {
+			t.Fatal(err)
+		}
+		if !Equal(restored, base) {
+			t.Fatal("the original choice must restore the original clip and its position")
+		}
+	}
 	// delete on one side, untouched on the other: clean delete
 	m := clean(t, Merge(base, del, base))
 	if m.Items["c2"] != nil {
 		t.Fatal("delete lost")
+	}
+}
+
+func TestResolveDeleteKeepsNewAnchoredEdit(t *testing.T) {
+	base := story(24, 24, 24)
+	sfx := &Item{ID: "sfx", Kind: KClip, Media: base.Items["c2"].Media, In: f(0), Out: f(3), Rate: I(24),
+		Anchor: &Anchor{Parent: "c2", Offset: base.Items["c2"].In.Add(f(3)), Lane: -1}}
+	ours := ok(base.Apply([]Edit{{Op: "rename", ID: "c2", Name: "new name"}, {Op: "insert", Item: sfx}}))
+	theirs := ok(base.Apply([]Edit{{Op: "delete", ID: "c2"}}))
+	r := Merge(base, ours, theirs)
+	if len(r.Conflicts) != 1 || r.Conflicts[0].Kind != "delete_vs_modify" {
+		t.Fatalf("want a conflict on the shot: %+v", r.Conflicts)
+	}
+	before := r.T.Derive()["sfx"].Start
+	if err := r.T.Resolve(r.Conflicts[0], "theirs"); err != nil {
+		t.Fatal(err)
+	}
+	if r.T.Items["c2"] != nil {
+		t.Fatal("the shot should be deleted")
+	}
+	if it := r.T.Items["sfx"]; it == nil || it.Anchor.Parent != "" || !r.T.Derive()["sfx"].Start.Eq(before) {
+		t.Fatal("the independently added sound effect should stay at its prior time")
+	}
+}
+
+func TestMergeDeleteVersusMove(t *testing.T) {
+	base := story(24, 24, 24, 24)
+	deleted := ok(base.Apply([]Edit{{Op: "delete", ID: "c4"}}))
+	moved := ok(base.Apply([]Edit{{Op: "move", ID: "c4", After: ""}}))
+	for _, sides := range []struct {
+		left, right *Timeline
+		moveChoice  string
+	}{{deleted, moved, "theirs"}, {moved, deleted, "ours"}} {
+		result := Merge(base, sides.left, sides.right)
+		if len(result.Conflicts) != 1 || result.Conflicts[0].Item != "c4" {
+			t.Fatalf("expected a delete/move decision: %+v", result.Conflicts)
+		}
+		original := result.T.Clone()
+		if err := original.Resolve(result.Conflicts[0], "base"); err != nil || !Equal(original, base) {
+			t.Fatalf("original clip position was not restored: %v (%v)", original.Storyline, err)
+		}
+		if err := result.T.Resolve(result.Conflicts[0], sides.moveChoice); err != nil || !Equal(result.T, moved) {
+			t.Fatalf("the moved clip was not kept in its new position: %v (%v)", result.T.Storyline, err)
+		}
 	}
 }
 

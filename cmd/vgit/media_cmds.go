@@ -83,7 +83,11 @@ func cmdFrame(r *repo.Repo, fs *flag.FlagSet, args []string) error {
 		return fmt.Errorf("%s is past the end of the cut (%.2fs)", *at, d)
 	}
 	start := time.Now()
-	b, err := newRenderer(r).FrameIn(context.Background(), r.PlayPieces(t), t.Rate, tl.I(int64(sec*t.Rate.Float())).Div(t.Rate))
+	pieces, err := r.PlayPieces(t, c)
+	if err != nil {
+		return err
+	}
+	b, err := newRenderer(r).FrameIn(context.Background(), pieces, t.Rate, tl.I(int64(sec*t.Rate.Float())).Div(t.Rate))
 	if err != nil {
 		return err
 	}
@@ -126,7 +130,11 @@ func cmdRender(r *repo.Repo, fs *flag.FlagSet, args []string) error {
 		return fmt.Errorf("nothing to render between %.2fs and %.2fs (the cut is %.2fs)", lo, hi, t.Duration().Float())
 	}
 	var ps []*play.Piece
-	for _, p := range r.PlayPieces(t) { // app renders where there are some
+	pieces, err := r.PlayPieces(t, c)
+	if err != nil {
+		return err
+	}
+	for _, p := range pieces {
 		if p.Start.Float()+p.Dur.Float() > lo && p.Start.Float() < hi {
 			ps = append(ps, p)
 		}
@@ -217,6 +225,72 @@ type mediaRow struct {
 	ProxyV  int64        `json:"proxy_video,omitempty"`
 	ProxyA  int64        `json:"proxy_audio,omitempty"`
 	Problem string       `json:"problem,omitempty"`
+}
+
+// cmdVerify checks the original media, rather than relying on cached probes or
+// proxies: it is intended for preflight checks and automated workflows.
+func cmdVerify(r *repo.Repo, fs *flag.FlagSet, asJSON *bool, args []string) error {
+	pos := parse(fs, args)
+	if len(pos) > 1 {
+		return errors.New("verify takes at most one version")
+	}
+	rev := "HEAD"
+	if len(pos) == 1 {
+		rev = pos[0]
+	}
+	t, c, err := r.Load(rev)
+	if err != nil {
+		return err
+	}
+	used := map[tl.MediaID]int{}
+	for _, item := range t.Items {
+		if item.Media != "" {
+			used[item.Media]++
+		}
+	}
+	renders, err := r.RenderMedia(t, c)
+	if err != nil {
+		return err
+	}
+	for id, count := range renders {
+		used[id] += count
+	}
+	ids := make([]tl.MediaID, 0, len(used))
+	for id := range used {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	rows := make([]mediaRow, 0, len(ids))
+	problems := 0
+	for _, id := range ids {
+		row := mediaRow{ID: string(id), Used: used[id]}
+		path, err := r.Media.Locate(id)
+		if err == nil {
+			row.Online, row.File = true, path
+			row.Probe, err = media.ProbeFile(context.Background(), path)
+		} else if m := t.Media[id]; m != nil {
+			row.File = m.URL
+		}
+		if err != nil {
+			row.Problem = err.Error()
+			problems++
+		}
+		rows = append(rows, row)
+	}
+	out(*asJSON, rows, func() {
+		for _, row := range rows {
+			if row.Problem != "" {
+				fmt.Printf("PROBLEM %s %s: %s\n", row.ID, row.File, row.Problem)
+			} else {
+				fmt.Printf("OK %s %s\n", row.ID, row.File)
+			}
+		}
+		fmt.Printf("checked %d media file(s); %d problem(s)\n", len(rows), problems)
+	})
+	if problems > 0 {
+		return fmt.Errorf("%d media file(s) unavailable or unreadable", problems)
+	}
+	return nil
 }
 
 func cmdMedia(r *repo.Repo, fs *flag.FlagSet, asJSON *bool, args []string) error {
@@ -494,11 +568,15 @@ func cmdAttach(r *repo.Repo, fs *flag.FlagSet, args []string) error {
 	if err != nil {
 		return err
 	}
-	n, err := r.Attach(string(c.Hash), file, tl.R(int64(at*1e6+0.5), 1e6), *app)
+	fromFrame := tl.I(int64(math.Round(at * t.Rate.Float()))).Div(t.Rate)
+	n, err := r.Attach(string(c.Hash), file, fromFrame, *app)
 	if err != nil {
 		return err
 	}
-	left := r.Unrendered(t)
+	left, err := r.Unrendered(t, c)
+	if err != nil {
+		return err
+	}
 	fmt.Printf("attached %s to %s: %d piece(s) now play from it; %d stretch(es) still have no app render\n", filepath.Base(file), short(c.Hash), n, len(left))
 	return nil
 }
@@ -519,9 +597,13 @@ func cmdChanged(r *repo.Repo, fs *flag.FlagSet, asJSON *bool, args []string) err
 		From float64 `json:"from"`
 		To   float64 `json:"to"`
 	}
-	var out []span
+	out := []span{}
 	total := 0.0
-	for _, s := range r.Unrendered(t) {
+	unrendered, err := r.Unrendered(t, c)
+	if err != nil {
+		return err
+	}
+	for _, s := range unrendered {
 		out = append(out, span{s[0].Float(), s[1].Float()})
 		total += s[1].Float() - s[0].Float()
 	}

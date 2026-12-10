@@ -57,7 +57,7 @@ Each problem is something real people hit, why the usual tools fail at it, and w
 ### 5. AI agents need a safe way to edit
 - **Today:** an agent that edits a project file directly can destroy it; there is nothing to review.
 - **vgit:** `vgit apply -branch b -expect <commit>` takes JSON edits against the version the agent *saw*. If anyone moved the branch, it refuses with a distinct exit code (3) so the agent re-reads and retries. 20 racing agents: 1 wins, 19 are told to retry.
-- **Status:** built (CLI and HTTP). Not yet: an MCP server so agents discover the tools themselves, approvals before an agent's branch can merge.
+- **Status:** built through the CLI, HTTP, and MCP stdio. Agent approval is an opt-in repository policy tied to the current playback.
 
 ### 6. Footage is huge and must never be copied per version
 - **Today:** Git LFS keeps a full copy per version (100 versions of a 500 MB file is about 50 GB); DVC slows down as it checksums.
@@ -116,29 +116,29 @@ Each problem is something real people hit, why the usual tools fail at it, and w
 | Crash-safe store, locks, `fsck`, `gc` | built |
 | OTIO read/write, unknown fields preserved | built |
 | Agent edits (`apply`, optimistic concurrency) | built |
-| Revert, cherry-pick, rebase | **not yet** |
-| Blame (who last changed this clip) and per-clip history | **not yet** |
+| Revert and cherry-pick (Undo and Take) | built |
+| Rebase | **not yet** |
+| Blame (who last changed this clip) and per-clip history | built |
 | Other formats: EDL, FCPXML, AAF | **not yet** |
 | Audio levels, effects, color in the model and the diff | **not yet** |
 
 ### The CLI (what we focus on now)
 Built: `init status commit log show diff branch switch checkout merge conflicts resolve label relink proxies serve fsck gc apply` and, new: **`media`**, **`frame`**, **`render`**, **`doctor`**.
 
+`vgit verify` checks footage and archived app renders. `vgit clone`, `push`, and `pull` transfer timeline objects, refs, and archived app renders through shared repository folders. Push and pull only advance branches when the destination history is already part of the source. To merge diverged work, receive it into a separate branch. Original footage stays local and can be relinked by content.
+
+The CLI also has `vgit blame <id>`, `vgit log --item <id>`, and `--stat` for status and diff.
+
 Planned (small, high value):
-- `vgit revert <rev>` and `vgit cherry-pick <rev>`: the two commands people reach for first.
-- `vgit blame [item]` and `vgit log --item <id>`: history of one clip.
-- `vgit status` and `vgit diff` with `--stat` and sorted summaries for long edits.
 - `vgit render --preset` (size, codec) and a progress bar on a terminal.
-- `vgit verify <rev>`: every referenced media is online and readable, with a list of problems, exit code for CI.
-- `vgit clone`, `push`, `pull` between machines. Only metadata moves; footage is found by hash with `relink`.
 
 ### Review (the second product surface)
 Built: review UI in the binary (play, scrub, history, diff, play-the-change, merge, conflict decisions).
-Next: comments anchored to version and time, approvals, a share link that opens a version at a time.
+Review version adds frame notes, approval of a specific playback state, and links that open an exact version and frame. Review activity travels through shared-folder sync.
 
 ### Agents
 Built: `apply` with optimistic concurrency, JSON output on every read command.
-Next: an MCP server (tools: read version, diff, apply edits, play frame); policy ("agent branches need a human approval to merge").
+MCP supports reading versions, comparing changes, viewing frames, and editing proposal branches. The optional review policy checks approval when agent work enters an editor branch.
 
 ## The real-media lab (how we test)
 
@@ -184,7 +184,7 @@ Rule: **no mocks, no synthetic stand-ins for the thing under test.** Every test 
 5. **Conflicts are shown, not listed.** An editor sees both versions of the disputed moment play, with the clip in question highlighted, and picks one with a click.
 
 ## Open questions
-1. **Remote sync model.** Push/pull of metadata only (small, simple) or also a hosted service? This decides how soon "teams" is real.
+1. **Hosted transport.** Shared folders support the clone, push, and pull workflow. A hosted service and access controls are still open.
 2. **Cardboard integration.** Their timeline format and plugin surface are not public; we need their docs or a contact.
 
 ## Non-goals
@@ -196,10 +196,10 @@ Rule: **no mocks, no synthetic stand-ins for the thing under test.** Every test 
 ## Order of work
 
 1. **Now: harden the CLI on real media** (this document's lab). Finish: multi-audio-track support, ranged-render accuracy, a Go end-to-end test that runs the lab and checks pixels, durations and frame counts, `vgit verify`.
-2. **Next: finish the history commands** (`revert`, `cherry-pick`, `blame`, `log --item`) so the CLI stands on its own.
+2. **History commands.** Undo, Take, clip history, and blame are implemented.
 3. **Then: formats and fidelity** (EDL/FCPXML, audio levels in the model and diff).
-4. **Then: review and agents** (anchored comments, approvals, MCP server).
-5. **Then: remotes** (`clone/push/pull`).
+4. **Review and agents.** Frame notes, approval, and version links are implemented. MCP and the opt-in agent merge policy are implemented.
+5. **Remote collaboration.** Shared-folder sync is implemented. A hosted transport is still open.
 
 ## How to judge a change against this file
 Ask: *does it make a version play faster, show more exactly what changed, merge more safely, work with more apps, or lose less when something goes wrong?* If not, it is not on the path to the north star.

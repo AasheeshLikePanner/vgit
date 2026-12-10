@@ -115,15 +115,6 @@ func fieldsOf(items ...*Item) []string {
 	return append(fs, ks...)
 }
 
-func (t *Timeline) name(id ItemID) string {
-	if it := t.Items[id]; it != nil {
-		if it.Name != "" {
-			return it.Name
-		}
-	}
-	return string(id)
-}
-
 // lisKeep returns the base-members of seq that form a longest chain in base
 // order. Everything else in seq (that is also in base) was moved.
 func lisKeep(seq []ItemID, basePos map[ItemID]int) map[ItemID]bool {
@@ -176,56 +167,31 @@ func posMap(s []ItemID) map[ItemID]int {
 	return m
 }
 
-// Diff lists the editorial operations that turn a into b, in timeline order.
-func Diff(a, b *Timeline) []Change {
-	var out []Change
-	sa, sb := a.Derive(), b.Derive()
-	bpos := posMap(a.Storyline)
+// StorylineMoves identifies reordered items without treating ripple, insertions
+// or deletions as moves.
+func StorylineMoves(before, after []ItemID) map[ItemID]bool {
+	bpos := posMap(before)
 	moved := map[ItemID]bool{}
-	keep := lisKeep(b.Storyline, bpos)
-	for _, id := range b.Storyline {
+	keep := lisKeep(after, bpos)
+	for _, id := range after {
 		if _, ok := bpos[id]; ok && !keep[id] {
 			moved[id] = true
 		}
 	}
-	for _, id := range b.SortedIDs() {
-		nb := b.Items[id]
-		na := a.Items[id]
-		if na == nil {
-			out = append(out, Change{Kind: "insert", Item: id, Name: b.name(id), Ripple: nb.Dur(), At: sb[id].Start})
-			continue
-		}
-		for _, f := range fieldsOf(na, nb) {
-			o, n := cell(na, f), cell(nb, f)
-			if bytes.Equal(o, n) {
-				continue
-			}
-			c := Change{Item: id, Name: b.name(id), Field: f, Old: o, New: n, At: sb[id].Start}
-			switch {
-			case f == "in":
-				c.Kind = "trim_in"
-				c.Ripple = nb.Dur().Sub(na.Dur())
-			case f == "out":
-				c.Kind = "trim_out"
-				c.Ripple = nb.Dur().Sub(na.Dur())
-			case f == "name":
-				c.Kind = "rename"
-			case f == "anchor":
-				c.Kind = "anchor"
-			case f == "media":
-				c.Kind = "media_swap"
-			default:
-				c.Kind = "set"
-			}
-			out = append(out, c)
-		}
-		if moved[id] {
-			out = append(out, Change{Kind: "move", Item: id, Name: b.name(id), At: sb[id].Start})
-		}
+	return moved
+}
+
+// Diff lists the editorial operations that turn a into b, in timeline order.
+func Diff(a, b *Timeline) []Change {
+	var out []Change
+	sa, sb := a.Derive(), b.Derive()
+	moved := StorylineMoves(a.Storyline, b.Storyline)
+	for id, nb := range b.Items {
+		out = append(out, ItemChanges(id, a.Items[id], nb, moved[id], sb[id].Start)...)
 	}
-	for _, id := range a.SortedIDs() {
+	for id, na := range a.Items {
 		if b.Items[id] == nil {
-			out = append(out, Change{Kind: "delete", Item: id, Name: a.name(id), Ripple: a.Items[id].Dur().Neg(), At: sa[id].Start})
+			out = append(out, ItemChanges(id, na, nil, false, sa[id].Start)...)
 		}
 	}
 	sort.SliceStable(out, func(i, j int) bool {
@@ -235,6 +201,67 @@ func Diff(a, b *Timeline) []Change {
 		return out[i].Item < out[j].Item
 	})
 	return out
+}
+
+// ItemChanges compares one clip using the same change descriptions as Diff.
+func ItemChanges(id ItemID, before, after *Item, moved bool, at Rat) []Change {
+	name := string(id)
+	item := after
+	if item == nil {
+		item = before
+	}
+	if item == nil {
+		return nil
+	}
+	if item.Name != "" {
+		name = item.Name
+	}
+	if before == nil {
+		return []Change{{Kind: "insert", Item: id, Name: name, Ripple: storylineDuration(after), At: at}}
+	}
+	if after == nil {
+		return []Change{{Kind: "delete", Item: id, Name: name, Ripple: storylineDuration(before).Neg(), At: at}}
+	}
+	var out []Change
+	for _, f := range fieldsOf(before, after) {
+		o, n := cell(before, f), cell(after, f)
+		if bytes.Equal(o, n) {
+			continue
+		}
+		c := Change{Item: id, Name: name, Field: f, Old: o, New: n, At: at}
+		switch f {
+		case "in":
+			c.Kind = "trim_in"
+			if before.Anchor == nil && after.Anchor == nil && before.Kind == after.Kind && after.Kind != KTransition {
+				c.Ripple = before.In.Sub(after.In)
+			}
+		case "out":
+			c.Kind = "trim_out"
+			if before.Anchor == nil && after.Anchor == nil && before.Kind == after.Kind && after.Kind != KTransition {
+				c.Ripple = after.Out.Sub(before.Out)
+			}
+		case "name":
+			c.Kind = "rename"
+		case "anchor":
+			c.Kind = "anchor"
+		case "media":
+			c.Kind = "media_swap"
+		default:
+			c.Kind = "set"
+		}
+		out = append(out, c)
+	}
+	if moved {
+		out = append(out, Change{Kind: "move", Item: id, Name: name, At: at})
+	}
+	return out
+}
+
+func storylineDuration(it *Item) Rat {
+	if it.Anchor != nil {
+		return Rat{}
+	}
+	return it.Dur()
 }
 
 func secs(r Rat) string {
@@ -250,6 +277,8 @@ func (c Change) Describe() string {
 		rip = fmt.Sprintf(", everything after rippled %s", secs(c.Ripple))
 	}
 	switch c.Kind {
+	case "app_state":
+		return "changed editing app render settings"
 	case "insert":
 		return fmt.Sprintf("added %s at %.2fs", c.Name, c.At.Float())
 	case "delete":
@@ -270,30 +299,46 @@ func (c Change) Describe() string {
 	return fmt.Sprintf("changed %s on %s", strings.TrimPrefix(c.Field, "props."), c.Name)
 }
 
+// ChangeStats counts editorial operations and their net effect on the
+// storyline duration. Attached layers do not add to the ripple total.
+type ChangeStats struct {
+	Items      int            `json:"items"`
+	Operations int            `json:"operations"`
+	Kinds      map[string]int `json:"kinds"`
+	Ripple     Rat            `json:"ripple"`
+}
+
+func Stats(cs []Change) ChangeStats {
+	stats := ChangeStats{Operations: len(cs), Kinds: make(map[string]int)}
+	items := map[ItemID]bool{}
+	for _, c := range cs {
+		stats.Kinds[c.Kind]++
+		stats.Ripple = stats.Ripple.Add(c.Ripple)
+		if c.Item != "" {
+			items[c.Item] = true
+		}
+	}
+	stats.Items = len(items)
+	return stats
+}
+
 // Summarize is the automatic commit message: counts by kind plus net ripple.
 func Summarize(cs []Change) string {
 	if len(cs) == 0 {
 		return "no changes"
 	}
-	counts := map[string]int{}
-	net := Rat{}
-	for _, c := range cs {
-		counts[c.Kind]++
-		if c.Kind == "insert" || c.Kind == "delete" || c.Kind == "trim_in" || c.Kind == "trim_out" {
-			net = net.Add(c.Ripple)
-		}
-	}
+	stats := Stats(cs)
 	label := map[string]string{"insert": "added", "delete": "removed", "trim_in": "trimmed in", "trim_out": "trimmed out",
-		"move": "moved", "set": "changed", "rename": "renamed", "anchor": "re-anchored", "media_swap": "swapped media"}
+		"move": "moved", "set": "changed", "rename": "renamed", "anchor": "re-anchored", "media_swap": "swapped media", "app_state": "changed app render state"}
 	var parts []string
-	for _, k := range []string{"insert", "delete", "trim_in", "trim_out", "move", "set", "rename", "anchor", "media_swap"} {
-		if n := counts[k]; n > 0 {
+	for _, k := range []string{"insert", "delete", "trim_in", "trim_out", "move", "set", "rename", "anchor", "media_swap", "app_state"} {
+		if n := stats.Kinds[k]; n > 0 {
 			parts = append(parts, fmt.Sprintf("%s %d", label[k], n))
 		}
 	}
 	s := strings.Join(parts, ", ")
-	if !net.IsZero() {
-		s += fmt.Sprintf(" (net %s)", secs(net))
+	if !stats.Ripple.IsZero() {
+		s += fmt.Sprintf(" (net %s)", secs(stats.Ripple))
 	}
 	return s
 }

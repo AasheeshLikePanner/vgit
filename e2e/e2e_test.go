@@ -105,6 +105,144 @@ func timeline(tracks ...map[string]any) []byte {
 	return b
 }
 
+func TestVerifyMedia(t *testing.T) {
+	dir := t.TempDir()
+	s := sh{t, dir}
+	file := filepath.Join(dir, "clip.mp4")
+	ff(t, "-f", "lavfi", "-i", "color=c=red:s=64x64:r=25:d=1", "-c:v", "libx264", file)
+	if err := os.WriteFile(filepath.Join(dir, "cut.otio"), timeline(track("V1", "Video", clip("clip", "clip.mp4", 0, 25))), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s.vgit("init", "cut.otio")
+	s.vgit("commit")
+	var rows []struct {
+		Online  bool   `json:"online"`
+		Problem string `json:"problem"`
+	}
+	if err := json.Unmarshal([]byte(s.vgit("verify", "HEAD", "-json")), &rows); err != nil || len(rows) != 1 || !rows[0].Online || rows[0].Problem != "" {
+		t.Fatalf("valid footage: %+v, %v", rows, err)
+	}
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := s.try("verify"); err == nil || !strings.Contains(out, "PROBLEM") {
+		t.Fatalf("missing footage must fail: %s (%v)", out, err)
+	}
+}
+
+func TestAppRenderVersionHistory(t *testing.T) {
+	dir := t.TempDir()
+	s := sh{t, dir}
+	ff(t, "-f", "lavfi", "-i", "color=c=red:s=64x64:r=25:d=2",
+		"-f", "lavfi", "-i", "sine=frequency=529:duration=2", "-c:v", "libx264", "-c:a", "aac", filepath.Join(dir, "red.mp4"))
+	for _, color := range []string{"blue", "green"} {
+		ff(t, "-f", "lavfi", "-i", "color=c="+color+":s=64x64:r=25:d=2", "-c:v", "libx264", filepath.Join(dir, color+".mp4"))
+	}
+	if err := os.WriteFile(filepath.Join(dir, "cut.otio"), timeline(track("V1", "Video", clip("clip", "red.mp4", 0, 50))), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s.vgit("init", "cut.otio")
+	s.vgit("save", "-app-state", "first-grade")
+	r, err := repo.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := r.S.ResolveRev("HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(server.New(r, 2).Handler())
+	defer srv.Close()
+	get := func(path string, status int) []byte {
+		t.Helper()
+		req, err := http.NewRequest("GET", srv.URL+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Host = "localhost"
+		res, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		body, err := io.ReadAll(res.Body)
+		if err != nil || res.StatusCode != status {
+			t.Fatalf("GET %s: got %d, want %d: %s (%v)", path, res.StatusCode, status, body, err)
+		}
+		return body
+	}
+	pieceURL := "/api/play/" + string(first)
+	var manifest struct{ Pieces []struct{ Hash string } }
+	if err := json.Unmarshal(get(pieceURL+"/pieces.json", 200), &manifest); err != nil || len(manifest.Pieces) != 1 {
+		t.Fatalf("manifest: %+v (%v)", manifest, err)
+	}
+	pending, err := r.Review(string(first))
+	if err != nil || pending.CanApprove {
+		t.Fatalf("review must wait for the native render: %+v (%v)", pending, err)
+	}
+	if _, err := r.RecordReview(string(first), repo.ReviewChange{Kind: "approve", Expect: pending.Fingerprint}); err == nil {
+		t.Fatal("the fallback render was accepted as the final native render")
+	}
+	s.vgit("attach", "blue.mp4")
+	ready, err := r.Review(string(first))
+	if err != nil || !ready.CanApprove {
+		t.Fatalf("attached render should make the version eligible for review: %+v (%v)", ready, err)
+	}
+	if _, err := r.RecordReview(string(first), repo.ReviewChange{Kind: "approve", Expect: ready.Fingerprint}); err != nil {
+		t.Fatal(err)
+	}
+	get(pieceURL+"/0.mp4?h="+manifest.Pieces[0].Hash, http.StatusConflict)
+	mixed := filepath.Join(dir, "graded-with-mix.mp4")
+	s.vgit("render", "-o", mixed)
+	levels, err := exec.Command("ffmpeg", "-hide_banner", "-i", mixed, "-vn", "-af", "volumedetect", "-f", "null", "-").CombinedOutput()
+	if err != nil {
+		t.Fatalf("read delivered audio: %v %s", err, levels)
+	}
+	match := regexp.MustCompile(`max_volume: (-?[0-9.]+) dB`).FindSubmatch(levels)
+	if len(match) != 2 {
+		t.Fatalf("missing peak level: %s", levels)
+	}
+	if peak, err := strconv.ParseFloat(string(match[1]), 64); err != nil || peak < -35 {
+		t.Fatalf("a picture-only grade silenced the timeline mix: %s dB (%v)", match[1], err)
+	}
+
+	s.vgit("save", "-app-state", "second-grade")
+	second, err := r.S.ResolveRev("HEAD")
+	if err != nil || second == first {
+		t.Fatalf("grade-only save: %s (%v)", second, err)
+	}
+	if out := s.vgit("changed", "-json"); !strings.Contains(out, `"to": 2`) {
+		t.Fatal(out)
+	}
+	if out := s.vgit("diff", "-json"); !strings.Contains(out, `"kind": "app_state"`) {
+		t.Fatal(out)
+	}
+	if body := get("/api/diff?a="+string(first)+"&b="+string(second), 200); !bytes.Contains(body, []byte(`"before"`)) {
+		t.Fatalf("missing review range: %s", body)
+	}
+	s.vgit("attach", "green.mp4")
+	if out, err := s.try("attach", "red.mp4"); err == nil || !strings.Contains(out, "already has an app render") {
+		t.Fatalf("replacement: %s (%v)", out, err)
+	}
+	for _, name := range []string{"blue.mp4", "green.mp4"} {
+		if err := os.Remove(filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.vgit("gc", "-cache", "0B")
+	s.vgit("fsck")
+	for _, want := range []struct{ rev, color string }{{string(first), "blue"}, {string(second), "green"}} {
+		img, err := jpeg.Decode(bytes.NewReader(get("/api/frame/"+want.rev+"?t=1", 200)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		red, green, blue, _ := img.At(img.Bounds().Dx()/2, img.Bounds().Dy()/2).RGBA()
+		if want.color == "blue" && (blue <= red || blue <= green) || want.color == "green" && (green <= blue || green <= red) {
+			t.Fatalf("%s should be %s: %d/%d/%d", want.rev, want.color, red, green, blue)
+		}
+	}
+}
+
 func TestEditorAndAgentEndToEnd(t *testing.T) {
 	dir := t.TempDir()
 	s := sh{t, dir}

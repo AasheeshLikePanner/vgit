@@ -131,6 +131,7 @@ func Merge(base, ours, theirs *Timeline) *MergeResult {
 	}
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i] < sorted[j] })
 
+	var movesO, movesT map[ItemID]bool
 	for _, id := range sorted {
 		bi, oi, ti := base.Items[id], ours.Items[id], theirs.Items[id]
 		switch {
@@ -144,13 +145,27 @@ func Merge(base, ours, theirs *Timeline) *MergeResult {
 		case bi == nil:
 			out.Items[id] = mergeItem(m, &Item{ID: id}, oi, ti)
 		case oi == nil:
-			if !bytes.Equal(Canon(bi), Canon(ti)) {
-				m.add("delete_vs_modify", id, "", nil, []byte("null"),
+			if movesT == nil {
+				movesT = StorylineMoves(base.Storyline, theirs.Storyline)
+			}
+			field := ""
+			if movesT[id] {
+				field = "position"
+			}
+			if field != "" || !bytes.Equal(Canon(bi), Canon(ti)) {
+				m.add("delete_vs_modify", id, field, Canon(itemWithPos{bi, predInStoryline(base, id)}), []byte("null"),
 					Canon(itemWithPos{ti, predInStoryline(theirs, id)}))
 			}
 		case ti == nil:
-			if !bytes.Equal(Canon(bi), Canon(oi)) {
-				m.add("delete_vs_modify", id, "", nil,
+			if movesO == nil {
+				movesO = StorylineMoves(base.Storyline, ours.Storyline)
+			}
+			field := ""
+			if movesO[id] {
+				field = "position"
+			}
+			if field != "" || !bytes.Equal(Canon(bi), Canon(oi)) {
+				m.add("delete_vs_modify", id, field, Canon(itemWithPos{bi, predInStoryline(base, id)}),
 					Canon(itemWithPos{oi, predInStoryline(ours, id)}), []byte("null"))
 				out.Items[id] = oi.Clone() // ours kept the modified item
 			}
@@ -591,21 +606,19 @@ func (t *Timeline) resolve(c Conflict, choice string) error {
 		return nil
 	case "delete_vs_modify":
 		if string(v) == "null" {
-			if _, err := t.Apply2([]Edit{{Op: "delete", ID: c.Item}}); err != nil {
-				return nil // already gone
-			}
+			delete(t.Items, c.Item) // reconcile detaches surviving children at their prior positions
 			return nil
 		}
 		var p itemWithPos
 		if err := json.Unmarshal(v, &p); err != nil {
 			return err
 		}
-		if t.Items[c.Item] != nil {
-			t.Items[c.Item] = p.Item
-			return nil
-		}
+		present := t.Items[c.Item] != nil
 		t.Items[c.Item] = p.Item
-		if p.Item.Anchor == nil {
+		if p.Item.Anchor == nil && (!present || c.Field == "position" && choice == "base") {
+			if at := indexOf(t.Storyline, c.Item); at >= 0 {
+				t.Storyline = append(t.Storyline[:at], t.Storyline[at+1:]...)
+			}
 			i := 0
 			if p.After != "" {
 				i = indexOf(t.Storyline, p.After) + 1

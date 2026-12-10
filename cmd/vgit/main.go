@@ -47,8 +47,10 @@ Everything:
 
   vgit init [cut.otio]              start a repo (and remember the file you export)
   vgit status [cut.otio]            what changed since the last commit
-  vgit commit [cut.otio] [-m msg]   save a version (message written for you if empty)
+  vgit commit [cut.otio] [-m msg] [-app-state fingerprint]   save a version
   vgit log [rev] [-n N]             history
+  vgit log [version] --item <id>   see the versions that changed a clip
+  vgit blame <id> [version]        see who last changed a clip
   vgit show [rev]                   one version: clips, conflicts, warnings
   vgit diff [a] [b]                 what changed between versions (default: HEAD~1 HEAD)
   vgit branch [name [from]] | -d name
@@ -60,13 +62,19 @@ Everything:
   vgit resolve <id|all> <ours|theirs|base>
   vgit label name [rev] [-move]     name a version ("v2-client")
   vgit relink dir...                find moved footage by content
+  vgit clone <folder> <new-folder>  copy a repository's history and app renders
+  vgit push <folder> [branch]       send a branch to a shared repository
+  vgit pull <folder> [branch] [-into branch]   receive a branch without overwriting divergent history
   vgit media [-verify]              footage this version uses: online?, codecs, size, proxies
+  vgit verify [rev] [-json]         check that a version's footage is online and readable
   vgit frame [rev] -t 12.5 -o f.jpg one exact frame as a JPEG
   vgit render [rev] -o out.mp4 [-from t -to t]   the whole version (or a range) as one video
   vgit doctor                       check ffmpeg and disk before something fails halfway
   vgit changed [rev] [-json]        what the editing app still has to render (its grades, effects)
   vgit attach [rev] app.mov [-from t]   the app's own render of a stretch: plays instead of vgit's
   vgit proxies                      build playback proxies for all footage
+  vgit mcp [-repo folder]           serve editing tools over MCP stdio
+  vgit policy [-agent-approval=true|false]   show or change the review policy
   vgit serve [-addr 127.0.0.1:7878] player + API for review tools and agents
   vgit fsck                         verify every version is intact
   vgit gc [-cache 10GB] [-grace 336h] free disk: cache, unused proxies, old unreachable data
@@ -194,20 +202,40 @@ func run(cmd string, args []string) error {
 		fmt.Println("initialized empty vgit repository in", r.S.Path())
 		return nil
 	}
+	if cmd == "clone" {
+		return cmdClone(fs, args)
+	}
 	if cmd == "doctor" {
 		return cmdDoctor()
+	}
+	if cmd == "mcp" {
+		dir := fs.String("repo", ".", "project directory")
+		if len(parse(fs, args)) != 0 {
+			return errors.New("usage: vgit mcp [-repo folder]")
+		}
+		r, err := repo.Open(*dir)
+		if err != nil {
+			return err
+		}
+		return cmdMCP(r)
 	}
 	r, err := repo.Open(".")
 	if err != nil {
 		return err
 	}
 	switch cmd {
+	case "policy":
+		return cmdPolicy(r, fs, asJSON, args)
+	case "push", "pull":
+		return cmdTransfer(r, fs, args, cmd == "push")
 	case "frame":
 		return cmdFrame(r, fs, args)
 	case "render":
 		return cmdRender(r, fs, args)
 	case "media":
 		return cmdMedia(r, fs, asJSON, args)
+	case "verify":
+		return cmdVerify(r, fs, asJSON, args)
 	case "preview":
 		return cmdPreview(r, fs, args)
 	case "attach":
@@ -215,6 +243,7 @@ func run(cmd string, args []string) error {
 	case "changed":
 		return cmdChanged(r, fs, asJSON, args)
 	case "status":
+		stat := fs.Bool("stat", false, "show summary without the individual changes")
 		pos := parse(fs, args)
 		f, err := fileArg(r, pos)
 		if err != nil {
@@ -225,7 +254,11 @@ func run(cmd string, args []string) error {
 			return err
 		}
 		b, c, _, _ := r.Head()
-		out(*asJSON, map[string]any{"branch": b, "changes": ch}, func() {
+		result := map[string]any{"branch": b, "changes": ch}
+		if *stat {
+			result = map[string]any{"branch": b, "stats": tl.Stats(ch)}
+		}
+		out(*asJSON, result, func() {
 			fmt.Printf("on branch %s\n", b)
 			if c != nil && len(c.Conflicts) > 0 {
 				fmt.Printf("%d unresolved conflicts (vgit conflicts)\n", len(c.Conflicts))
@@ -235,36 +268,56 @@ func run(cmd string, args []string) error {
 				return
 			}
 			fmt.Printf("%s\n", tl.Summarize(ch))
+			if *stat {
+				return
+			}
 			for _, x := range ch {
 				fmt.Println("  " + x.Describe())
 			}
 		})
 	case "commit":
 		msg := fs.String("m", "", "message")
+		fs.String("app-state", "", "editor-provided fingerprint of native render settings")
 		allowEmpty := fs.Bool("allow-empty", false, "commit even if nothing changed")
 		pos := parse(fs, args)
 		f, err := fileArg(r, pos)
 		if err != nil {
 			return err
 		}
-		t, err := r.ReadOTIO(f)
+		opts := repo.SaveOptions{AllowEmpty: *allowEmpty}
+		fs.Visit(func(f *flag.Flag) {
+			if f.Name == "app-state" {
+				state := f.Value.String()
+				opts.AppState = &state
+			}
+		})
+		saved, err := r.SaveOTIO(f, *msg, opts)
 		if err != nil {
 			return err
 		}
-		h, err := r.Commit(t, *msg, repo.CommitOpts{AllowEmpty: *allowEmpty})
-		if err != nil {
-			return err
-		}
-		c, _ := r.S.ReadCommit(h)
-		b, _, _ := r.S.Head()
-		fmt.Printf("[%s %s] %s\n", b, h[:10], c.Message)
-		warnOffline(r, t)
+		fmt.Printf("[%s %s] %s\n", saved.Branch, saved.Commit.Hash[:10], saved.Commit.Message)
+		warnOffline(r, saved.Timeline)
+	case "blame":
+		return cmdBlame(r, fs, asJSON, args)
 	case "log":
 		n := fs.Int("n", 0, "max commits")
+		item := fs.String("item", "", "show changes to a clip by its item ID")
 		pos := parse(fs, args)
 		rev := "HEAD"
 		if len(pos) > 0 {
 			rev = pos[0]
+		}
+		if *item != "" {
+			history, err := r.ItemHistory(rev, tl.ItemID(*item), *n)
+			if err != nil {
+				return err
+			}
+			out(*asJSON, history, func() {
+				for _, v := range history {
+					printItemVersion(v)
+				}
+			})
+			return nil
 		}
 		h, err := r.S.ResolveRev(rev)
 		if err != nil {
@@ -336,6 +389,7 @@ func run(cmd string, args []string) error {
 			printConflicts(r, c)
 		})
 	case "diff":
+		stat := fs.Bool("stat", false, "show summary without the individual changes")
 		pos := parse(fs, args)
 		a, b := "HEAD~1", "HEAD"
 		if len(pos) == 1 {
@@ -343,20 +397,25 @@ func run(cmd string, args []string) error {
 		} else if len(pos) >= 2 {
 			a, b = pos[0], pos[1]
 		}
-		ta, _, err := r.Load(a)
+		ta, ac, err := r.Load(a)
 		if err != nil {
 			return err
 		}
 		var tb *tl.Timeline
+		var bc *store.Commit
 		if strings.HasSuffix(b, ".otio") {
 			tb, err = r.ReadOTIO(b)
 		} else {
-			tb, _, err = r.Load(b)
+			tb, bc, err = r.Load(b)
 		}
 		if err != nil {
 			return err
 		}
-		ch := tl.Diff(ta, tb)
+		ch := repo.VersionDiff(ta, tb, ac, bc)
+		if *stat {
+			out(*asJSON, tl.Stats(ch), func() { fmt.Println(tl.Summarize(ch)) })
+			return nil
+		}
 		out(*asJSON, ch, func() {
 			fmt.Println(tl.Summarize(ch))
 			for _, x := range ch {
@@ -540,22 +599,19 @@ func run(cmd string, args []string) error {
 			}
 		}
 		// footage that versions use but this machine never registered (a clone)
-		_, tips, _ := r.Branches()
+		_, mediaIDs, err := r.S.Live()
+		if err != nil {
+			return err
+		}
 		seen := map[tl.MediaID]bool{}
 		for _, id := range offline {
 			seen[id] = true
 		}
 		var unknown []tl.MediaID
-		for _, h := range tips {
-			t, _, err := r.Load(string(h))
-			if err != nil {
-				continue
-			}
-			for id := range t.Media {
-				if !seen[id] && r.Media.Entry(id) == nil && strings.HasPrefix(string(id), "sha256:") {
-					seen[id] = true
-					unknown = append(unknown, id)
-				}
+		for id := range mediaIDs {
+			if !seen[id] && r.Media.Entry(id) == nil &&
+				(strings.HasPrefix(string(id), "sha256:") || strings.HasPrefix(string(id), "s1:")) {
+				unknown = append(unknown, id)
 			}
 		}
 		if len(offline)+len(unknown) == 0 {
@@ -723,8 +779,15 @@ func run(cmd string, args []string) error {
 		if err != nil {
 			return err
 		}
+		na, freedAssets, err := r.PruneRenderAssets(*grace)
+		if err != nil {
+			return err
+		}
 		_, live, err := r.S.Live()
 		if err != nil {
+			return err
+		}
+		if err := r.LiveRenderMedia(live); err != nil {
 			return err
 		}
 		px := media.NewProxies(r.S.Path("proxies"), r.Media, 1)
@@ -737,8 +800,11 @@ func run(cmd string, args []string) error {
 		es, _ := os.ReadDir(px.Dir)
 		for _, e := range es {
 			fi, err := e.Info()
+			if err != nil || e.IsDir() {
+				continue
+			}
 			stale := strings.Contains(e.Name(), ".part") && time.Since(fi.ModTime()) > time.Hour // a build that died
-			if err != nil || e.IsDir() || (!stale && (keep[strings.SplitN(e.Name(), ".", 2)[0]] || time.Since(fi.ModTime()) < *grace)) {
+			if !stale && (keep[strings.SplitN(e.Name(), ".", 2)[0]] || time.Since(fi.ModTime()) < *grace) {
 				continue
 			}
 			if os.Remove(filepath.Join(px.Dir, e.Name())) == nil {
@@ -750,8 +816,8 @@ func run(cmd string, args []string) error {
 		if err != nil {
 			return err
 		}
-		fmt.Printf("freed %s: %d unreachable objects (%s), %d unused proxies (%s), playback cache (%s, now at most %s)\n",
-			human(freedObj+freedPx+freedCache), n, human(freedObj), np, human(freedPx), human(freedCache), *cacheMax)
+		fmt.Printf("freed %s: %d unreachable objects (%s), %d unused app renders (%s), %d unused proxies (%s), playback cache (%s, now at most %s)\n",
+			human(freedObj+freedAssets+freedPx+freedCache), n, human(freedObj), na, human(freedAssets), np, human(freedPx), human(freedCache), *cacheMax)
 	case "fsck":
 		n, bad := 0, 0
 		trees := map[store.Hash]bool{}
@@ -772,6 +838,17 @@ func run(cmd string, args []string) error {
 		}
 		if bad > 0 {
 			return fmt.Errorf("%d of %d commits damaged", bad, n)
+		}
+		renders := map[tl.MediaID]bool{}
+		if err := r.LiveRenderMedia(renders); err != nil {
+			return err
+		}
+		for id := range renders {
+			if media.IsRenderAsset(id) {
+				if err := r.Media.VerifyRenderAsset(id); err != nil {
+					return err
+				}
+			}
 		}
 		fmt.Printf("ok: %d commits, %d versions, all objects verified\n", n, len(trees))
 	default:

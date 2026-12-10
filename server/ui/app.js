@@ -20,8 +20,8 @@ function el(tag, props = {}, ...kids) {
   return e;
 }
 
-async function api(path, body) {
-  const r = await fetch(path, body === undefined ? {} : {
+async function api(path, body, signal) {
+  const r = await fetch(path, body === undefined ? { signal } : {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
   });
   const j = await r.json().catch(() => ({}));
@@ -59,41 +59,99 @@ class Player {
   constructor(video) {
     this.v = video;
     this.gen = 0;
+    this.hold = $("#hold-frame");
+    const reveal = () => {
+      if (this.sb && video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && !video.seeking) this.hold.hidden = true;
+    };
+    video.addEventListener("loadeddata", reveal);
+    video.addEventListener("seeked", reveal);
     video.addEventListener("seeking", () => this.pump());
     video.addEventListener("timeupdate", () => this.pump());
     video.addEventListener("waiting", () => this.pump());
   }
 
-  async load(commit, at = 0) {
-    if (this.commit === commit && this.sb) { this.seek(at); return; }
+  async load(commit, at = 0, reload = false) {
+    if (!reload && this.commit === commit && this.sb) { this.seek(at); return true; }
+    this.requests?.abort();
+    this.requests = new AbortController();
+    const { signal } = this.requests;
     const gen = ++this.gen;
+    this.v.pause();
+    if (this.hold.hidden && this.v.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
+      this.hold.width = this.v.videoWidth;
+      this.hold.height = this.v.videoHeight;
+      this.hold.getContext("2d").drawImage(this.v, 0, 0);
+      this.hold.hidden = false;
+    }
     this.commit = commit;
     this.sb = null;
-    this.busy = this.again = false; // a pump of the old version may never clear these itself
-    const { pieces } = await api(`/api/play/${commit}/pieces.json`);
-    if (gen !== this.gen) return;
-    this.pieces = pieces;
-    this.have = new Set();
-    const ms = new MediaSource();
-    this.v.src = URL.createObjectURL(ms);
-    await new Promise((r) => ms.addEventListener("sourceopen", r, { once: true }));
-    if (gen !== this.gen) return;
-    URL.revokeObjectURL(this.v.src);
-    this.ms = ms;
-    this.sb = ms.addSourceBuffer('video/mp4; codecs="avc1.42E01E, mp4a.40.2"');
-    this.sb.mode = "segments"; // each piece is placed by timestampOffset
-    ms.duration = pieces.length ? pieces[pieces.length - 1].end : 0;
-    this.seek(at);
+    this.incomplete = false;
+    this.busy = this.again = false;
+    try {
+      const { pieces, fingerprint } = await api(`/api/play/${commit}/pieces.json`, undefined, signal);
+      if (signal.aborted) return false;
+      this.fingerprint = fingerprint;
+      this.pieces = pieces;
+      this.have = new Set();
+      if (!pieces.length) {
+        this.v.removeAttribute("src");
+        this.v.load();
+        this.hold.hidden = true;
+        return true;
+      }
+      const ms = new MediaSource();
+      const url = URL.createObjectURL(ms);
+      try {
+        const ready = this.waitFor(ms, "sourceopen", signal);
+        this.v.src = url;
+        await ready;
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+      if (gen !== this.gen) return false;
+      this.ms = ms;
+      this.sb = ms.addSourceBuffer('video/mp4; codecs="avc1.42E01E, mp4a.40.2"');
+      this.sb.mode = "segments";
+      this.duration = pieces[pieces.length - 1].end;
+      ms.duration = this.duration;
+      this.seek(at);
+      return true;
+    } catch (err) {
+      if (signal.aborted) return false;
+      throw err;
+    }
+  }
+
+  waitFor(target, event, signal, action) {
+    return new Promise((resolve, reject) => {
+      const listeners = new AbortController();
+      const finish = (fn, value) => { listeners.abort(); fn(value); };
+      if (signal.aborted) { reject(signal.reason); return; }
+      const options = { signal: listeners.signal };
+      signal.addEventListener("abort", () => finish(reject, signal.reason), options);
+      target.addEventListener(event, () => finish(resolve), options);
+      target.addEventListener("error", () => finish(reject, new Error("The browser could not decode playback.")), options);
+      try { action?.(); } catch (err) { finish(reject, err); }
+    });
   }
 
   seek(t) {
-    this.v.currentTime = Math.max(0, Math.min(t, (this.ms?.duration || 0) - 0.01));
+    if (!this.sb) return false;
+    const at = Math.max(0, Math.min(t, this.duration - 0.001));
+    const moving = Math.abs(this.v.currentTime - at) >= 0.0001;
+    if (moving) this.v.currentTime = at;
     this.pump();
+    return moving || this.v.seeking;
   }
 
   index(t) {
-    const i = this.pieces.findIndex((p) => t >= p.start && t < p.end);
-    return i < 0 ? this.pieces.length - 1 : i;
+    let lo = 0, hi = this.pieces.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (t < this.pieces[mid].end) hi = mid;
+      else lo = mid + 1;
+    }
+    return Math.min(lo, this.pieces.length - 1);
   }
 
   // keep the piece under the playhead and the next two appended
@@ -102,69 +160,105 @@ class Player {
     if (this.busy) { this.again = true; return; }
     this.busy = true;
     const gen = this.gen;
+    const { signal } = this.requests;
     try {
       do {
         this.again = false;
         const i0 = this.index(this.v.currentTime);
         for (let i = i0; i < Math.min(i0 + 3, this.pieces.length); i++) {
           if (this.have.has(i)) continue;
-          const r = await fetch(`/api/play/${this.commit}/${i}.mp4?h=${this.pieces[i].hash || ""}`);
-          if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `piece ${i}: ${r.status}`);
+          const r = await fetch(`/api/play/${this.commit}/${i}.mp4?h=${this.pieces[i].hash || ""}`, { signal });
+          if (!r.ok) {
+            const message = (await r.json().catch(() => ({}))).error || `piece ${i}: ${r.status}`;
+            throw Object.assign(new Error(message), { status: r.status });
+          }
           const buf = await r.arrayBuffer();
           if (gen !== this.gen) return;
-          await this.append(i, buf);
+          this.incomplete ||= r.headers.has("X-Vgit-Playback-Incomplete");
+          await this.append(i, buf, signal);
           if (gen !== this.gen) return;
           this.have.add(i);
           if (this.again) break; // the playhead jumped: start again from there
         }
       } while (this.again && gen === this.gen);
-      showMsg("");
+      if (gen === this.gen) {
+        const last = this.pieces.length - 1;
+        if (this.index(this.v.currentTime) >= last - 2 && this.have.has(last) && this.ms.readyState === "open") {
+          this.ms.endOfStream();
+        }
+        this.staleCommit = null;
+        showMsg(this.incomplete ? "Some footage is offline. Reload playback after restoring it." : "");
+      }
     } catch (e) {
-      if (gen === this.gen) showMsg(`Playback: ${e.message}`);
+      if (gen === this.gen && !signal.aborted) {
+        if (e.status === 409 && this.staleCommit !== this.commit) {
+          this.staleCommit = this.commit;
+          const resume = !this.v.paused, at = this.v.currentTime;
+          this.v.dispatchEvent(new Event("pieceerror"));
+          try {
+            if (await this.load(this.commit, at, true) && resume && gen + 1 === this.gen) {
+              await this.v.play().catch(() => {});
+            }
+          } catch (err) {
+            if (gen + 1 === this.gen) showMsg(`Playback: ${err.message}`);
+          }
+          return;
+        }
+        showMsg(`Playback: ${e.message}`);
+        this.v.pause();
+        this.v.dispatchEvent(new Event("pieceerror"));
+      }
     } finally {
       if (gen === this.gen) this.busy = false;
     }
   }
 
-  async append(i, buf) {
-    const done = () => new Promise((res, rej) => {
-      this.sb.addEventListener("updateend", res, { once: true });
-      this.sb.addEventListener("error", rej, { once: true });
-    });
-    this.sb.timestampOffset = this.pieces[i].start;
+  async append(i, buf, signal) {
+    const sb = this.sb;
+    const start = this.pieces[i].start;
+    const append = () => {
+      sb.timestampOffset = start;
+      sb.appendBuffer(buf);
+    };
     try {
-      this.sb.appendBuffer(buf);
-    } catch (e) {
-      if (e.name !== "QuotaExceededError") throw e;
-      // buffer full: drop what is far from the playhead, then retry once
+      await this.waitFor(sb, "updateend", signal, append);
+    } catch (err) {
+      if (err.name !== "QuotaExceededError" || signal.aborted) throw err;
       const t = this.v.currentTime, end = this.ms.duration;
-      if (t > 20) { this.sb.remove(0, t - 10); await done(); }
-      if (t + 30 < end) { this.sb.remove(t + 30, end); await done(); }
-      for (const k of [...this.have]) {
+      if (t > 20) await this.waitFor(sb, "updateend", signal, () => sb.remove(0, t - 10));
+      if (t + 30 < end) await this.waitFor(sb, "updateend", signal, () => sb.remove(t + 30, end));
+      for (const k of this.have) {
         const p = this.pieces[k];
-        if (p.end < t - 10 || p.start > t + 30) this.have.delete(k);
+        if (p.start < t - 10 || p.end > t + 30) this.have.delete(k);
       }
-      this.sb.timestampOffset = this.pieces[i].start;
-      this.sb.appendBuffer(buf);
+      await this.waitFor(sb, "updateend", signal, append);
     }
-    await done();
   }
 
-  // plays [from, to) of a version and resolves when it gets there
+  // Resolve on the target, end of media or interruption, including a pause
+  // before the browser has emitted its first timeupdate.
   async range(commit, from, to) {
-    await this.load(commit, Math.max(0, from));
-    await this.v.play().catch(() => {});
-    await new Promise((res) => {
-      const tick = () => {
-        if (this.v.currentTime >= to || this.v.paused || this.commit !== commit) {
-          this.v.removeEventListener("timeupdate", tick);
-          res();
-        }
-      };
-      this.v.addEventListener("timeupdate", tick);
+    if (!await this.load(commit, Math.max(0, from)) || !this.sb) return false;
+    to = Math.min(to, this.duration);
+    if (from >= to) return false;
+    const { signal } = this.requests;
+    const v = this.v;
+    return new Promise((resolve) => {
+      const listeners = new AbortController();
+      const finish = (completed) => { listeners.abort(); resolve(completed); };
+      const options = { signal: listeners.signal };
+      signal.addEventListener("abort", () => finish(false), options);
+      v.addEventListener("pause", () => { if (v.paused) finish(v.ended); }, options);
+      v.addEventListener("ended", () => finish(true), options);
+      v.addEventListener("error", () => finish(false), options);
+      v.addEventListener("pieceerror", () => finish(false), options);
+      v.addEventListener("timeupdate", () => {
+        if (v.currentTime >= to) { finish(true); v.pause(); }
+      }, options);
+      v.play().catch(() => finish(false));
     });
-    this.v.pause();
   }
+
 }
 
 const video = $("#video");
@@ -175,12 +269,14 @@ function showMsg(t) {
   $("#msg").textContent = t;
 }
 
+let tagTimer;
 function tag(t) {
+  clearTimeout(tagTimer);
   const e = $("#tag");
   const set = () => { e.textContent = t || ""; e.classList.toggle("after", t === "AFTER" || t === "THEIRS"); e.classList.remove("swap"); };
   if (t && !e.hidden && e.textContent !== t) {   // BEFORE -> AFTER: blur bridges the two states
     e.classList.add("swap");
-    setTimeout(set, 110);
+    tagTimer = setTimeout(set, 110);
   } else set();
   e.hidden = !t;
 }
@@ -249,16 +345,35 @@ function runJobs() {
     load().then((v) => cache.set(key, v), () => cache.set(key, false)).finally(() => { running--; redraw(); runJobs(); });
   }
 }
-const thumb = (t) => fetchJob(`t:${state.commit}:${t.toFixed(1)}`, () => new Promise((res, rej) => {
-  const img = new Image();
-  img.onload = () => res(img); img.onerror = rej;
-  img.src = `/api/frame/${state.commit}?t=${t.toFixed(1)}`;
-}));
-const peaks = (id, n) => fetchJob(`p:${state.commit}:${id}`, async () => {
-  const r = await fetch(`/api/waveform/${state.commit}?item=${encodeURIComponent(id)}&n=${n}`);
-  if (!r.ok) throw new Error("no audio");
-  return new Uint8Array(await r.arrayBuffer());
-});
+const thumb = (t) => {
+  const commit = state.tl.commit;
+  const frameTime = t.toFixed(2);
+  const key = `t:${commit}:${frameTime}`;
+  return fetchJob(key, async () => {
+    const response = await fetch(`/api/frame/${commit}?t=${frameTime}`);
+    if (!response.ok) throw new Error("Frame unavailable");
+    const url = URL.createObjectURL(await response.blob());
+    const img = new Image();
+    img.src = url;
+    try {
+      await img.decode();
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+    if (response.headers.has("X-Vgit-Playback-Incomplete")) {
+      setTimeout(() => { if (cache.get(key) === img) cache.delete(key); }, 5000);
+    }
+    return img;
+  });
+};
+const peaks = (id, n) => {
+  const commit = state.tl.commit;
+  return fetchJob(`p:${commit}:${id}:${n}`, async () => {
+    const r = await fetch(`/api/waveform/${commit}?item=${encodeURIComponent(id)}&n=${n}`);
+    if (!r.ok) throw new Error("no audio");
+    return new Uint8Array(await r.arrayBuffer());
+  });
+};
 
 function drawStrip() {
   const dur = state.tl?.duration || 0;
@@ -370,21 +485,24 @@ let dragging = false, hovering = false, scrubT = -1, scrubBusy = false;
 const timeAt = (e) => {
   const r = strip.getBoundingClientRect();
   const f = Math.max(0, Math.min(1, (e.clientX - r.left + scroller.scrollLeft) / fullW()));
-  return f * (state.tl?.duration || 0);
+  const duration = state.tl?.duration || 0;
+  const frame = 1 / (rat(state.tl?.timeline.rate) || state.rate);
+  return Math.min(f * duration, Math.max(0, duration - frame));
 };
 function preview(t) {
   scrubT = t;
-  if (scrubBusy || !state.commit) return;
+  if (scrubBusy || !state.tl?.commit) return;
   scrubBusy = true;
-  const want = t, img = new Image();
+  const want = t, commit = state.tl?.commit, img = new Image();
   img.onload = img.onerror = () => {
     scrubBusy = false;
-    if ((dragging || hovering) && img.naturalWidth) { $("#scrub").src = img.src; $("#scrub").hidden = false; }
-    if ((dragging || hovering) && scrubT !== want) preview(scrubT);
+    if ((dragging || hovering) && commit === state.tl?.commit && img.naturalWidth) { $("#scrub").src = img.src; $("#scrub").hidden = false; }
+    if ((dragging || hovering) && (scrubT !== want || commit !== state.tl?.commit)) preview(scrubT);
   };
-  img.src = `/api/frame/${state.commit}?t=${want.toFixed(3)}`;
+  img.src = `/api/frame/${commit}?t=${want.toFixed(3)}`;
 }
 strip.addEventListener("pointerdown", (e) => {
+  hovering = false;
   dragging = true;
   strip.setPointerCapture(e.pointerId);
   video.pause();
@@ -403,10 +521,24 @@ strip.addEventListener("pointerleave", () => {
   hovering = false;
   if (!dragging) $("#scrub").hidden = true;
 });
+let scrubSeek;
 strip.addEventListener("pointerup", (e) => {
   dragging = false;
-  player.seek(timeAt(e));
-  video.addEventListener("seeked", () => { $("#scrub").hidden = true; }, { once: true });
+  scrubSeek?.abort();
+  if (player.seek(timeAt(e))) {
+    scrubSeek = new AbortController();
+    const hide = () => { scrubSeek.abort(); $("#scrub").hidden = true; };
+    for (const event of ["seeked", "emptied", "error", "pieceerror"]) {
+      video.addEventListener(event, hide, { signal: scrubSeek.signal });
+    }
+  } else {
+    $("#scrub").hidden = true;
+  }
+});
+strip.addEventListener("pointercancel", () => {
+  dragging = hovering = false;
+  scrubSeek?.abort();
+  $("#scrub").hidden = true;
 });
 
 // keys (instant: no animation on keyboard actions). J/K/L shuttle, I/O mark a range, \ plays it.
@@ -451,7 +583,7 @@ async function refresh() {
   }
   renderSide();
   if (!state.branch) { $("#title").textContent = "No versions yet"; return; }
-  await loadLog(moved || !state.commit);
+  await loadLog(!state.pinned && (moved || !state.commit));
 }
 
 function renderSide() {
@@ -491,7 +623,11 @@ async function loadLog(selectTip) {
   if (selectTip && state.log.length) await pickCommit(state.log[0].hash);
 }
 
-async function pickCommit(h) {
+async function pickCommit(h, frame, pinned = false) {
+  state.pinned = pinned;
+  comparison++;
+  state.focus = null;
+  video.pause();
   state.commit = h;
   for (const li of $("#commits").children) li.setAttribute("aria-current", String(li.dataset.h === h));
   const c = state.log.find((x) => x.hash === h) || (await api(`/api/log?rev=${h}&n=1`))[0];
@@ -500,7 +636,7 @@ async function pickCommit(h) {
     c.parents?.length ? api(`/api/diff?a=${c.parents[0]}&b=${h}`) : null,
   ]);
   if (state.commit !== h) return;
-  state.tl = tlj;
+  state.reviewTimeline = state.tl = tlj;
   state.rate = rat(tlj.timeline.rate) || 24;
   state.diff = diff;
   state.changed = new Set((diff?.changes || []).map((x) => x.item));
@@ -511,7 +647,8 @@ async function pickCommit(h) {
   redraw();
   renderDetail(c, tlj, diff);
   tag("");
-  await player.load(h, video.currentTime || 0).catch((e) => showMsg(`Playback: ${e.message}`));
+  const at = frame === undefined ? video.currentTime || 0 : frame / state.rate;
+  await player.load(h, at).catch((e) => showMsg(`Playback: ${e.message}`));
 }
 
 function renderDetail(c, tlj, diff) {
@@ -520,12 +657,13 @@ function renderDetail(c, tlj, diff) {
   const kids = [
     el("h3", {}, c.message),
     el("p", { class: "muted" }, `${c.author} · ${new Date(c.time).toLocaleString()} · ${c.parents?.length > 1 ? "merge" : "version"} ${short(c.hash)}`),
+    el("button", { type: "button", onclick: () => openReview(c) }, "Review version"),
   ];
   if (c.parents?.length) { // history moves in editing words: undo this change, take it into another idea
     const acts = el("div", { class: "acts" },
       el("button", { type: "button", onclick: (e) => historyAct(e, "undo", c.hash, state.branch) }, "Undo this change"));
     const others = Object.keys(state.branches).filter((b) => b !== state.branch).sort();
-    if (others.length) {
+    if (others.length && !c.conflicts?.length) {
       const sel = el("select", { "aria-label": "Branch to take it into" }, others.map((b) => el("option", { value: b }, b)));
       acts.append(el("button", { type: "button", onclick: (e) => historyAct(e, "take", c.hash, sel.value) }, "Take this change into"), sel);
     }
@@ -563,20 +701,35 @@ function renderDetail(c, tlj, diff) {
 }
 
 // before, then after: the same moment in both versions, with a little context
+let comparison = 0;
 async function playChange(diff, r) {
+  const run = ++comparison;
+  if (state.tl !== state.reviewTimeline) {
+    state.tl = state.reviewTimeline;
+    state.focus = null;
+    $("#dur").textContent = `/ ${tc(state.tl.duration)}`;
+    layout();
+    redraw();
+  }
   const pad = 1.5, cap = 8; // a long clip plays its first 8 s, not all of it
   try {
     if (r.before) {
       tag("BEFORE");
-      await player.range(diff.a, r.before.start - pad, Math.min(r.before.end + pad, r.before.start + cap));
+      if (!await player.range(diff.a, r.before.start - pad, Math.min(r.before.end + pad, r.before.start + cap))) return;
     }
-    if (r.after) {
+    if (r.after && run === comparison) {
       tag("AFTER");
       await player.range(diff.b, r.after.start - pad, Math.min(r.after.end + pad, r.after.start + cap));
     }
+  } catch (err) {
+    if (run === comparison) showMsg(`Playback: ${err.message}`);
   } finally {
-    tag("");
-    if (player.commit !== state.commit) await player.load(state.commit, r.after?.start ?? 0);
+    if (run === comparison) {
+      tag("");
+      if (player.commit !== state.commit) {
+        await player.load(state.commit, r.after?.start ?? 0).catch((err) => showMsg(`Playback: ${err.message}`));
+      }
+    }
   }
 }
 
@@ -590,10 +743,13 @@ const fmtVal = (raw) => {
 };
 
 function conflictRow(cf, items, tip) {
+  const branch = state.branch, expect = state.commit;
   const name = items[cf.item]?.name || cf.item || "timeline";
   const what = {
     same_cell: `both changed ${cf.field || "it"}`,
-    delete_vs_modify: "one side deleted it, the other changed it",
+    delete_vs_modify: cf.field === "position"
+      ? "one side deleted it, the other moved it"
+      : "one side deleted it, the other changed it",
     divergent_move: "moved to different places",
     orphan: "what it was attached to was deleted",
     anchor_out_of_range: "its anchor fell outside the clip",
@@ -605,12 +761,15 @@ function conflictRow(cf, items, tip) {
     onclick: async (e) => {
       e.target.closest("li").querySelectorAll("button").forEach((b) => (b.disabled = true));
       try {
-        await api("/api/resolve", { branch: state.branch, id: cf.id, choice });
+        await api("/api/resolve", { branch, expect, id: cf.id, choice });
         state.sig = "";
         await refresh();
       } catch (err) {
         e.target.closest("li").querySelectorAll("button").forEach((b) => (b.disabled = false));
-        alertIn(e.target.closest("li"), `${err.message}. Decide the other one first, then come back to this.`);
+        if (err.status === 409) {
+          await refresh();
+          showMsg("The branch moved. Review the latest version before choosing.");
+        } else alertIn(e.target.closest("li"), err.message);
       }
     },
   }, label);
@@ -631,32 +790,43 @@ function conflictRow(cf, items, tip) {
 // then as it would be with the merged-in one (a preview version, nothing decided),
 // labelled on the picture, the clip outlined on the timeline.
 async function compareConflict(cf, btn) {
+  const run = ++comparison;
   const li = btn.closest("li");
+  const commit = state.commit, own = state.reviewTimeline;
+  const returnAt = video.currentTime;
   btn.disabled = true;
-  const ask = (choice) => api(`/api/preview?rev=${state.commit}&id=${encodeURIComponent(cf.id)}&choice=${choice}`)
+  const ask = (choice) => api(`/api/preview?rev=${commit}&id=${encodeURIComponent(cf.id)}&choice=${choice}`)
+    .then(async (p) => ({ ...p, timeline: await api(`/api/timeline?rev=${p.commit}`) }))
     .catch((e) => ({ error: e.message }));
-  const [ours, theirs] = await Promise.all([ask("ours"), ask("theirs")]);
-  state.focus = cf.item;
-  const own = state.tl; // the timeline shows the version that is playing
+  const choices = [ask("ours"), ask("theirs")];
   try {
-    for (const [label, p] of [["YOURS", ours], ["THEIRS", theirs]]) {
-      if (p.error) { alertIn(li, `${label === "YOURS" ? "Yours" : "Theirs"} cannot be shown on its own: ${p.error}`); continue; }
+    for (const [i, label] of ["YOURS", "THEIRS"].entries()) {
+      const p = await choices[i];
+      if (run !== comparison) break;
+      if (p.error) { alertIn(li, `${label === "YOURS" ? "Yours" : "Theirs"} cannot be shown: ${p.error}`); continue; }
       const sp = p.span || p.before || { start: 0, end: 3 };
-      state.tl = await api(`/api/timeline?rev=${p.commit}`).catch(() => own);
+      state.focus = cf.item;
+      state.tl = p.timeline;
       $("#dur").textContent = `/ ${tc(state.tl.duration)}`;
       layout();
+      redraw();
       tag(label);
-      await player.range(p.commit, Math.max(0, sp.start - 1.5), sp.end + 1.5);
+      const start = Math.max(0, Math.min(sp.start, p.timeline.duration) - 1.5);
+      if (!await player.range(p.commit, start, Math.min(sp.end + 1.5, start + 8))) break;
     }
+  } catch (err) {
+    if (run === comparison) alertIn(li, err.message);
   } finally {
-    state.tl = own;
-    $("#dur").textContent = `/ ${tc(own.duration)}`;
-    layout();
-    tag("");
-    state.focus = null;
     btn.disabled = false;
-    if (player.commit !== state.commit) await player.load(state.commit, video.currentTime);
-    redraw();
+    if (run === comparison) {
+      state.tl = own;
+      state.focus = null;
+      $("#dur").textContent = `/ ${tc(own.duration)}`;
+      layout();
+      tag("");
+      if (player.commit !== commit) await player.load(commit, returnAt).catch((e) => showMsg(`Playback: ${e.message}`));
+      redraw();
+    }
   }
 }
 
@@ -725,9 +895,176 @@ $("#branchForm").addEventListener("submit", async (e) => {
   }
 });
 
+// ---------- version review ----------
+
+const reviewDialog = $("#reviewDlg");
+let reviewContext;
+
+function reviewTime(frame, rate) { return tc(frame / rate, rate); }
+
+async function openReview(c) {
+  comparison++;
+  video.pause();
+  tag("");
+  if (state.tl !== state.reviewTimeline) {
+    state.tl = state.reviewTimeline;
+    state.focus = null;
+    $("#dur").textContent = `/ ${tc(state.tl.duration)}`;
+    layout();
+    redraw();
+  }
+  const time = player.commit === c.hash && player.sb ? Math.min(video.currentTime, player.duration) : 0;
+  const rate = state.rate;
+  const end = player.commit === c.hash && player.sb ? player.duration : state.reviewTimeline.duration;
+  const frame = Math.max(0, Math.min(Math.floor(time * rate + 1e-6), Math.ceil(end * rate - 1e-6) - 1));
+  const context = { commit: c.hash, rate, frame, busy: true };
+  reviewContext = context;
+  $("#reviewForm").reset();
+  $("#reviewError").textContent = "";
+  $("#reviewVersion").textContent = `${c.message} · ${short(c.hash)}`;
+  $("#reviewNoteLabel").textContent = `Note at ${reviewTime(frame, rate)}`;
+  $("#reviewLink").hidden = true;
+  $("#reviewStatus").textContent = "Loading review…";
+  $("#reviewNotes").replaceChildren();
+  $("#reviewApprove").disabled = true;
+  $("#reviewReload").hidden = true;
+  $("#reviewForm button[type=submit]").disabled = true;
+  reviewDialog.showModal();
+  try {
+    context.view = await api(`/api/review/${c.hash}`);
+  } catch (err) {
+    if (reviewContext === context) $("#reviewStatus").textContent = err.message;
+  } finally {
+    context.busy = false;
+    renderReview(context);
+  }
+}
+
+function renderReview(context) {
+  if (context !== reviewContext || !reviewDialog.open || !context.view) return;
+  const v = context.view;
+  const current = v.approvals.filter((e) => e.fingerprint === v.fingerprint);
+  const outdated = v.approvals.length > current.length;
+  const own = v.approvals.find((e) => e.author === v.author);
+  const approved = own?.fingerprint === v.fingerprint;
+  const matchingPlayback = player.commit === context.commit && player.fingerprint === v.fingerprint && !!player.sb;
+  const status = $("#reviewStatus");
+  status.textContent = current.length ? `Approved by ${current.map((e) => e.author).join(", ")}` :
+    outdated ? "Playback changed since approval" : "Awaiting approval";
+  if (!v.can_approve) status.textContent = v.approval_blocker;
+  else if (matchingPlayback && player.incomplete) status.textContent = "Restore missing footage and reload playback before approving";
+  const approve = $("#reviewApprove");
+  approve.textContent = approved ? "Withdraw approval" : "Approve version";
+  approve.disabled = context.busy || (!approved &&
+    (!v.can_approve || !matchingPlayback || player.incomplete || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA));
+  $("#reviewReload").hidden = matchingPlayback && !player.incomplete || approved;
+  $("#reviewReload").disabled = context.busy;
+  $("#reviewForm button[type=submit]").disabled = context.busy;
+
+  if (context.renderedView === v) return;
+  context.renderedView = v;
+  $("#reviewNotes").replaceChildren(...v.notes.map((note) =>
+    el("li", {},
+      el("button", { type: "button", class: "ghost mono", onclick: async () => {
+        reviewDialog.close();
+        try { await pickCommit(context.commit, note.frame, true); } catch (err) { showMsg(err.message); }
+      } }, reviewTime(note.frame, context.rate)),
+      el("span", { class: "muted" }, note.author),
+      el("p", {}, note.text))));
+}
+
+async function saveReview(context, change) {
+  if (!context?.view || context.busy) return false;
+  context.busy = true;
+  $("#reviewError").textContent = "";
+  renderReview(context);
+  try {
+    context.view = await api(`/api/review/${context.commit}`, change);
+    return true;
+  } catch (err) {
+    if (err.status === 409) {
+      context.view = await api(`/api/review/${context.commit}`).catch(() => context.view);
+    }
+    if (reviewContext === context) $("#reviewError").textContent = err.message;
+    return false;
+  } finally {
+    context.busy = false;
+    renderReview(context);
+  }
+}
+
+$("#reviewForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const context = reviewContext;
+  const input = $("#reviewText"), text = input.value;
+  if (await saveReview(context, { kind: "note", frame: context.frame, text }) &&
+      context === reviewContext && input.value === text) input.value = "";
+});
+
+$("#reviewApprove").addEventListener("click", () => {
+  const context = reviewContext, v = context.view;
+  const approved = v.approvals.some((e) => e.author === v.author && e.fingerprint === v.fingerprint);
+  saveReview(context, { kind: approved ? "revoke" : "approve", expect: player.fingerprint });
+});
+
+$("#reviewReload").addEventListener("click", async () => {
+  const context = reviewContext;
+  context.busy = true;
+  renderReview(context);
+  try {
+    if (player.commit === context.commit) await player.load(context.commit, context.frame / context.rate, true);
+    else await pickCommit(context.commit, context.frame, true);
+    context.view = await api(`/api/review/${context.commit}`);
+    $("#reviewError").textContent = "";
+  } catch (err) {
+    if (context === reviewContext) $("#reviewError").textContent = err.message;
+  } finally {
+    context.busy = false;
+    renderReview(context);
+  }
+});
+
+for (const event of ["loadeddata", "seeked", "emptied"]) {
+  video.addEventListener(event, () => { if (reviewContext) renderReview(reviewContext); });
+}
+
+$("#reviewShare").addEventListener("click", async () => {
+  const context = reviewContext;
+  const url = new URL("/", location.href);
+  url.searchParams.set("v", context.commit);
+  url.searchParams.set("frame", String(context.frame));
+  try {
+    await navigator.clipboard.writeText(url.href);
+    if (context === reviewContext) $("#reviewError").textContent = "Frame link copied.";
+  } catch {
+    if (context !== reviewContext) return;
+    const field = $("#reviewLink");
+    field.hidden = false;
+    field.value = url.href;
+    field.select();
+  }
+});
+
 // ---------- start: and stay current as editors and agents commit ----------
 
-refresh().catch((e) => { $("#title").textContent = "Can't reach vgit"; showMsg(e.message); });
+async function start() {
+  const params = new URLSearchParams(location.search);
+  const version = params.get("v");
+  const frame = Number(params.get("frame") || 0);
+  const shared = /^[0-9a-f]{64}$/.test(version || "") && Number.isSafeInteger(frame) && frame >= 0;
+  state.pinned = shared;
+  await refresh();
+  if (shared) {
+    try {
+      await pickCommit(version, frame, true);
+    } catch {
+      await loadLog(true);
+      showMsg("This shared version is unavailable in this repository.");
+    }
+  }
+}
+
+start().catch((e) => { $("#title").textContent = "Can't reach vgit"; showMsg(e.message); });
 setInterval(() => { if (!document.hidden) refresh().catch(() => {}); }, 3000);
 
 // undo one change, or take one change into another branch; the result is a new

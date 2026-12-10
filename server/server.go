@@ -49,6 +49,8 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("GET /api/log", s.log)
 	m.HandleFunc("GET /api/timeline", s.timeline)
 	m.HandleFunc("GET /api/diff", s.diff)
+	m.HandleFunc("GET /api/review/{rev}", s.review)
+	m.HandleFunc("POST /api/review/{rev}", s.recordReview)
 	m.HandleFunc("GET /api/play/{rev}/{file}", s.play)
 	m.HandleFunc("GET /api/frame/{rev}", s.frame)
 	m.HandleFunc("GET /api/waveform/{rev}", s.waveform)
@@ -101,7 +103,7 @@ func fail(w http.ResponseWriter, code int, f string, a ...any) {
 // code maps repo errors to HTTP statuses agents can act on.
 func code(err error) int {
 	switch {
-	case errors.Is(err, store.ErrStale), errors.Is(err, store.ErrExists), errors.Is(err, repo.ErrConflicts):
+	case errors.Is(err, store.ErrStale), errors.Is(err, store.ErrExists), errors.Is(err, repo.ErrConflicts), errors.Is(err, repo.ErrApprovalRequired):
 		return http.StatusConflict
 	case errors.Is(err, store.ErrNotFound):
 		return http.StatusNotFound
@@ -195,8 +197,20 @@ func (s *Server) diff(w http.ResponseWriter, r *http.Request) {
 		s.failErr(w, err)
 		return
 	}
-	ch := tl.Diff(a, b)
-	send(w, map[string]any{"a": ac.Hash, "b": bc.Hash, "summary": tl.Summarize(ch), "changes": ch, "regions": play.Changes(a, b)})
+	ch := repo.VersionDiff(a, b, ac, bc)
+	regions := play.Changes(a, b)
+	if ac.RenderState() != bc.RenderState() {
+		change := ch[len(ch)-1]
+		region := play.Region{Kind: change.Kind, What: change.Describe()}
+		if end := a.Duration().Float(); end > 0 {
+			region.Before = &play.Span{End: end}
+		}
+		if end := b.Duration().Float(); end > 0 {
+			region.After = &play.Span{End: end}
+		}
+		regions = append(regions, region)
+	}
+	send(w, map[string]any{"a": ac.Hash, "b": bc.Hash, "summary": tl.Summarize(ch), "changes": ch, "regions": regions})
 }
 
 var pieceRe = regexp.MustCompile(`^(\d{1,7})\.(ts|mp4)$`)
@@ -212,12 +226,16 @@ func (s *Server) play(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/api/play/"+string(h)+"/"+file, http.StatusFound)
 		return
 	}
-	t, _, err := s.R.Load(string(h))
+	t, c, err := s.R.Load(string(h))
 	if err != nil {
 		s.failErr(w, err)
 		return
 	}
-	ps := s.R.PlayPieces(t)
+	ps, err := s.R.PlayPieces(t, c)
+	if err != nil {
+		s.failErr(w, err)
+		return
+	}
 	// the list of pieces can change (an app render attached later); a piece is
 	// immutable only when asked for by its hash (?h=), which names its content
 	w.Header().Set("Cache-Control", "no-cache")
@@ -233,10 +251,12 @@ func (s *Server) play(w http.ResponseWriter, r *http.Request) {
 			Hash  string  `json:"hash"`
 		}
 		out := make([]pieceJSON, len(ps))
+		hashes := make([]string, len(ps))
 		for i, p := range ps {
-			out[i] = pieceJSON{p.Start.Float(), p.Start.Add(p.Dur).Float(), p.Hash()}
+			hashes[i] = p.Hash()
+			out[i] = pieceJSON{p.Start.Float(), p.Start.Add(p.Dur).Float(), hashes[i]}
 		}
-		send(w, map[string]any{"commit": h, "pieces": out})
+		send(w, map[string]any{"commit": h, "pieces": out, "fingerprint": play.HashPieceList(hashes)})
 		return
 	}
 	m := pieceRe.FindStringSubmatch(file)
@@ -249,7 +269,11 @@ func (s *Server) play(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, "piece %d past the end (%d pieces)", i, len(ps))
 		return
 	}
-	if r.URL.Query().Get("h") == ps[i].Hash() {
+	if hash := r.URL.Query().Get("h"); hash != "" {
+		if hash != ps[i].Hash() {
+			fail(w, http.StatusConflict, "piece changed; reload the playback manifest")
+			return
+		}
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
@@ -260,12 +284,16 @@ func (s *Server) play(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "%v", err)
 		return
 	}
+	if p != s.Play.Path(ps[i], m[2]) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Vgit-Playback-Incomplete", "1")
+	}
 	w.Header().Set("Content-Type", map[string]string{"ts": "video/mp2t", "mp4": "video/mp4"}[m[2]])
 	http.ServeFile(w, r, p)
 }
 
 func (s *Server) frame(w http.ResponseWriter, r *http.Request) {
-	t, _, err := s.R.Load(r.PathValue("rev"))
+	t, c, err := s.R.Load(r.PathValue("rev"))
 	if err != nil {
 		s.failErr(w, err)
 		return
@@ -277,10 +305,19 @@ func (s *Server) frame(w http.ResponseWriter, r *http.Request) {
 	}
 	// snap to the frame grid so equal requests share the cache
 	at := tl.I(int64(sec * t.Rate.Float())).Div(t.Rate)
-	b, err := s.Play.FrameIn(r.Context(), s.R.PlayPieces(t), t.Rate, at)
+	pieces, err := s.R.PlayPieces(t, c)
+	if err != nil {
+		s.failErr(w, err)
+		return
+	}
+	b, complete, err := s.Play.FrameInWithStatus(r.Context(), pieces, t.Rate, at)
 	if err != nil {
 		fail(w, http.StatusNotFound, "%v", err)
 		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	if !complete {
+		w.Header().Set("X-Vgit-Playback-Incomplete", "1")
 	}
 	w.Header().Set("Content-Type", "image/jpeg")
 	w.Write(b)
@@ -409,11 +446,12 @@ func (s *Server) take(w http.ResponseWriter, r *http.Request) {
 func (s *Server) resolve(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Branch, ID, Choice string
+		Expect             store.Hash
 	}
 	if !decode(w, r, &req) {
 		return
 	}
-	h, left, err := s.R.Resolve(req.Branch, req.ID, req.Choice)
+	h, left, err := s.R.ResolveAt(req.Branch, req.ID, req.Choice, req.Expect)
 	if err != nil {
 		s.failErr(w, err)
 		return

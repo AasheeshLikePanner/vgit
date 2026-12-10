@@ -219,6 +219,41 @@ func TestOfflineMediaAndCancel(t *testing.T) {
 	}
 }
 
+func TestPlaybackRecoversAfterFootageReturns(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	e.r.Background = false
+	if err := os.Remove(e.r.Proxies.VideoPath(e.a)); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(e.dir, "coded.mov")
+	moved := filepath.Join(e.dir, "offline.mov")
+	if err := os.Rename(src, moved); err != nil {
+		t.Fatal(err)
+	}
+	p := Pieces(e.tl)[0]
+	at := e.f(3)
+	offlineFrame, err := e.r.Frame(ctx, e.tl, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	offlinePiece, err := e.r.Render(ctx, p, "mp4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(moved, src); err != nil {
+		t.Fatal(err)
+	}
+	onlineFrame, err := e.r.Frame(ctx, e.tl, at)
+	if err != nil || bytes.Equal(offlineFrame, onlineFrame) {
+		t.Fatalf("the restored footage must replace the cached slate frame: %v", err)
+	}
+	onlinePiece, err := e.r.Render(ctx, p, "mp4")
+	if err != nil || onlinePiece == offlinePiece {
+		t.Fatalf("the restored footage must replace the cached slate piece: %v", err)
+	}
+}
+
 func TestPlaylistAndChanges(t *testing.T) {
 	e := setup(t)
 	pl := Playlist(Pieces(e.tl), func(i int) string { return strconv.Itoa(i) + ".ts" })

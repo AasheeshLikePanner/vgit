@@ -54,10 +54,11 @@ type Registry struct {
 	Seen    map[string]seen       `json:"seen"` // path -> size/mtime it had when hashed
 
 	// Lock, when set, guards the file across processes (the repo's lock).
-	Lock       func() (func(), error) `json:"-"`
-	dirtyEntry map[tl.MediaID]bool
-	dirtySeen  map[string]bool
-	lastPickup time.Time
+	Lock        func() (func(), error) `json:"-"`
+	dirtyEntry  map[tl.MediaID]bool
+	dirtySeen   map[string]bool
+	lastPickup  os.FileInfo
+	renderFiles map[tl.MediaID]renderFile
 }
 
 // mark records what this process changed; call with mu held.
@@ -401,6 +402,9 @@ func without(ps []string, x string) []string {
 
 // Locate returns a readable path whose content still matches id.
 func (r *Registry) Locate(id tl.MediaID) (string, error) {
+	if IsRenderAsset(id) {
+		return r.locateRenderAsset(id)
+	}
 	if strings.HasPrefix(string(id), "path:") {
 		p := PathOf(strings.TrimPrefix(string(id), "path:"))
 		if IsURL(p) {
@@ -507,33 +511,45 @@ func (r *Registry) Relink(want []tl.MediaID, dirs ...string) (map[tl.MediaID]str
 // file shows up at that url later it is hashed and the caller can swap ids.
 func (r *Registry) Entry(id tl.MediaID) *Entry {
 	r.mu.Lock()
-	e := r.Entries[id]
+	e := r.entrySnapshot(id)
 	r.mu.Unlock()
 	if e == nil && r.pickup() {
 		r.mu.Lock()
-		e = r.Entries[id]
+		e = r.entrySnapshot(id)
 		r.mu.Unlock()
 	}
 	return e
 }
 
-// pickup adds entries other vgit processes saved since we loaded (a
-// long-running serve sees footage registered by status or relink). At most
-// once a second; reports whether it looked.
-func (r *Registry) pickup() bool {
-	r.mu.Lock()
-	if time.Since(r.lastPickup) < time.Second {
-		r.mu.Unlock()
-		return false
+// entrySnapshot is called with r.mu held. Callers may inspect the returned
+// entry while other goroutines update the registry.
+func (r *Registry) entrySnapshot(id tl.MediaID) *Entry {
+	e := r.Entries[id]
+	if e == nil {
+		return nil
 	}
-	r.lastPickup = time.Now()
-	r.mu.Unlock()
-	disk, err := OpenRegistry(r.path)
+	copy := *e
+	copy.Paths = append([]string(nil), e.Paths...)
+	return &copy
+}
+
+// pickup reloads the registry after an atomic replacement by another
+// process, so newly attached renders are available to a running server.
+func (r *Registry) pickup() bool {
+	info, err := os.Stat(r.path)
 	if err != nil {
 		return false
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.lastPickup != nil && os.SameFile(info, r.lastPickup) && info.ModTime().Equal(r.lastPickup.ModTime()) {
+		return false
+	}
+	disk, err := OpenRegistry(r.path)
+	if err != nil {
+		return false
+	}
+	r.lastPickup = info
 	for id, e := range disk.Entries {
 		if r.Entries[id] == nil {
 			r.Entries[id] = e
@@ -550,12 +566,13 @@ func (r *Registry) pickup() bool {
 // ---- probe ----
 
 type Probe struct {
-	Duration float64 `json:"duration"`
-	Width    int     `json:"width,omitempty"`
-	Height   int     `json:"height,omitempty"`
-	Rate     tl.Rat  `json:"rate,omitempty"`
-	Video    bool    `json:"video"`
-	Audio    bool    `json:"audio"`
+	VideoDuration float64 `json:"video_duration,omitempty"`
+	Duration      float64 `json:"duration"`
+	Width         int     `json:"width,omitempty"`
+	Height        int     `json:"height,omitempty"`
+	Rate          tl.Rat  `json:"rate,omitempty"`
+	Video         bool    `json:"video"`
+	Audio         bool    `json:"audio"`
 	// StillImage is true for pictures (png, jpg): they last as long as a clip says.
 	StillImage bool `json:"still,omitempty"`
 	// TCStart is the start timecode in seconds (01:00:00:00 -> 3600).
@@ -662,7 +679,7 @@ func tcSeconds(tc string, rate tl.Rat) (float64, bool) {
 
 func ProbeFile(ctx context.Context, p string) (*Probe, error) {
 	out, err := exec.CommandContext(ctx, "ffprobe", "-v", "error", "-print_format", "json",
-		"-show_entries", "format=duration:format_tags=timecode:stream=codec_type,width,height,avg_frame_rate,r_frame_rate,nb_frames,codec_name,pix_fmt,sample_aspect_ratio,field_order,channels,sample_rate:stream_tags=timecode,rotate:stream_side_data=rotation", p).Output()
+		"-show_entries", "format=duration:format_tags=timecode:stream=codec_type,duration,width,height,avg_frame_rate,r_frame_rate,nb_frames,codec_name,pix_fmt,sample_aspect_ratio,field_order,channels,sample_rate:stream_tags=timecode,rotate:stream_side_data=rotation", p).Output()
 	if err != nil {
 		return nil, fmt.Errorf("ffprobe %s: %w", filepath.Base(p), err)
 	}
@@ -673,6 +690,7 @@ func ProbeFile(ctx context.Context, p string) (*Probe, error) {
 		} `json:"format"`
 		Streams []struct {
 			Type       string            `json:"codec_type"`
+			Duration   string            `json:"duration"`
 			Name       string            `json:"codec_name"`
 			W          int               `json:"width"`
 			Height     int               `json:"height"`
@@ -701,6 +719,7 @@ func ProbeFile(ctx context.Context, p string) (*Probe, error) {
 				continue
 			}
 			pr.Video, pr.Width, pr.Height = true, s.W, s.Height
+			fmt.Sscan(s.Duration, &pr.VideoDuration)
 			pr.VCodec, pr.PixFmt, pr.Field = s.Name, s.PixFmt, s.Field
 			var sn, sd float64
 			if n, _ := fmt.Sscanf(s.SAR, "%f:%f", &sn, &sd); n == 2 && sn > 0 && sd > 0 {
@@ -929,6 +948,9 @@ func (p *Proxies) Ensure(ctx context.Context, id tl.MediaID) (video, audio strin
 
 // Probe returns (and caches) what streams a media file has.
 func (p *Proxies) Probe(ctx context.Context, id tl.MediaID) (*Probe, error) {
+	if IsRenderAsset(id) {
+		return p.Reg.probeRenderAsset(ctx, id)
+	}
 	if e := p.Reg.Entry(id); e != nil && e.Probe != nil && e.Probe.Ver >= probeVer {
 		return e.Probe, nil
 	}
@@ -947,12 +969,12 @@ func (p *Proxies) probe(ctx context.Context, id tl.MediaID, src string) (*Probe,
 	if err != nil {
 		return nil, err
 	}
-	if e := p.Reg.Entry(id); e != nil {
-		p.Reg.mu.Lock()
+	p.Reg.mu.Lock()
+	if e := p.Reg.Entries[id]; e != nil {
 		e.Probe = pr
 		p.Reg.mark(id, "")
-		p.Reg.mu.Unlock()
 	}
+	p.Reg.mu.Unlock()
 	return pr, nil
 }
 

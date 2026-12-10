@@ -688,6 +688,7 @@ func assignIDs(ps []*piece, prev *tl.Timeline) {
 			m     tl.MediaID
 			in, o string
 			lane  int
+			name  string
 		}
 		laneOf := func(it *tl.Item) int {
 			if it.Anchor == nil {
@@ -704,46 +705,61 @@ func assignIDs(ps []*piece, prev *tl.Timeline) {
 				continue
 			}
 			it := prev.Items[id]
-			k := key{it.Kind, it.Media, it.In.String(), it.Out.String(), laneOf(it)}
-			exact[k] = append(exact[k], id)
-			k.lane = math.MinInt32
-			exact[k] = append(exact[k], id)
+			k := key{k: it.Kind, m: it.Media, in: it.In.String(), o: it.Out.String(), lane: laneOf(it)}
+			for _, lane := range []int{k.lane, math.MinInt32} {
+				k.lane, k.name = lane, ""
+				exact[k] = append(exact[k], id)
+				if it.Name != "" {
+					k.name = it.Name
+					exact[k] = append(exact[k], id)
+				}
+			}
 		}
-		for _, anyLane := range []bool{false, true} {
-			for _, p := range ps {
-				if p.it.ID != "" || p.it.Kind == tl.KTransition {
-					continue
-				}
-				k := key{p.it.Kind, p.it.Media, p.it.In.String(), p.it.Out.String(), p.lane}
-				if anyLane {
-					k.lane = math.MinInt32
-				}
-				for len(exact[k]) > 0 {
-					id := exact[k][0]
-					exact[k] = exact[k][1:]
-					if !taken[id] {
-						p.it.ID, taken[id] = id, true
-						break
+		// A surviving duplicate can be recognized by its name even if the
+		// editor removed the first use of the same media range.
+		for _, byName := range []bool{true, false} {
+			for _, anyLane := range []bool{false, true} {
+				for _, p := range ps {
+					if p.it.ID != "" || p.it.Kind == tl.KTransition || byName && p.it.Name == "" {
+						continue
+					}
+					k := key{k: p.it.Kind, m: p.it.Media, in: p.it.In.String(), o: p.it.Out.String(), lane: p.lane}
+					if byName {
+						k.name = p.it.Name
+					}
+					if anyLane {
+						k.lane = math.MinInt32
+					}
+					for len(exact[k]) > 0 {
+						id := exact[k][0]
+						exact[k] = exact[k][1:]
+						if !taken[id] {
+							p.it.ID, taken[id] = id, true
+							break
+						}
 					}
 				}
 			}
 		}
+		var unmatched map[tl.MediaID][]clipRange
 		for _, p := range ps {
 			if p.it.ID != "" || p.it.Kind != tl.KClip {
 				continue
 			}
-			var best tl.ItemID
-			var bestOv tl.Rat
-			for _, id := range ids {
-				q := prev.Items[id]
-				if taken[id] || q.Kind != tl.KClip || q.Media != p.it.Media {
-					continue
+			if unmatched == nil {
+				unmatched = make(map[tl.MediaID][]clipRange)
+				for rank, id := range ids {
+					q := prev.Items[id]
+					if !taken[id] && q.Kind == tl.KClip {
+						unmatched[q.Media] = append(unmatched[q.Media], clipRange{item: q, rank: rank})
+					}
 				}
-				lo, hi := maxR(q.In, p.it.In), minR(q.Out, p.it.Out)
-				if ov := hi.Sub(lo); bestOv.Less(ov) {
-					best, bestOv = id, ov
+				for _, ranges := range unmatched {
+					sort.Slice(ranges, func(i, j int) bool { return ranges[i].item.In.Less(ranges[j].item.In) })
+					indexClipRanges(ranges)
 				}
 			}
+			best := matchClipRange(unmatched[p.it.Media], p.it, taken)
 			if best != "" {
 				p.it.ID, taken[best] = best, true
 			}
@@ -760,6 +776,50 @@ func assignIDs(ps []*piece, prev *tl.Timeline) {
 		}
 		p.it.ID, taken[id] = id, true
 	}
+}
+
+type clipRange struct {
+	item   *tl.Item
+	rank   int
+	maxOut tl.Rat
+}
+
+// The midpoint of each sorted subrange stores its latest source out point.
+// A lookup can skip whole subranges that cannot overlap the new clip.
+func indexClipRanges(ranges []clipRange) tl.Rat {
+	if len(ranges) == 0 {
+		return tl.Rat{}
+	}
+	mid := len(ranges) / 2
+	ranges[mid].maxOut = maxR(ranges[mid].item.Out, maxR(indexClipRanges(ranges[:mid]), indexClipRanges(ranges[mid+1:])))
+	return ranges[mid].maxOut
+}
+
+func matchClipRange(ranges []clipRange, item *tl.Item, taken map[tl.ItemID]bool) tl.ItemID {
+	var best tl.ItemID
+	var bestOverlap tl.Rat
+	bestRank := math.MaxInt
+	var visit func([]clipRange)
+	visit = func(ranges []clipRange) {
+		if len(ranges) == 0 || !ranges[0].item.In.Less(item.Out) {
+			return
+		}
+		mid := len(ranges) / 2
+		candidate := ranges[mid]
+		if !item.In.Less(candidate.maxOut) {
+			return
+		}
+		if q := candidate.item; !taken[q.ID] {
+			overlap := minR(q.Out, item.Out).Sub(maxR(q.In, item.In))
+			if overlap.N > 0 && (bestOverlap.Less(overlap) || overlap.Eq(bestOverlap) && candidate.rank < bestRank) {
+				best, bestOverlap, bestRank = q.ID, overlap, candidate.rank
+			}
+		}
+		visit(ranges[:mid])
+		visit(ranges[mid+1:])
+	}
+	visit(ranges)
+	return best
 }
 
 func validID(id tl.ItemID) bool {

@@ -17,9 +17,10 @@ import (
 
 // AppPiece is where an app render holds one piece: in file Media, from Src.
 type AppPiece struct {
-	Media tl.MediaID `json:"m"`
-	Src   tl.Rat     `json:"s"`
-	App   string     `json:"app,omitempty"`
+	Media     tl.MediaID `json:"m"`
+	Src       tl.Rat     `json:"s"`
+	App       string     `json:"app,omitempty"`
+	VideoOnly bool       `json:"video_only,omitempty"`
 }
 
 // ContentHash identifies what a piece shows (its layers, not how vgit renders
@@ -30,7 +31,7 @@ func (p *Piece) ContentHash() string {
 	return hex.EncodeToString(h[:16])
 }
 
-// WithAppRenders gives each piece that has an app render one layer reading it.
+// WithAppRenders replaces the picture and, when supplied, the mix.
 func WithAppRenders(ps []*Piece, find func(contentHash string) (AppPiece, bool)) []*Piece {
 	if find == nil {
 		return ps
@@ -43,8 +44,34 @@ func WithAppRenders(ps []*Piece, find func(contentHash string) (AppPiece, bool))
 			continue
 		}
 		q := *p
-		q.Layers = []Layer{{Media: ap.Media, Src: ap.Src, Dur: p.Dur, Video: true, Audio: true}}
+		q.Layers = []Layer{{Media: ap.Media, Src: ap.Src, Dur: p.Dur, Video: true, Audio: !ap.VideoOnly}}
+		if ap.VideoOnly {
+			for _, layer := range p.Layers {
+				if layer.Audio {
+					layer.Video = false
+					q.Layers = append(q.Layers, layer)
+				}
+			}
+		}
 		out[i] = &q
 	}
 	return out
+}
+
+// PieceFingerprint covers the playback inputs in the order a viewer sees them.
+func PieceFingerprint(pieces []*Piece) string {
+	hashes := make([]string, len(pieces))
+	for i, piece := range pieces {
+		hashes[i] = piece.Hash()
+	}
+	return HashPieceList(hashes)
+}
+
+// HashPieceList uses the hashes already prepared for a playback manifest.
+func HashPieceList(hashes []string) string {
+	hash := sha256.New()
+	for _, piece := range hashes {
+		hash.Write([]byte(piece))
+	}
+	return hex.EncodeToString(hash.Sum(nil))
 }

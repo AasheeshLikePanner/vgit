@@ -402,13 +402,47 @@ func (s *Store) readTree(h Hash) (*tl.Timeline, error) {
 
 type Commit struct {
 	Hash      Hash             `json:"-"`
+	AppState  *string          `json:"app_state,omitempty"`
 	Tree      Hash             `json:"tree"`
+	Agent     bool             `json:"agent,omitempty"`
 	Parents   []Hash           `json:"parents"`
 	Author    string           `json:"author"`
 	Time      time.Time        `json:"time"`
 	Message   string           `json:"message"`
 	Conflicts []tl.Conflict    `json:"conflicts,omitempty"`
 	Warnings  []tl.SyncWarning `json:"warnings,omitempty"`
+}
+
+// RenderState returns the editor's opaque fingerprint. A nil AppState
+// marks a legacy commit that predated per-version render manifests.
+func (c *Commit) RenderState() string {
+	if c == nil || c.AppState == nil {
+		return ""
+	}
+	return *c.AppState
+}
+
+// WriteRenderManifest atomically publishes the caller's manifest. The caller
+// holds the repository lock when replacing an existing manifest.
+func (s *Store) WriteRenderManifest(h Hash, b []byte, createOnly bool) error {
+	dir := s.Path("renders")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	path := filepath.Join(dir, string(h)+".json")
+	if createOnly {
+		unlock, err := s.Lock()
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		if _, err := os.Stat(path); err == nil {
+			return nil
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return s.atomicWrite(path, b)
 }
 
 func (s *Store) WriteCommit(c *Commit) (Hash, error) {
@@ -571,33 +605,34 @@ func (s *Store) MergeBase(a, b Hash) (Hash, error) {
 	if err != nil {
 		return "", err
 	}
-	var common []Hash
-	for h := range ancA {
-		if ancB[h] {
-			common = append(common, h)
-		}
-	}
-	if len(common) == 0 {
-		return "", nil
-	}
+	var common []*Commit
 	dominated := map[Hash]bool{}
-	for _, h := range common {
-		anc, _ := s.ancestors(h)
-		for x := range anc {
-			if x != h {
-				dominated[x] = true
-			}
+	for h := range ancA {
+		if !ancB[h] {
+			continue
+		}
+		c, err := s.commit(h)
+		if err != nil {
+			return "", err
+		}
+		common = append(common, c)
+		// Every parent of a common ancestor is also common. Visiting each
+		// parent edge once marks every common ancestor with a common descendant.
+		for _, p := range c.Parents {
+			dominated[p] = true
 		}
 	}
 	var best *Commit
-	for _, h := range common {
-		if dominated[h] {
+	for _, c := range common {
+		if dominated[c.Hash] {
 			continue
 		}
-		c, _ := s.commit(h)
 		if best == nil || c.Time.After(best.Time) || (c.Time.Equal(best.Time) && c.Hash > best.Hash) {
 			best = c
 		}
+	}
+	if best == nil {
+		return "", nil
 	}
 	return best.Hash, nil
 }
@@ -663,14 +698,17 @@ func (s *Store) Ref(name string) (Hash, error) {
 // must not exist yet; new == "" deletes it. Anything else that moved the ref
 // first makes this fail with ErrStale: no lost updates between processes.
 func (s *Store) UpdateRef(name string, old, new Hash) error {
-	if err := CheckRefName(name); err != nil {
-		return err
-	}
 	unlock, err := s.Lock()
 	if err != nil {
 		return err
 	}
 	defer unlock()
+	return s.UpdateRefLocked(name, old, new)
+}
+
+// UpdateRefLocked performs the same ref check and write as UpdateRef.
+// The caller holds this repository's write lock.
+func (s *Store) UpdateRefLocked(name string, old, new Hash) error {
 	cur, err := s.Ref(name)
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		return err

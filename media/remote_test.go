@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -21,10 +22,10 @@ func TestURLFootageSameIdentityAsDisk(t *testing.T) {
 	small := []byte("a small file, read whole")
 	os.WriteFile(filepath.Join(d, "big.mov"), big, 0o644)
 	os.WriteFile(filepath.Join(d, "small.wav"), small, 0o644)
-	reads := 0
+	var reads atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "GET" {
-			reads++
+			reads.Add(1)
 		}
 		http.ServeFile(w, r, filepath.Join(d, filepath.Base(r.URL.Path)))
 	}))
@@ -44,10 +45,10 @@ func TestURLFootageSameIdentityAsDisk(t *testing.T) {
 			t.Fatalf("%s: locate gave %q, %v", name, p, err)
 		}
 	}
-	before := reads
+	before := reads.Load()
 	reg.ID(srv.URL + "/big.mov") // unchanged: no new download
-	if reads != before {
-		t.Fatalf("an unchanged URL was read again (%d range requests)", reads-before)
+	if after := reads.Load(); after != before {
+		t.Fatalf("an unchanged URL was read again (%d range requests)", after-before)
 	}
 	// a different file at the same URL is new footage, and the old id is offline there
 	old := reg.ID(srv.URL + "/big.mov")

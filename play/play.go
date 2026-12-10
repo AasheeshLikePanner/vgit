@@ -111,7 +111,7 @@ type Piece struct {
 
 // renderVer is part of every cache key: bump it whenever the output of a
 // render changes for the same piece, so stale cached pieces are never served.
-const renderVer = "13"
+const renderVer = "14"
 
 func (p *Piece) Hash() string {
 	b, _ := json.Marshal(p)
@@ -337,6 +337,15 @@ func Pieces(t *tl.Timeline) []*Piece {
 		}
 		return all[i].id < all[j].id
 	})
+	// Walk start times once. Active indexes refer to the compositor order
+	// above, so a time sweep cannot change which layers draw over others.
+	starts := make([]int, len(all))
+	for i := range starts {
+		starts[i] = i
+	}
+	sort.Slice(starts, func(i, j int) bool { return all[starts[i]].s.Less(all[starts[j]].s) })
+	var active []int
+	next := 0
 	// a piece is a whole number of frames: 2 s at 23.976 fps is 47.95 frames, and
 	// rounding each piece separately adds a frame every so often (A/V drift)
 	step := PieceLen
@@ -354,7 +363,26 @@ func Pieces(t *tl.Timeline) []*Piece {
 			p1 = dur
 		}
 		pc := &Piece{V: 1, Index: i, Start: p0, Dur: p1.Sub(p0), Rate: t.Rate, Layers: []Layer{}}
-		for _, a := range all {
+		kept := active[:0]
+		for _, k := range active {
+			if p0.Less(all[k].e) {
+				kept = append(kept, k)
+			}
+		}
+		active = kept
+		before := len(active)
+		for next < len(starts) && all[starts[next]].s.Less(p1) {
+			k := starts[next]
+			if p0.Less(all[k].e) {
+				active = append(active, k)
+			}
+			next++
+		}
+		if len(active) != before {
+			sort.Ints(active)
+		}
+		for _, k := range active {
+			a := all[k]
 			s, e := maxR(a.s, p0), minR(a.e, p1)
 			if !s.Less(e) {
 				continue
@@ -420,6 +448,7 @@ type Renderer struct {
 
 type flight struct {
 	done    chan struct{}
+	path    string
 	err     error
 	waiters int
 	cancel  context.CancelFunc
@@ -447,6 +476,12 @@ type source struct {
 }
 
 func (r *Renderer) source(id tl.MediaID, video bool, at, dur float64) source {
+	if media.IsRenderAsset(id) {
+		// probes has already verified the asset. Give ffmpeg the archive
+		// path directly so a concurrent removal fails instead of rendering a slate.
+		path, err := r.Reg.RenderAssetPath(id)
+		return source{Path: path, OK: err == nil}
+	}
 	e := r.Reg.Entry(id)
 	still := e != nil && e.Probe != nil && e.Probe.StillImage
 	if video && e != nil && e.Probe != nil && e.Probe.HasAlpha() {
@@ -492,9 +527,8 @@ func (r *Renderer) source(id tl.MediaID, video bool, at, dur float64) source {
 
 func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }
 
-// args builds the ffmpeg command for a piece. out "-" with frameOnly makes a
-// single JPEG of the piece's first frame.
-func (r *Renderer) args(p *Piece, out string, frameOnly bool, probes map[tl.MediaID]*media.Probe) []string {
+// args builds the ffmpeg command and identifies any substituted or muted inputs.
+func (r *Renderer) args(p *Piece, out string, frameOnly bool, probes map[tl.MediaID]*media.Probe) ([]string, string) {
 	rate := fmt.Sprintf("%d/%d", p.Rate.N, p.Rate.D)
 	d := secs(p.Dur)
 	a := []string{"-hide_banner", "-loglevel", "error", "-y",
@@ -503,6 +537,7 @@ func (r *Renderer) args(p *Piece, out string, frameOnly bool, probes map[tl.Medi
 	var fg []string
 	vlast := "[0:v]"
 	var audio []string
+	var missing strings.Builder
 	if !frameOnly {
 		a = append(a, "-f", "lavfi", "-i", fmt.Sprintf("anullsrc=r=48000:cl=stereo:d=%s", d))
 		audio = append(audio, "[1:a]")
@@ -529,6 +564,7 @@ func (r *Renderer) args(p *Piece, out string, frameOnly bool, probes map[tl.Medi
 			sc := r.source(l.Media, true, need, needDur)
 			path, still, ok := sc.Path, sc.Still, sc.OK
 			if !ok {
+				fmt.Fprintf(&missing, "v%d;", li)
 				// offline media: a dark red slate in its place, never a crash
 				a = append(a, "-f", "lavfi", "-i", fmt.Sprintf("color=c=0x5a0000:s=%dx%d:r=%s:d=%s", W, H, rate, secs(l.Dur)))
 			} else if still {
@@ -576,6 +612,9 @@ func (r *Renderer) args(p *Piece, out string, frameOnly bool, probes map[tl.Medi
 			vlast = fmt.Sprintf("[o%d]", li)
 			in++
 		}
+		if !frameOnly && l.Audio && !l.Freeze && pr == nil {
+			fmt.Fprintf(&missing, "a%d;", li)
+		}
 		if l.Audio && !l.Freeze && !frameOnly && pr != nil && pr.Audio { // a frozen picture is silent
 			aneed, aneedDur := l.window(fileTime(l.Src, pr).Float(), srcFrame(pr))
 			if sc := r.source(l.Media, false, aneed, aneedDur); sc.OK {
@@ -589,6 +628,8 @@ func (r *Renderer) args(p *Piece, out string, frameOnly bool, probes map[tl.Medi
 				fg = append(fg, fmt.Sprintf("%s%saresample=48000,aformat=channel_layouts=stereo,%s%sadelay=%d:all=1[a%d]", mix, l.audioWarp(), l.gain(p.Rate.Float()), fadeChain(l, p.Start.Add(l.At), false), ms, li))
 				audio = append(audio, fmt.Sprintf("[a%d]", li))
 				in++
+			} else {
+				fmt.Fprintf(&missing, "a%d;", li)
 			}
 		}
 	}
@@ -598,7 +639,7 @@ func (r *Renderer) args(p *Piece, out string, frameOnly bool, probes map[tl.Medi
 	}
 	a = append(a, "-filter_complex", strings.Join(fg, ";"), "-map", "[vout]")
 	if frameOnly {
-		return append(a, "-frames:v", "1", "-q:v", "4", "-f", "mjpeg", out)
+		return append(a, "-frames:v", "1", "-q:v", "4", "-f", "mjpeg", out), missing.String()
 	}
 	a = append(a, "-map", "[aout]", "-t", d,
 		"-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-crf", "26", "-g", "250",
@@ -606,14 +647,14 @@ func (r *Renderer) args(p *Piece, out string, frameOnly bool, probes map[tl.Medi
 	if strings.Contains(filepath.Base(out), ".mp4") {
 		// fragmented MP4 for browsers (Media Source Extensions); times start at
 		// 0 and the player places each piece at its start
-		return append(a, "-movflags", "frag_keyframe+empty_moov+default_base_moof", "-f", "mp4", out)
+		return append(a, "-movflags", "frag_keyframe+empty_moov+default_base_moof", "-f", "mp4", out), missing.String()
 	}
-	return append(a, "-output_ts_offset", secs(p.Start), "-muxdelay", "0", "-muxpreload", "0", "-f", "mpegts", out)
+	return append(a, "-output_ts_offset", secs(p.Start), "-muxdelay", "0", "-muxpreload", "0", "-f", "mpegts", out), missing.String()
 }
 
 // probes finds which streams each media in the piece has (cached in the
 // registry after the first look). Offline media has no probe.
-func (r *Renderer) probes(ctx context.Context, p *Piece) map[tl.MediaID]*media.Probe {
+func (r *Renderer) probes(ctx context.Context, p *Piece) (map[tl.MediaID]*media.Probe, error) {
 	m := map[tl.MediaID]*media.Probe{}
 	for _, l := range p.Layers {
 		if _, ok := m[l.Media]; ok {
@@ -621,6 +662,9 @@ func (r *Renderer) probes(ctx context.Context, p *Piece) map[tl.MediaID]*media.P
 		}
 		pr, err := r.Proxies.Probe(ctx, l.Media)
 		if err != nil {
+			if media.IsRenderAsset(l.Media) {
+				return nil, err
+			}
 			pr = nil
 		}
 		if os.Getenv("VGIT_DEBUG") != "" {
@@ -628,7 +672,7 @@ func (r *Renderer) probes(ctx context.Context, p *Piece) map[tl.MediaID]*media.P
 		}
 		m[l.Media] = pr
 	}
-	return m
+	return m, nil
 }
 
 // Path returns where a piece is cached.
@@ -655,7 +699,11 @@ func (r *Renderer) Render(ctx context.Context, p *Piece, ext string) (string, er
 		f = &flight{done: make(chan struct{}), cancel: cancel}
 		r.inflight[out] = f
 		go func() {
-			f.err = tl.Safe(func() error { return r.run(fctx, p, out) })
+			f.err = tl.Safe(func() error {
+				var err error
+				f.path, err = r.run(fctx, p, out)
+				return err
+			})
 			cancel()
 			r.mu.Lock()
 			delete(r.inflight, out)
@@ -667,7 +715,7 @@ func (r *Renderer) Render(ctx context.Context, p *Piece, ext string) (string, er
 	r.mu.Unlock()
 	select {
 	case <-f.done:
-		return out, f.err
+		return f.path, f.err
 	case <-ctx.Done():
 		r.mu.Lock()
 		f.waiters--
@@ -679,27 +727,51 @@ func (r *Renderer) Render(ctx context.Context, p *Piece, ext string) (string, er
 	}
 }
 
-func (r *Renderer) run(ctx context.Context, p *Piece, out string) error {
+func (r *Renderer) run(ctx context.Context, p *Piece, out string) (string, error) {
 	select {
 	case r.sem <- struct{}{}:
 		defer func() { <-r.sem }()
 	case <-ctx.Done():
-		return ctx.Err()
+		return "", ctx.Err()
+	}
+	if fileExists(out) {
+		touch(out)
+		return out, nil
 	}
 	os.MkdirAll(r.Dir, 0o755) // survive the cache being cleared while serving
 	tmp := fmt.Sprintf("%s.%d.part", out, os.Getpid())
 	var stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, "ffmpeg", r.args(p, tmp, false, r.probes(ctx, p))...)
+	probes, err := r.probes(ctx, p)
+	if err != nil {
+		return "", err
+	}
+	args, missing := r.args(p, tmp, false, probes)
+	if missing != "" {
+		// A partial render never occupies the key for the full piece. Resolve
+		// sources again on the next request so it recovers when they return.
+		sum := sha256.Sum256([]byte(missing))
+		ext := filepath.Ext(out)
+		out = strings.TrimSuffix(out, ext) + "-offline-" + hex.EncodeToString(sum[:8]) + ext
+		if fileExists(out) {
+			touch(out)
+			return out, nil
+		}
+	}
+	cmd := exec.CommandContext(ctx, "ffmpeg", args...)
 	debugCmd(cmd)
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
 		os.Remove(tmp)
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return "", ctx.Err()
 		}
-		return fmt.Errorf("render piece %d: %v: %s", p.Index, err, strings.TrimSpace(stderr.String()))
+		return "", fmt.Errorf("render piece %d: %v: %s", p.Index, err, strings.TrimSpace(stderr.String()))
 	}
-	return os.Rename(tmp, out)
+	defer os.Remove(tmp)
+	if err := os.Rename(tmp, out); err != nil {
+		return "", err
+	}
+	return out, nil
 }
 
 // Frame renders the picture at timeline time t as JPEG.
@@ -709,52 +781,76 @@ func (r *Renderer) Frame(ctx context.Context, tline *tl.Timeline, at tl.Rat) ([]
 
 // FrameIn is Frame from pieces already cut (app renders included).
 func (r *Renderer) FrameIn(ctx context.Context, ps []*Piece, rate tl.Rat, at tl.Rat) ([]byte, error) {
+	img, _, err := r.FrameInWithStatus(ctx, ps, rate, at)
+	return img, err
+}
+
+// FrameInWithStatus reports whether the frame used all required picture inputs.
+func (r *Renderer) FrameInWithStatus(ctx context.Context, ps []*Piece, rate tl.Rat, at tl.Rat) ([]byte, bool, error) {
 	// a one-frame piece starting at t
 	one := tl.I(1).Div(rate)
-	var pc *Piece
-	for _, p := range ps {
-		if !at.Less(p.Start) && at.Less(p.Start.Add(p.Dur)) {
-			pc = &Piece{V: 1, Start: at, Dur: one, Rate: p.Rate}
-			for _, l := range p.Layers {
-				off := at.Sub(p.Start)
-				if l.At.Cmp(off) <= 0 && off.Less(l.At.Add(l.Dur)) {
-					l2 := l
-					d := off.Sub(l.At)
-					if l.Freeze {
-						d = tl.Rat{}
-					} else if l.Speed != 0 {
-						d = ratOf(d.Float() * l.Speed)
-					}
-					l2.Src = l.Src.Add(d)
-					if l.Look != nil {
-						l2.ClipAt = l.ClipAt.Add(off.Sub(l.At))
-					}
-					l2.At = tl.Rat{}
-					l2.Dur = minR(one, l.Dur.Sub(off.Sub(l.At)))
-					pc.Layers = append(pc.Layers, l2)
-				}
-			}
-			break
-		}
+	index := sort.Search(len(ps), func(i int) bool { return at.Less(ps[i].Start.Add(ps[i].Dur)) })
+	if index == len(ps) || at.Less(ps[index].Start) {
+		return nil, false, fmt.Errorf("time %s is outside the timeline", at)
 	}
-	if pc == nil {
-		return nil, fmt.Errorf("time %s is outside the timeline", at)
+	p := ps[index]
+	pc := &Piece{V: 1, Start: at, Dur: one, Rate: p.Rate}
+	off := at.Sub(p.Start)
+	for _, l := range p.Layers {
+		if off.Less(l.At) || !off.Less(l.At.Add(l.Dur)) {
+			continue
+		}
+		l2 := l
+		d := off.Sub(l.At)
+		if l.Freeze {
+			d = tl.Rat{}
+		} else if l.Speed != 0 {
+			d = ratOf(d.Float() * l.Speed)
+		}
+		l2.Src = l.Src.Add(d)
+		if l.Look != nil {
+			l2.ClipAt = l.ClipAt.Add(off.Sub(l.At))
+		}
+		l2.At = tl.Rat{}
+		l2.Dur = minR(one, l.Dur.Sub(off.Sub(l.At)))
+		pc.Layers = append(pc.Layers, l2)
 	}
 	os.MkdirAll(r.Dir, 0o755)
 	cache := filepath.Join(r.Dir, pc.Hash()+".jpg")
 	if b, err := os.ReadFile(cache); err == nil {
 		touch(cache)
-		return b, nil
+		return b, true, nil
 	}
 	var out, stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, "ffmpeg", r.args(pc, "-", true, r.probes(ctx, pc))...)
+	probes, err := r.probes(ctx, pc)
+	if err != nil {
+		return nil, false, err
+	}
+	args, missing := r.args(pc, "-", true, probes)
+	cmd := exec.CommandContext(ctx, "ffmpeg", args...)
 	debugCmd(cmd)
 	cmd.Stdout, cmd.Stderr = &out, &stderr
 	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("frame: %v: %s", err, strings.TrimSpace(stderr.String()))
+		return nil, false, fmt.Errorf("frame: %v: %s", err, strings.TrimSpace(stderr.String()))
 	}
-	os.WriteFile(cache, out.Bytes(), 0o644)
-	return out.Bytes(), nil
+	if missing == "" {
+		// Readers only see a complete JPEG, even when several scrubs ask for
+		// the same cold frame at once. A cache-write failure only costs a hit.
+		cacheFrame(cache, out.Bytes())
+	}
+	return out.Bytes(), missing == "", nil
+}
+
+func cacheFrame(path string, data []byte) {
+	f, err := os.CreateTemp(filepath.Dir(path), "frame-*.part")
+	if err != nil {
+		return
+	}
+	defer os.Remove(f.Name())
+	_, writeErr := f.Write(data)
+	if closeErr := f.Close(); writeErr == nil && closeErr == nil {
+		_ = os.Rename(f.Name(), path)
+	}
 }
 
 // Playlist writes an HLS VOD playlist; piece i is fetched from url(i).

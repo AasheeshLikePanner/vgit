@@ -231,3 +231,89 @@ func TestOpenFindsParent(t *testing.T) {
 		t.Fatal("double init")
 	}
 }
+
+func TestMergeBaseCrissCross(t *testing.T) {
+	s := newStore(t)
+	tree, err := s.WriteTree(sample(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	save := func(name string, seconds int64, parents ...Hash) Hash {
+		t.Helper()
+		h, err := s.WriteCommit(&Commit{Tree: tree, Message: name, Time: time.Unix(seconds, 0), Parents: parents})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	root := save("root", 100)
+	a := save("a", 1, root)
+	b := save("b", 1, root)
+	left := save("left merge", 2, a, b)
+	right := save("right merge", 3, b, a)
+	got, err := s.MergeBase(left, right)
+	if want := max(a, b); err != nil || got != want {
+		t.Fatalf("merge base = %s, %v; want %s", got, err, want)
+	}
+	unrelated := save("unrelated", 4)
+	if got, err := s.MergeBase(left, unrelated); err != nil || got != "" {
+		t.Fatalf("unrelated merge base = %s, %v", got, err)
+	}
+}
+
+func TestImportHistoryRepairsMissingTreeDependency(t *testing.T) {
+	src, dst := newStore(t), newStore(t)
+	original := sample(8)
+	tip := commitTL(t, src, original, "cut")
+	c, err := src.ReadCommit(tip)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var graph tree
+	if err := src.getJSON(c.Tree, &graph); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []Hash{tip, c.Tree} {
+		data, err := src.Get(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := dst.Put(data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if dst.Has(graph.Meta) {
+		t.Fatal("test must start with an incomplete tree")
+	}
+	if err := dst.ImportHistory(src, []Hash{tip}, func(*Commit) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	got, err := dst.ReadTree(c.Tree)
+	if err != nil || !tl.Equal(original, got) {
+		t.Fatalf("import left an incomplete snapshot: %v", err)
+	}
+}
+
+func BenchmarkMergeBaseLongHistory(b *testing.B) {
+	for _, size := range []int{1000, 5000} {
+		b.Run(fmt.Sprint(size), func(b *testing.B) {
+			s := &Store{index: make(map[Hash]*Commit, size+2)}
+			add := func(n int, parents ...Hash) Hash {
+				h := Hash(fmt.Sprintf("%064x", n))
+				s.index[h] = &Commit{Hash: h, Parents: parents}
+				return h
+			}
+			base := add(1)
+			for n := 2; n <= size; n++ {
+				base = add(n, base)
+			}
+			left, right := add(size+1, base), add(size+2, base)
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				if got, err := s.MergeBase(left, right); err != nil || got != base {
+					b.Fatalf("merge base = %s, %v; want %s", got, err, base)
+				}
+			}
+		})
+	}
+}

@@ -2,44 +2,118 @@ package repo
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
-	"sync"
+	"strings"
+	"time"
 
 	"github.com/AasheeshLikePanner/vgit/media"
 	"github.com/AasheeshLikePanner/vgit/play"
+	"github.com/AasheeshLikePanner/vgit/store"
 	tl "github.com/AasheeshLikePanner/vgit/timeline"
 )
 
-// App renders are derived data, not history: one file maps piece content to
-// where an app render holds it (.vgit/renders.json).
+// Older commits can still read the original registry. All new writes use
+// a manifest owned by one commit, including writes to older commits.
+func (r *Repo) readRenders(c *store.Commit) (map[string]play.AppPiece, error) {
+	if c == nil {
+		return nil, nil
+	}
+	m, err := readRenderManifest(r.S.Path("renders", string(c.Hash)+".json"))
+	if errors.Is(err, os.ErrNotExist) && c.AppState == nil {
+		m, err = readRenderManifest(r.S.Path("renders.json"))
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		err = nil
+	}
+	return m, err
+}
 
-var appMu sync.Mutex
-
-func (r *Repo) appRenders() map[string]play.AppPiece {
+func readRenderManifest(path string) (map[string]play.AppPiece, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
 	m := map[string]play.AppPiece{}
-	b, err := os.ReadFile(r.S.Path("renders.json"))
-	if err == nil {
-		json.Unmarshal(b, &m)
+	if err := json.Unmarshal(b, &m); err != nil {
+		return nil, fmt.Errorf("read app renders %s: %w", filepath.Base(path), err)
 	}
-	return m
+	return m, nil
 }
 
-// PlayPieces cuts a version into pieces, using app renders where there are some.
-func (r *Repo) PlayPieces(t *tl.Timeline) []*play.Piece {
-	m := r.appRenders()
+func (r *Repo) inheritRenders(c *store.Commit, t *tl.Timeline, sources ...*store.Commit) error {
+	kept := map[string]play.AppPiece{}
+	var pieces []*play.Piece
+	for _, source := range sources {
+		if source == nil || c.RenderState() != source.RenderState() {
+			continue
+		}
+		m, err := r.readRenders(source)
+		if err != nil {
+			return err
+		}
+		if len(m) == 0 {
+			continue
+		}
+		if pieces == nil {
+			pieces = play.Pieces(t)
+		}
+		for _, p := range pieces {
+			key := p.ContentHash()
+			if _, exists := kept[key]; exists {
+				continue
+			}
+			if ap, ok := m[key]; ok {
+				kept[key] = ap
+			}
+		}
+	}
+	if len(kept) == 0 {
+		return nil
+	}
+	return r.S.WriteRenderManifest(c.Hash, tl.Canon(kept), true)
+}
+
+// PlayPieces cuts a version into pieces, using its own app renders.
+func (r *Repo) PlayPieces(t *tl.Timeline, c *store.Commit) ([]*play.Piece, error) {
+	m, err := r.readRenders(c)
+	if err != nil {
+		return nil, err
+	}
+	pieces := play.Pieces(t)
 	if len(m) == 0 {
-		return play.Pieces(t)
+		return pieces, nil
 	}
-	return play.WithAppRenders(play.Pieces(t), func(h string) (play.AppPiece, bool) { ap, ok := m[h]; return ap, ok })
+	return play.WithAppRenders(pieces, func(h string) (play.AppPiece, bool) { ap, ok := m[h]; return ap, ok }), nil
 }
 
-// Unrendered lists the stretches of a version (piece-aligned, merged) that
-// have no app render yet: exactly what an app plugin needs to render.
-func (r *Repo) Unrendered(t *tl.Timeline) [][2]tl.Rat {
-	m := r.appRenders()
+// RenderMedia returns the assets referenced by the version's playable pieces.
+func (r *Repo) RenderMedia(t *tl.Timeline, c *store.Commit) (map[tl.MediaID]int, error) {
+	m, err := r.readRenders(c)
+	if err != nil || len(m) == 0 {
+		return nil, err
+	}
+	used := map[tl.MediaID]int{}
+	for _, piece := range play.Pieces(t) {
+		if asset, ok := m[piece.ContentHash()]; ok {
+			used[asset.Media]++
+		}
+	}
+	return used, nil
+}
+
+// Unrendered lists the piece-aligned stretches without an app render.
+func (r *Repo) Unrendered(t *tl.Timeline, c *store.Commit) ([][2]tl.Rat, error) {
+	m, err := r.readRenders(c)
+	if err != nil {
+		return nil, err
+	}
 	var out [][2]tl.Rat
 	for _, p := range play.Pieces(t) {
 		if _, ok := m[p.ContentHash()]; ok {
@@ -52,58 +126,256 @@ func (r *Repo) Unrendered(t *tl.Timeline) [][2]tl.Rat {
 			out = append(out, [2]tl.Rat{p.Start, end})
 		}
 	}
-	return out
+	return out, nil
 }
 
 // Attach records an app's render of version rev, starting at from on its
 // timeline: every piece it fully covers will play from it. Returns how many.
 func (r *Repo) Attach(rev, file string, from tl.Rat, app string) (int, error) {
-	t, _, err := r.Load(rev)
+	t, c, err := r.Load(rev)
 	if err != nil {
 		return 0, err
 	}
-	abs, err := filepath.Abs(file)
+	staged, id, err := r.stageRenderAsset(file)
 	if err != nil {
 		return 0, err
 	}
-	pr, err := media.ProbeFile(context.Background(), abs)
+	defer os.Remove(staged)
+	pr, err := media.ProbeFile(context.Background(), staged)
 	if err != nil {
-		return 0, fmt.Errorf("the app render is not readable: %w", err)
+		return 0, fmt.Errorf("cannot read the app render %q: %w", file, err)
 	}
-	if !pr.Video {
-		return 0, fmt.Errorf("%s has no picture", filepath.Base(file))
+	if !pr.Video || pr.StillImage || pr.Duration <= 0 {
+		return 0, fmt.Errorf("%s has no timed video", filepath.Base(file))
 	}
-	id := r.Media.ID(abs)
-	if err := r.Media.Save(); err != nil {
-		return 0, err
+	duration := pr.Duration
+	if pr.VideoDuration > 0 {
+		duration = pr.VideoDuration
 	}
-	end := from.Add(ratOf(pr.Duration))
-	appMu.Lock()
-	defer appMu.Unlock()
+	end := from.Add(ratOf(duration))
 	unlock, err := r.S.Lock()
 	if err != nil {
 		return 0, err
 	}
 	defer unlock()
-	m := r.appRenders()
+	if !r.S.Has(c.Hash) {
+		return 0, fmt.Errorf("version %s was pruned during attach: %w", short(c.Hash), store.ErrNotFound)
+	}
+	m, err := r.readRenders(c)
+	if err != nil {
+		return 0, err
+	}
+	if m == nil {
+		m = map[string]play.AppPiece{}
+	}
 	n := 0
+	same := map[tl.MediaID]bool{id: true}
 	tol := tl.R(1, 1000) // a container's duration can round a millisecond short
 	for _, p := range play.Pieces(t) {
 		if p.Start.Less(from) || end.Add(tol).Less(p.Start.Add(p.Dur)) {
 			continue
 		}
-		m[p.ContentHash()] = play.AppPiece{Media: id, Src: p.Start.Sub(from), App: app}
+		key := p.ContentHash()
+		next := play.AppPiece{Media: id, Src: p.Start.Sub(from), App: app, VideoOnly: !pr.Audio}
+		if current, ok := m[key]; ok {
+			matches, seen := same[current.Media]
+			if !seen {
+				matches = r.sameRenderAsset(current.Media, id)
+				same[current.Media] = matches
+			}
+			if current.Src != next.Src || !matches {
+				return 0, fmt.Errorf("piece at %.3fs already has an app render; save a version with a new -app-state before attaching different frames", p.Start.Float())
+			}
+			next.VideoOnly = current.VideoOnly // matching legacy attachments keep their original mix
+		}
+		m[key] = next
 		n++
 	}
 	if n == 0 {
-		return 0, fmt.Errorf("the render (%.2fs from %.2fs) covers no whole piece of this version", pr.Duration, from.Float())
+		return 0, fmt.Errorf("the render (%.2fs from %.2fs) covers no whole piece of this version", duration, from.Float())
 	}
-	b, _ := json.MarshalIndent(m, "", " ")
-	tmp := r.S.Path("renders.json.tmp")
-	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+	if err := r.publishRenderAsset(staged, id); err != nil {
 		return 0, err
 	}
-	return n, os.Rename(tmp, r.S.Path("renders.json"))
+	if err := r.S.WriteRenderManifest(c.Hash, tl.Canon(m), false); err != nil {
+		return 0, err
+	}
+	return n, nil
+}
+
+// A legacy attachment can be upgraded in place only when the bytes match.
+func (r *Repo) sameRenderAsset(existing, archived tl.MediaID) bool {
+	if media.IsRenderAsset(existing) {
+		return existing == archived
+	}
+	path, err := r.Media.Locate(existing)
+	if err != nil || media.IsURL(path) {
+		return false
+	}
+	digest, _, err := media.HashFile(path)
+	return err == nil && media.RenderAssetID(strings.TrimPrefix(string(digest), "sha256:")) == archived
+}
+
+func (r *Repo) stageRenderAsset(path string) (string, tl.MediaID, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", "", fmt.Errorf("app render %q is not a regular file", path)
+	}
+	src, err := os.Open(path)
+	if err != nil {
+		return "", "", err
+	}
+	defer src.Close()
+	dst, err := os.CreateTemp(r.S.Path("tmp"), "render-*")
+	if err != nil {
+		return "", "", err
+	}
+	name := dst.Name()
+	hash := sha256.New()
+	n, err := io.Copy(io.MultiWriter(dst, hash), src)
+	if err == nil {
+		after, statErr := src.Stat()
+		switch {
+		case statErr != nil:
+			err = statErr
+		case n != info.Size() || !os.SameFile(info, after) || !info.ModTime().Equal(after.ModTime()):
+			err = fmt.Errorf("app render %q changed while it was being copied", path)
+		}
+	}
+	if err == nil {
+		err = dst.Sync()
+	}
+	if closeErr := dst.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		os.Remove(name)
+		return "", "", err
+	}
+	return name, media.RenderAssetID(hex.EncodeToString(hash.Sum(nil))), nil
+}
+
+// Caller holds the repository lock. Publish the bytes before the manifest
+// refers to them, so an interrupted attach leaves at most an unused asset.
+func (r *Repo) publishRenderAsset(staged string, id tl.MediaID) error {
+	path, err := r.Media.RenderAssetPath(id)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	if _, err := os.Lstat(path); err == nil {
+		if _, err := r.Media.Locate(id); err == nil {
+			return nil
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return os.Rename(staged, path)
 }
 
 func ratOf(x float64) tl.Rat { return tl.R(int64(x*1e6+0.5), 1e6) }
+
+// VersionDiff includes native settings that are outside the timeline export.
+func VersionDiff(a, b *tl.Timeline, ac, bc *store.Commit) []tl.Change {
+	changes := tl.Diff(a, b)
+	if ac != nil && bc != nil && ac.RenderState() != bc.RenderState() {
+		changes = append(changes, tl.Change{Kind: "app_state", Old: tl.Canon(ac.RenderState()), New: tl.Canon(bc.RenderState())})
+	}
+	return changes
+}
+
+// LiveRenderMedia adds the attached media of every reachable version, so
+// garbage collection retains their proxies alongside original footage.
+func (r *Repo) LiveRenderMedia(live map[tl.MediaID]bool) error {
+	var readErr error
+	err := r.S.Reachable(func(c *store.Commit) bool {
+		var m map[string]play.AppPiece
+		m, readErr = r.readRenders(c)
+		if readErr != nil {
+			return true
+		}
+		for _, attached := range m {
+			live[attached.Media] = true
+		}
+		return false
+	})
+	if err != nil {
+		return err
+	}
+	return readErr
+}
+
+// PruneRenderAssets retains every asset named by a manifest whose commit
+// object still exists, including recent unreachable versions and previews.
+func (r *Repo) PruneRenderAssets(grace time.Duration) (int, int64, error) {
+	unlock, err := r.S.Lock()
+	if err != nil {
+		return 0, 0, err
+	}
+	defer unlock()
+	manifestDir := r.S.Path("renders")
+	entries, err := os.ReadDir(manifestDir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return 0, 0, err
+	}
+	cut := time.Now().Add(-max(grace, store.MinGrace))
+	keep := map[tl.MediaID]bool{}
+	for _, entry := range entries {
+		hash, ok := strings.CutSuffix(entry.Name(), ".json")
+		if !ok || entry.IsDir() {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return 0, 0, err
+		}
+		path := filepath.Join(manifestDir, entry.Name())
+		if !r.S.Has(store.Hash(hash)) && info.ModTime().Before(cut) {
+			if err := os.Remove(path); err != nil {
+				return 0, 0, err
+			}
+			continue
+		}
+		m, err := readRenderManifest(path)
+		if err != nil {
+			return 0, 0, err
+		}
+		for _, asset := range m {
+			keep[asset.Media] = true
+		}
+	}
+
+	assets, err := os.ReadDir(r.S.Path("render-assets"))
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, 0, nil
+	}
+	if err != nil {
+		return 0, 0, err
+	}
+	n, freed := 0, int64(0)
+	for _, asset := range assets {
+		id := media.RenderAssetID(asset.Name())
+		path, err := r.Media.RenderAssetPath(id)
+		if err != nil || asset.IsDir() || keep[id] {
+			continue
+		}
+		info, err := asset.Info()
+		if err != nil {
+			return n, freed, err
+		}
+		if !info.ModTime().Before(cut) {
+			continue
+		}
+		if err := os.Remove(path); err != nil {
+			return n, freed, err
+		}
+		n++
+		freed += info.Size()
+	}
+	return n, freed, nil
+}

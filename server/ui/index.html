@@ -31,6 +31,7 @@
   <section id="stage" aria-label="Player">
     <div class="screen">
       <video id="video" playsinline></video>
+      <canvas id="hold-frame" hidden aria-hidden="true"></canvas>
       <img id="scrub" alt="" hidden>
       <div id="tag" hidden></div>
       <div id="msg" hidden></div>
@@ -91,6 +92,28 @@
       <button type="submit" value="cancel" formnovalidate class="ghost">Cancel</button>
       <button type="submit" value="ok" class="primary">Create</button>
     </menu>
+  </form>
+</dialog>
+<dialog id="reviewDlg" aria-labelledby="reviewTitle">
+  <div class="review-head">
+    <div><h2 id="reviewTitle">Review version</h2><p id="reviewVersion" class="muted"></p></div>
+    <form method="dialog"><button type="submit" class="ghost">Close</button></form>
+  </div>
+  <div class="review-status">
+    <p id="reviewStatus" role="status"></p>
+    <button id="reviewApprove" type="button" disabled>Approve version</button>
+    <button id="reviewReload" type="button" hidden>Reload playback</button>
+  </div>
+  <ol id="reviewNotes" aria-label="Review notes"></ol>
+  <form id="reviewForm">
+    <label id="reviewNoteLabel" for="reviewText">Note</label>
+    <textarea id="reviewText" rows="2" maxlength="4000" required></textarea>
+    <div class="review-actions">
+      <button type="button" id="reviewShare" class="ghost">Copy frame link</button>
+      <button type="submit" class="primary">Add note</button>
+    </div>
+    <input id="reviewLink" aria-label="Frame link" readonly hidden>
+    <p id="reviewError" class="err" role="alert"></p>
   </form>
 </dialog>
 </body>
