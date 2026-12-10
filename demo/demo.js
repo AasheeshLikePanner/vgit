@@ -24,7 +24,8 @@ const HEADLINE = {
   Music: "Music · lowered on one side, removed on the other",
   Grade: "Shot 3 · both changed the grade",
 };
-const SIDE = { main: "editor", agent: "agent" };
+// which clip each conflict is about, in the editor's words
+const CLIP = { Trim: "Shot 2", Title: "Lower third", Music: "Music", Grade: "Shot 3" };
 
 // ---- what each view is -----------------------------------------------------
 const key = (over = {}) => D.conflicts.map(c => ((over[c.what] ?? picks[c.what]) === "agent" ? "a" : "m")).join("");
@@ -88,6 +89,7 @@ function viewLabel(v) {
 
 // Switch what is on screen, keeping the playhead where it is.
 async function open(v, { play = false, at } = {}) {
+  endCompare(false);
   compare++;
   view = v;
   const t = at ?? front.currentTime ?? 0;
@@ -107,53 +109,94 @@ function momentOf(what, lay) {
   if (what === "Grade") return Math.max(0, v1[2].start - 0.6);
   return what === "Title" ? 0 : 0.4;
 }
-async function compareBoth(c, card) {
+// ---- compare: both sides at once, wiped across the picture -----------------
+// Both versions of the disputed moment play together, in sync and looping.
+// Drag across the picture to see main on the left and the agent on the right;
+// click a side to hear it. Sound switches instantly; the picture never stops.
+let cmp = null;
+const LOOP = 3.6;
+async function compareBoth(c) {
+  endCompare(false);
   const run = ++compare;
-  const button = card?.querySelector(".play-both");
-  const label = button?.querySelector(".label");
-  const done = () => {
-    if (!card) return;
-    delete card.dataset.playing;
-    if (label) label.textContent = "Play both sides";
-  };
-  for (const side of ["main", "agent"]) {
-    const k = key({ [c.what]: side });
-    const lay = D.combos[k];
-    const at = momentOf(c.what, lay);
-    renderTimeline(lay, c.what, side);
-    setTag(side === "main" ? "main · editor" : mid(D.agent_branch, 30), side);
-    if (card) {
-      card.dataset.playing = side;
-      if (label) label.textContent = side === "main" ? "Playing main’s side…" : "Playing agent’s side…";
-      // a newer action (another compare, a decision, a version switch) ends this one
-      const stopShowing = () => { if (run !== compare) done(); };
-      setTimeout(stopShowing, 4000);
+  loadToken++; // cancel any half-finished version switch
+  const keys = { main: key({ [c.what]: "main" }), agent: key({ [c.what]: "agent" }) };
+  const at = { main: momentOf(c.what, D.combos[keys.main]), agent: momentOf(c.what, D.combos[keys.agent]) };
+  const [vm, vg] = vids;
+  vids.forEach(v => v.pause());
+  await Promise.all([["main", vm], ["agent", vg]].map(async ([side, v]) => {
+    const file = `choose-${keys[side]}`;
+    if (v.dataset.file !== file) {
+      const ready = new Promise(r => v.addEventListener("loadedmetadata", r, { once: true }));
+      v.dataset.file = file;
+      v.src = `media/${file}.mp4`;
+      await ready;
     }
-    if (!(await show(`choose-${k}`, at, true)) || run !== compare) return done();
-    // the side ends after 3.2 s of it; pausing, a blocked start or a stall ends
-    // the whole comparison instead of leaving it "playing" forever
-    const ended = await new Promise(r => {
-      const v = front;
-      const finish = why => { v.removeEventListener("timeupdate", tick); v.removeEventListener("pause", paused); clearTimeout(cap); r(why); };
-      const tick = () => { if (run !== compare) finish("cancelled"); else if (v.currentTime >= at + 3.2 || v.ended) finish("done"); };
-      const paused = () => { if (v.currentTime < at + 3.15 && !v.ended) finish("paused"); };
-      const cap = setTimeout(() => finish(v.paused ? "paused" : "done"), 6000);
-      v.addEventListener("timeupdate", tick);
-      v.addEventListener("pause", paused);
-      if (v.paused) setTimeout(() => { if (v.paused) finish("paused"); }, 1200); // the browser refused to start it
-    });
-    if (ended !== "done") { if (run === compare) compare++; return done(); }
-    if (run !== compare) return done();
-    front.pause();
-  }
-  done();
-  // back to what is being reviewed, at the moment just compared
+    const seeked = new Promise(r => v.addEventListener("seeked", r, { once: true }));
+    v.currentTime = at[side];
+    await seeked;
+  }));
+  if (run !== compare) return;
+  cmp = { c, run, at, keys, ear: "main", vm, vg };
+  vm.dataset.role = "main";
+  vg.dataset.role = "agent";
+  delete vm.dataset.back;
+  delete vg.dataset.back;
+  front = vm;
+  vm.ontimeupdate = () => { // loop the moment, both sides together, kept in sync
+    if (!cmp) return;
+    if (vm.currentTime >= at.main + LOOP) { vm.currentTime = at.main; vg.currentTime = at.agent; return; }
+    // main's clock leads; the agent's side is nudged back if it drifts past ~3 frames
+    const want = at.agent + (vm.currentTime - at.main);
+    if (Math.abs(vg.currentTime - want) > 0.12) vg.currentTime = want;
+    if (vm.paused !== vg.paused) vm.paused ? vg.pause() : vg.play().catch(() => {});
+  };
+  $(".screen").dataset.compare = "";
+  $("#wipe").hidden = false;
+  setEar("main");
+  renderDetail();
   renderTimeline();
+  vm.play().catch(() => {});
+  vg.play().catch(() => {});
+}
+
+function setEar(side) {
+  if (!cmp) return;
+  cmp.ear = side;
+  cmp.vm.muted = side !== "main";
+  cmp.vg.muted = side !== "agent";
+  cmp.vm.toggleAttribute("data-active", side === "main");
+  cmp.vg.toggleAttribute("data-active", side === "agent");
+  setTag(side === "main" ? "main · editor" : mid(D.agent_branch, 30), side);
+  $("#tag").hidden = false;
+  $("#wipe").dataset.ear = side;
+  document.querySelectorAll("#wipe .ear button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.ear === side)));
+  document.querySelectorAll(".clip.choose").forEach(h => h.toggleAttribute("data-hearing", h.classList.contains(side)));
+  const card = document.querySelector(`.card[data-what="${cmp.c.what}"]`);
+  if (card) card.dataset.playing = side;
+}
+
+// Leave compare; reshow puts what is being reviewed back on screen, at the moment.
+function endCompare(reshow = true) {
+  if (!cmp) return;
+  const { c } = cmp;
+  cmp = null;
+  vids.forEach(v => { v.pause(); v.muted = false; v.ontimeupdate = null; delete v.dataset.role; v.removeAttribute("data-active"); });
+  front = vids[0];
+  vids[1].dataset.back = "";
+  delete $(".screen").dataset.compare;
+  $("#wipe").hidden = true;
   setTag(viewLabel(view), null);
-  await show(fileOf(view), momentOf(c.what, layoutOf(view)), false);
+  document.querySelectorAll(".card[data-playing]").forEach(cd => delete cd.dataset.playing);
+  if (reshow) {
+    compare++;
+    renderDetail();
+    renderTimeline();
+    show(fileOf(view), momentOf(c.what, layoutOf(view)), false);
+  }
 }
 
 function decide(c, side) {
+  endCompare(false);
   picks[c.what] = side;
   committed = false;
   open("merge", { play: true, at: momentOf(c.what, D.combos[key()]) });
@@ -273,7 +316,7 @@ function renderDetail() {
       const ul = el("ul", "changes");
       for (const c of D.conflicts) {
         const li = el("li");
-        li.append(pill("chip-change", c.what.toLowerCase()), el("span", null, c.sides[view === "editor" ? "main" : "agent"]));
+        li.append(el("span", "clipname", CLIP[c.what]), el("span", null, c.sides[view === "editor" ? "main" : "agent"]));
         ul.append(li);
       }
       box.append(ul);
@@ -291,7 +334,7 @@ function renderDetail() {
   const call = el("p", left ? "callout" : "callout done");
   const b = el("b", null, committed ? "Committed." : left ? `${left} decision${left > 1 ? "s" : ""} to make.` : "Every conflict is decided.");
   call.append(b, document.createTextNode(committed ? ` main now points at version ${D.combos[key()].version}, the cut playing above. The editor’s and the agent’s versions stay in the history.`
-    : left ? " Until you choose, the cut plays main’s side of each. Play both sides to hear and see the difference, then keep one."
+    : left ? " Until you choose, the cut plays main’s side of each. Click a red clip in the timeline or Compare to see and hear both sides at once."
       : " Commit to save this cut as a version of main."));
   box.append(call);
   const cards = el("div", "cards");
@@ -309,80 +352,151 @@ function renderDetail() {
       cards.append(card);
       continue;
     }
-    head.append(pill("chip-bad", c.what.toLowerCase()), el("b", null, HEADLINE[c.what]));
-    const dl = el("dl", "vals");
-    const row = (label, chip, text, extra, side) => {
-      const dt = el("dt");
-      if (side) dt.dataset.side = side;
-      dt.append(named("code", null, label, 30));
-      if (chip) dt.append(chip);
-      const dd = el("dd", null, text);
-      if (side) dd.dataset.side = side;
-      if (extra) dd.append(el("span", "muted", ` · ${extra}`));
-      dl.append(dt, dd);
-    };
+    head.append(el("span", "cdot"), el("b", null, HEADLINE[c.what]));
+    // the two sides as options; while comparing, the one you hear is lit
+    const dl = el("div", "opts");
     const by = c.what === "Grade" ? "drawn by the editing app" : null;
-    row("main", null, c.sides.main, by, "main");
-    row(D.agent_branch, pill("chip-agent", "agent"), c.sides.agent, by, "agent");
-    row("before both", null, c.sides.base);
+    for (const side of ["main", "agent"]) {
+      const o = el("div", `opt ${side}`);
+      o.dataset.side = side;
+      const who = el("span", "who");
+      who.append(named("code", null, side === "main" ? "main" : D.agent_branch, 30));
+      if (side === "agent") who.append(pill("chip-agent", "agent"));
+      const val = el("span", "val", c.sides[side]);
+      if (by) val.append(el("span", "by", ` · ${by}`));
+      const now = el("span", "now");
+      now.append(el("i"), el("i"), el("i"), document.createTextNode("Playing"));
+      o.append(el("span", "dot"), who, now, val);
+      o.title = "While comparing, click to switch to this version";
+      o.addEventListener("click", () => { if (cmp?.c.what === c.what) setEar(side); });
+      dl.append(o);
+    }
+    const before = el("p", "before-both");
+    before.append(el("span", null, "Before both: "), document.createTextNode(c.sides.base));
     const acts = el("div", "acts");
-    const cmp = btn("play-both", "");
-    cmp.append(svg("svg", { viewBox: "0 0 16 16", "aria-hidden": "true" }));
-    cmp.firstChild.append(svg("path", { d: "M4.5 2.8v10.4L13 8z", fill: "currentColor" }));
-    cmp.append(el("span", "label", "Play both sides"));
-    cmp.addEventListener("click", () => compareBoth(c, card));
+    card.dataset.what = c.what;
+    const comparing = cmp?.c.what === c.what;
+    const cb = btn("play-both", "");
+    cb.append(svg("svg", { viewBox: "0 0 16 16", "aria-hidden": "true" }));
+    cb.firstChild.append(svg("path", { d: "M8 2v12M2.5 4h4v8h-4zM9.5 4h4v8h-4z", fill: "none", stroke: "currentColor", "stroke-width": "1.4", "stroke-linejoin": "round" }));
+    cb.append(el("span", "label", comparing ? "Stop comparing" : "Compare"));
+    cb.addEventListener("click", () => (cmp?.c.what === c.what ? endCompare() : compareBoth(c)));
+    if (comparing) card.dataset.playing = cmp.ear;
     const keep = btn("primary", "Keep main");
     keep.addEventListener("click", () => decide(c, "main"));
     const take = btn("", "Take agent’s");
     take.addEventListener("click", () => decide(c, "agent"));
-    acts.append(cmp, keep, take);
-    card.append(head, dl, acts);
+    acts.append(cb, keep, take);
+    card.append(head, dl, before, acts);
     // explain once, on the first decision still open
-    if (!cards.querySelector(".hint")) card.append(el("p", "hint", "Play both sides plays this moment twice: main’s version, then the agent’s. Then keep one."));
+    if (!cards.querySelector(".hint")) card.append(el("p", "hint", "Compare plays both versions in sync. Flip between main and agent (1 and 2, or click the picture): picture and sound switch together. Then keep one."));
     cards.append(card);
   }
   box.append(cards);
 }
 
 // ---- timeline ---------------------------------------------------------------
-function renderTimeline(lay = layoutOf(view), only, onlySide) {
-  const file = only ? `choose-${key({ [only]: onlySide })}` : fileOf(view);
-  const fileLen = lenOf(lay);
+// The timeline shows the merge as it plays. Undecided conflicts are outlined
+// red with a badge; click one to compare it. While comparing, a second lane
+// opens under that track with the agent's version, at full height, right
+// below main's: click either clip to keep it.
+const TRACKS = [["V2", "title", "Titles"], ["V1", "video", "Video"], ["A2", "audio", "Music"]];
+function renderTimeline() {
+  const lay = layoutOf(view);
   const tracks = $("#tracks");
+  const heads = $("#heads");
   tracks.replaceChildren();
+  heads.replaceChildren();
   const pct = s => `${(s / total) * 100}%`;
-  const v = only ? null : view;
-  for (const [name, kind] of [["V2", "title"], ["V1", "video"], ["A2", "audio"]]) {
-    const row = el("div", "track");
-    const clips = lay.tracks.find(t => t.track === name)?.clips ?? [];
+  const merging = view === "merge" && !committed;
+  const agentKey = cmp ? key({ [cmp.c.what]: "agent" }) : null;
+  const mainKey = cmp ? key({ [cmp.c.what]: "main" }) : null;
+
+  const clipBox = (c, kind, file, fileLen, side) => {
+    const box = el("div", `clip ${kind === "video" ? "" : kind}`);
+    box.style.left = pct(c.start);
+    box.style.width = pct(c.dur);
+    box.title = `${c.name} · ${c.start.toFixed(2)}–${(c.start + c.dur).toFixed(2)} s`;
+    if (kind === "video") {
+      box.style.backgroundImage = `url(media/${file}.jpg)`;
+      box.style.backgroundSize = `${(fileLen / c.dur) * 100}% 100%`;
+      box.style.backgroundPosition = `${fileLen > c.dur ? (c.start / (fileLen - c.dur)) * 100 : 0}% 0`;
+    }
+    let label = c.name;
+    if (kind === "title") label = D.conflicts.find(x => x.what === "Title").sides[side].replace(/[“”]/g, "");
+    if (kind === "audio") {
+      const gain = side === "base" ? D.music_gain.base : D.music_gain.editor;
+      box.append(wave(D.music_peaks, Math.pow(10, (gain - D.music_gain.base) / 20)));
+    }
+    box.append(el("span", "label", label));
+    return box;
+  };
+  const choosable = (box, c, side) => {
+    box.classList.add("choose", side);
+    box.tabIndex = 0;
+    box.setAttribute("role", "button");
+    box.setAttribute("aria-label", `Keep ${side === "main" ? "main’s" : "the agent’s"} version: ${c.sides[side]}`);
+    box.title = `${side === "main" ? "main" : D.agent_branch}: ${c.sides[side]} · click to keep`;
+    if (cmp?.ear === side) box.dataset.hearing = "";
+    box.addEventListener("pointerdown", e => e.stopPropagation()); // a choice, not a scrub
+    box.addEventListener("click", () => decide(c, side));
+    box.addEventListener("keydown", e => { if (e.key === "Enter") decide(c, side); });
+  };
+
+  for (const [name, kind, label] of TRACKS) {
+    const row = el("div", `track ${name.toLowerCase()}`);
+    const head = el("div", `head ${name.toLowerCase()}`);
+    head.append(el("b", null, name), el("span", null, label));
+    const clips = (cmp ? D.combos[mainKey] : lay).tracks.find(t => t.track === name)?.clips ?? [];
+    const file = cmp ? `choose-${mainKey}` : fileOf(view);
+    const fileLen = lenOf(cmp ? D.combos[mainKey] : lay);
     for (const c of clips) {
       const what = D.conflicts.find(x => x.item === c.item)?.what;
-      const box = el("div", `clip ${kind === "video" ? "" : kind}`);
-      box.style.left = pct(c.start);
-      box.style.width = pct(c.dur);
-      box.title = `${c.name} · ${c.start.toFixed(2)}–${(c.start + c.dur).toFixed(2)} s`;
-      let label = c.name;
-      if (kind === "video") {
-        box.style.backgroundImage = `url(media/${file}.jpg)`;
-        box.style.backgroundSize = `${(fileLen / c.dur) * 100}% 100%`;
-        box.style.backgroundPosition = `${fileLen > c.dur ? (c.start / (fileLen - c.dur)) * 100 : 0}% 0`;
-      }
-      if (kind === "title") {
-        const side = only === "Title" ? onlySide : sideIn("Title", v ?? "merge");
-        label = D.conflicts.find(x => x.what === "Title").sides[side].replace(/[“”]/g, "");
-      }
-      if (kind === "audio") {
-        const side = only === "Music" ? onlySide : sideIn("Music", v ?? "merge");
-        const gain = side === "base" ? D.music_gain.base : D.music_gain.editor;
-        box.append(wave(D.music_peaks, Math.pow(10, (gain - D.music_gain.base) / 20))); // drawn relative to the shared cut's level
-      }
-      box.append(el("span", "label", label));
-      if (what && view === "merge" && !only && !committed) box.dataset.state = picks[what] ? "decided" : "open";
-      if (what && only === what) box.dataset.state = "open";
+      const conflict = what && D.conflicts.find(x => x.what === what);
+      const side = kind === "title" ? (cmp?.c.what === "Title" ? "main" : sideIn("Title", view)) : kind === "audio" ? (cmp?.c.what === "Music" ? "main" : sideIn("Music", view)) : null;
+      const box = clipBox(c, kind, file, fileLen, side);
+      if (what && merging && !picks[what]) {
+        if (cmp?.c.what === what) choosable(box, conflict, "main");
+        else {
+          box.dataset.state = "open";
+          const badge = el("span", "badge", "2 versions");
+          box.append(badge);
+          box.classList.add("openable");
+          box.title = `${HEADLINE[what]} · click to compare`;
+          box.addEventListener("pointerdown", e => e.stopPropagation());
+          box.addEventListener("click", () => compareBoth(conflict));
+        }
+      } else if (what && merging && picks[what]) box.dataset.state = "decided";
       row.append(box);
     }
     if (!clips.length) row.append(el("span", "gone", kind === "audio" ? "No music in this version" : ""));
     tracks.append(row);
+    heads.append(head);
+
+    // the conflict being compared: the agent's version, in its own lane
+    const inThisTrack = cmp && (D.combos[mainKey].tracks.find(t => t.track === name)?.clips.some(x => x.item === cmp.c.item) ||
+      D.combos[agentKey].tracks.find(t => t.track === name)?.clips.some(x => x.item === cmp.c.item));
+    if (!inThisTrack) continue;
+    const alt = el("div", `track alt ${name.toLowerCase()}`);
+    const altHead = el("div", `head alt ${name.toLowerCase()}`);
+    altHead.append(el("b", null, "↳"), el("span", null, "agent"));
+    const al = D.combos[agentKey];
+    const ac = al.tracks.find(t => t.track === name)?.clips.find(x => x.item === cmp.c.item);
+    if (ac) {
+      const box = clipBox(ac, kind, `choose-${agentKey}`, lenOf(al), "agent");
+      choosable(box, cmp.c, "agent");
+      alt.append(box);
+    } else {
+      const mc = D.combos[mainKey].tracks.find(t => t.track === name)?.clips.find(x => x.item === cmp.c.item);
+      const gone = el("div", "clip removed");
+      gone.style.left = pct(mc.start);
+      gone.style.width = pct(mc.dur);
+      gone.append(el("span", "label", "Removed in the agent’s version"));
+      choosable(gone, cmp.c, "agent");
+      alt.append(gone);
+    }
+    tracks.append(alt);
+    heads.append(altHead);
   }
 }
 
@@ -400,12 +514,6 @@ function wave(peaks, amp) {
 }
 
 function renderStatic() {
-  const heads = $("#heads");
-  for (const [n, k] of [["V2", "Titles"], ["V1", "Video"], ["A2", "Music"]]) {
-    const d = el("div");
-    d.append(el("b", null, n), el("span", null, k));
-    heads.append(d);
-  }
   const ruler = $("#ruler");
   for (let s = 0; s <= total + 1e-6; s += 0.5) {
     const tick = el("i", Number.isInteger(s) ? "major" : "");
@@ -454,6 +562,7 @@ function tick() {
 }
 
 function seekFrom(e) {
+  endCompare(false);
   const r = $("#lanes").getBoundingClientRect();
   const t = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * total;
   compare++;
@@ -469,14 +578,21 @@ $("#lanes").addEventListener("pointerdown", e => {
   $("#lanes").addEventListener("pointerup", up);
 });
 
-const toggle = () => { compare++; front.paused || front.ended ? front.play().catch(() => {}) : front.pause(); };
+const toggle = () => {
+  if (cmp) { const go = cmp.vm.paused; [cmp.vm, cmp.vg].forEach(v => (go ? v.play().catch(() => {}) : v.pause())); return; }
+  compare++;
+  front.paused || front.ended ? front.play().catch(() => {}) : front.pause();
+};
 const step = n => { compare++; front.pause(); front.currentTime = Math.max(0, Math.min(front.duration - 1 / RATE, front.currentTime + n / RATE)); };
 $("#playBtn").addEventListener("click", toggle);
 $("#prev").addEventListener("click", () => step(-1));
 $("#next").addEventListener("click", () => step(1));
 document.addEventListener("keydown", e => {
-  if (e.target.closest("button, input, a, li") && e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+  const inControl = e.target instanceof Element && e.target.closest("button, input, a, li");
+  if (inControl && !["ArrowLeft", "ArrowRight", "Escape", "1", "2"].includes(e.key)) return;
   if (e.key === " ") { e.preventDefault(); toggle(); }
+  if (e.key === "Escape" && cmp) endCompare();
+  if (cmp && (e.key === "1" || e.key === "2")) setEar(e.key === "1" ? "main" : "agent");
   if (e.key === "ArrowLeft") { e.preventDefault(); step(e.shiftKey ? -RATE : -1); }
   if (e.key === "ArrowRight") { e.preventDefault(); step(e.shiftKey ? RATE : 1); }
 });
@@ -509,6 +625,15 @@ $("#action").addEventListener("click", () => {
   toast(`Saved on main as version ${D.combos[key()].version}`);
 });
 $("#aboutBtn").addEventListener("click", () => $("#about").showModal());
+{
+  // while comparing, a click on the picture flips to the other version
+  $(".screen").addEventListener("click", e => {
+    if (!cmp || e.target.closest("button")) return;
+    setEar(cmp.ear === "main" ? "agent" : "main");
+  });
+  document.querySelectorAll("#wipe .ear button").forEach(b => b.addEventListener("click", () => setEar(b.dataset.ear)));
+  $("#cmpDone").addEventListener("click", () => endCompare());
+}
 const menu = $("#refMenu");
 menu.addEventListener("beforetoggle", e => {
   const opening = e.newState === "open";

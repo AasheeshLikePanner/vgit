@@ -9,8 +9,8 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500&family=Geist+Mono:wght@400;500&family=Instrument+Serif&display=swap">
-<link rel="stylesheet" href="style.css?v=777c5900">
-<script defer src="demo.js?v=d5c11f6b"></script>
+<link rel="stylesheet" href="style.css?v=0b88ea42">
+<script defer src="demo.js?v=43b40693"></script>
 </head>
 <body>
 <aside id="side">
@@ -49,6 +49,13 @@
       <video id="va" playsinline preload="auto"></video>
       <video id="vb" playsinline preload="auto"></video>
       <div id="tag"></div>
+      <div id="wipe" hidden>
+        <div class="ear" role="group" aria-label="Show and hear">
+          <button type="button" data-ear="main" aria-pressed="true"><span class="sdot" aria-hidden="true"></span>main <kbd>1</kbd></button>
+          <button type="button" data-ear="agent" aria-pressed="false"><span class="sdot" aria-hidden="true"></span>agent <kbd>2</kbd></button>
+        </div>
+        <button type="button" id="cmpDone" class="done">Done <kbd>Esc</kbd></button>
+      </div>
     </div>
   </section>
 
