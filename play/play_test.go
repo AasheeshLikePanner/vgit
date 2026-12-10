@@ -654,3 +654,61 @@ func TestProxyWindowFrameExact(t *testing.T) {
 		}
 	}
 }
+
+// An app render is filed under the piece's content hash. A grade vgit cannot
+// draw must still change that hash, or the app's render of one grade would
+// play for another version with a different grade.
+func TestAppOnlyEffectsChangeContentHash(t *testing.T) {
+	grade := func(look string) json.RawMessage {
+		return json.RawMessage(fmt.Sprintf(`[{"OTIO_SCHEMA":"Effect.1","name":"Color Corrector","effect_name":"Color Corrector","metadata":{"look":%q}}]`, look))
+	}
+	hashes := func(fx json.RawMessage) string {
+		x := tl.New("grade", tl.I(24))
+		x.Media["m"] = &tl.Media{ID: "m", Rate: tl.I(24)}
+		it := &tl.Item{ID: "c", Kind: tl.KClip, Media: "m", In: tl.I(0), Out: tl.I(4), Rate: tl.I(24)}
+		if fx != nil {
+			it.Props = map[string]json.RawMessage{"otio.effects": fx}
+		}
+		x.Items["c"], x.Storyline = it, []tl.ItemID{"c"}
+		var s []string
+		for _, p := range Pieces(x) {
+			s = append(s, p.ContentHash())
+		}
+		return strings.Join(s, ",")
+	}
+	warm, teal, none := hashes(grade("warm")), hashes(grade("teal-orange")), hashes(nil)
+	if warm == teal || warm == none {
+		t.Fatal("two grades vgit cannot draw got the same pieces: their app renders would be mixed up")
+	}
+	if warm != hashes(grade("warm")) {
+		t.Fatal("the same grade must give the same pieces, or app renders are never reused")
+	}
+}
+
+// A shot keeps its own sound when a music track is added, even music cut
+// from another part of the same file; it goes quiet only when its own
+// recording is on a sound track in sync (linked sound), so it is not doubled.
+func TestShotSoundWithMusicFromSameFile(t *testing.T) {
+	heardShot := func(soundIn tl.Rat) bool {
+		x := tl.New("mix", tl.I(24))
+		x.Media["film"] = &tl.Media{ID: "film", Rate: tl.I(24)}
+		x.Lanes[-1] = tl.Lane{Kind: "Audio"}
+		x.Items["shot"] = &tl.Item{ID: "shot", Kind: tl.KClip, Media: "film", In: tl.I(118), Out: tl.I(121), Rate: tl.I(24)}
+		x.Items["snd"] = &tl.Item{ID: "snd", Kind: tl.KClip, Media: "film", In: soundIn, Out: soundIn.Add(tl.I(3)), Rate: tl.I(24),
+			Anchor: &tl.Anchor{Offset: tl.I(0), Lane: -1, How: "floating"}}
+		x.Storyline = []tl.ItemID{"shot"}
+		for _, l := range Pieces(x)[0].Layers {
+			if l.Lane == 0 {
+				return l.Audio
+			}
+		}
+		t.Fatal("no picture layer")
+		return false
+	}
+	if !heardShot(tl.I(660)) {
+		t.Fatal("music from the credits of the same file muted the shot's dialogue")
+	}
+	if heardShot(tl.I(118)) {
+		t.Fatal("the shot's own linked sound is on A1: the shot must not be heard twice")
+	}
+}

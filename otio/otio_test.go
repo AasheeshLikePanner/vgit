@@ -479,3 +479,49 @@ func TestFadesAroundGapsOnSecondaryTrack(t *testing.T) {
 		t.Fatalf("round trip changed: %s", tl.Summarize(ch))
 	}
 }
+
+// A replace edit (a new graphic, take or cue in the same slot) is the same
+// clip with new media. When both versions replace it differently, the merge
+// must ask, not keep both on top of each other.
+func TestReplaceEditIsOneClip(t *testing.T) {
+	cut := func(title string) []byte {
+		rt := func(v float64) map[string]any {
+			return map[string]any{"OTIO_SCHEMA": "RationalTime.1", "rate": 24, "value": v}
+		}
+		clip := func(name, url string, in, dur float64) map[string]any {
+			return map[string]any{"OTIO_SCHEMA": "Clip.2", "name": name,
+				"source_range":               map[string]any{"OTIO_SCHEMA": "TimeRange.1", "start_time": rt(in), "duration": rt(dur)},
+				"media_references":           map[string]any{"DEFAULT_MEDIA": map[string]any{"OTIO_SCHEMA": "ExternalReference.1", "target_url": url}},
+				"active_media_reference_key": "DEFAULT_MEDIA"}
+		}
+		b, _ := json.Marshal(map[string]any{"OTIO_SCHEMA": "Timeline.1", "name": "t", "tracks": map[string]any{"OTIO_SCHEMA": "Stack.1", "children": []any{
+			map[string]any{"OTIO_SCHEMA": "Track.1", "kind": "Video", "children": []any{clip("Shot", "shot.mov", 0, 96)}},
+			map[string]any{"OTIO_SCHEMA": "Track.1", "kind": "Video", "children": []any{
+				map[string]any{"OTIO_SCHEMA": "Gap.1", "source_range": map[string]any{"OTIO_SCHEMA": "TimeRange.1", "start_time": rt(0), "duration": rt(6)}},
+				clip("Lower third", title, 0, 60)}}}}})
+		return b
+	}
+	media := func(u string) tl.MediaID { return tl.MediaID("path:" + u) }
+	imp := func(b []byte, prev *tl.Timeline) *tl.Timeline {
+		x, err := Import(b, prev, media)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return x
+	}
+	base := imp(cut("title-a.png"), nil)
+	ours, theirs := imp(cut("title-b.png"), base), imp(cut("title-c.png"), base)
+	if d := tl.Diff(base, ours); len(d) != 1 || d[0].Kind != "media_swap" {
+		t.Fatalf("replacing the title should be one changed clip, got %+v", d)
+	}
+	m := tl.Merge(base, ours, theirs)
+	titles := 0
+	for _, it := range m.T.Items {
+		if it.Name == "Lower third" {
+			titles++
+		}
+	}
+	if titles != 1 || len(m.Conflicts) != 1 || m.Conflicts[0].Field != "media" {
+		t.Fatalf("two different replacements of one title: want 1 title and a media conflict, got %d titles, %+v", titles, m.Conflicts)
+	}
+}

@@ -764,6 +764,27 @@ func assignIDs(ps []*piece, prev *tl.Timeline) {
 				p.it.ID, taken[best] = best, true
 			}
 		}
+		// A replace edit: the editor swapped what plays in a slot (a new
+		// take, graphic or cue) and left the slot alone. A clip with new
+		// media at the same track, start and length as exactly one unmatched
+		// clip is that clip, so a merge sees one change, and two different
+		// replacements meet as a conflict instead of stacking up.
+		for _, p := range ps {
+			if p.it.ID != "" || p.it.Kind != tl.KClip {
+				continue
+			}
+			var match tl.ItemID
+			n := 0
+			for _, id := range ids {
+				q := prev.Items[id]
+				if !taken[id] && q.Kind == tl.KClip && laneOf(q) == p.lane && pos[id].Start.Eq(p.start) && q.Dur().Eq(p.it.Dur()) {
+					match, n = id, n+1
+				}
+			}
+			if n == 1 {
+				p.it.ID, taken[match] = match, true
+			}
+		}
 	}
 	for i, p := range ps {
 		if p.it.ID != "" {

@@ -48,6 +48,10 @@ type Layer struct {
 	AudioIn  int        `json:"ai,omitempty"` // one-based split-channel source
 	AudioOut int        `json:"ao,omitempty"` // one-based stereo destination
 	Fades    []Fade     `json:"f,omitempty"`
+	// Fx fingerprints the clip's effects, including ones only the editing app
+	// can draw (grades, plug-ins): two versions that differ only there must
+	// not share an app render.
+	Fx string `json:"fx,omitempty"`
 	// Speed is the OTIO time scalar (0 means normal speed, 1); negative plays
 	// backwards. Freeze holds the frame at Src for the whole layer.
 	Speed  float64 `json:"sp,omitempty"`
@@ -236,29 +240,49 @@ func fileTime(src tl.Rat, pr *media.Probe) tl.Rat {
 	return src
 }
 
-// audioLane decides which items are heard: audio lanes always; video lanes
-// only when the timeline has no audio lanes at all (sync sound usually comes
-// in as its own linked audio item).
-func audioLanes(t *tl.Timeline) func(lane int) (video, audio bool) {
-	hasAudio := false
-	isAudio := func(l int) bool {
+// heard decides which clips are heard. Clips on sound tracks always are. A
+// clip on a picture track carries its own sound unless that recording is
+// also on a sound track, in sync (same file, same offset between source and
+// timeline, overlapping): that is how editing apps export linked sound, and
+// it must not play twice. Other sound, even another part of the same file
+// (music from the credits), leaves the picture clip's own sound playing.
+func heard(t *tl.Timeline, sp map[tl.ItemID]tl.Span) (isAudio func(lane int) bool, synced map[tl.ItemID]bool) {
+	isAudio = func(l int) bool {
 		if ln, ok := t.Lanes[l]; ok && ln.Kind != "" {
 			return ln.Kind == "Audio"
 		}
 		return l < 0
 	}
-	for _, it := range t.Items {
-		if it.Anchor != nil && isAudio(it.Anchor.Lane) {
-			hasAudio = true
-			break
+	laneOf := func(it *tl.Item) int {
+		if it.Anchor == nil {
+			return 0
+		}
+		return it.Anchor.Lane
+	}
+	type sound struct {
+		s, e, off tl.Rat
+	}
+	sounds := map[tl.MediaID][]sound{}
+	for id, s := range sp {
+		if it := t.Items[id]; it.Kind == tl.KClip && isAudio(laneOf(it)) {
+			sounds[it.Media] = append(sounds[it.Media], sound{s.Start, s.End, it.In.Sub(s.Start)})
 		}
 	}
-	return func(l int) (bool, bool) {
-		if isAudio(l) {
-			return false, true
+	synced = map[tl.ItemID]bool{}
+	for id, s := range sp {
+		it := t.Items[id]
+		if it.Kind != tl.KClip || isAudio(laneOf(it)) {
+			continue
 		}
-		return true, !hasAudio
+		off := it.In.Sub(s.Start)
+		for _, o := range sounds[it.Media] { // ponytail: clips x sounds of one file; index by offset if a file is used thousands of times
+			if o.off.Eq(off) && o.s.Less(s.End) && s.Start.Less(o.e) {
+				synced[id] = true
+				break
+			}
+		}
 	}
+	return isAudio, synced
 }
 
 // Pieces cuts a timeline into renderable pieces.
@@ -270,7 +294,7 @@ func Pieces(t *tl.Timeline) []*Piece {
 			dur = s.End // floating items can run past the storyline
 		}
 	}
-	kinds := audioLanes(t)
+	isAudio, synced := heard(t, sp)
 	type span struct {
 		id    tl.ItemID
 		s, e  tl.Rat
@@ -393,7 +417,7 @@ func Pieces(t *tl.Timeline) []*Piece {
 				continue
 			}
 			it := t.Items[a.id]
-			v, au := kinds(a.lane)
+			v, au := !isAudio(a.lane), isAudio(a.lane) || !synced[a.id]
 			var fades []Fade
 			for _, f := range a.fades {
 				if f.St.Less(e) && s.Less(f.St.Add(f.D)) { // only fades that touch this piece
@@ -401,6 +425,10 @@ func Pieces(t *tl.Timeline) []*Piece {
 				}
 			}
 			L := Layer{Media: it.Media, Dur: e.Sub(s), At: s.Sub(p0), Lane: a.lane, Video: v, Audio: au, Fades: fades}
+			if fx := it.Props["otio.effects"]; len(fx) > 0 {
+				h := sha256.Sum256(fx)
+				L.Fx = hex.EncodeToString(h[:8])
+			}
 			if au {
 				_ = json.Unmarshal(it.Props["xmeml.audio_input"], &L.AudioIn)
 				_ = json.Unmarshal(it.Props["xmeml.audio_output"], &L.AudioOut)
@@ -540,17 +568,19 @@ func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }
 func (r *Renderer) args(p *Piece, out string, frameOnly bool, probes map[tl.MediaID]*media.Probe) ([]string, string) {
 	rate := fmt.Sprintf("%d/%d", p.Rate.N, p.Rate.D)
 	d := secs(p.Dur)
-	a := []string{"-hide_banner", "-loglevel", "error", "-y",
-		"-f", "lavfi", "-i", fmt.Sprintf("color=c=black:s=%dx%d:r=%s:d=%s", W, H, rate, d)}
-	in := 1
-	var fg []string
-	vlast := "[0:v]"
+	// The black ground, the silence and offline slates are made inside the
+	// filter graph, not as extra -f lavfi inputs: with those inputs FFmpeg's
+	// scheduler deadlocked about 1 run in 160 under load (two of its threads
+	// waiting on each other forever; 0 hangs in 600 runs this way, same bytes).
+	a := []string{"-hide_banner", "-loglevel", "error", "-y"}
+	in := 0
+	fg := []string{fmt.Sprintf("color=c=black:s=%dx%d:r=%s:d=%s[bg]", W, H, rate, d)}
+	vlast := "[bg]"
 	var audio []string
 	var missing strings.Builder
 	if !frameOnly {
-		a = append(a, "-f", "lavfi", "-i", fmt.Sprintf("anullsrc=r=48000:cl=stereo:d=%s", d))
-		audio = append(audio, "[1:a]")
-		in = 2
+		fg = append(fg, fmt.Sprintf("anullsrc=r=48000:cl=stereo:d=%s[sil]", d))
+		audio = append(audio, "[sil]")
 	}
 	// a layer that fills the frame, opaque, for the whole piece hides everything
 	// below it: those layers are not decoded at all (their sound still plays)
@@ -572,10 +602,12 @@ func (r *Renderer) args(p *Piece, out string, frameOnly bool, probes map[tl.Medi
 			need, needDur := l.window(fsrc, srcFrame(pr)) // the stretch of the file this layer reads
 			sc := r.source(l.Media, true, need, needDur)
 			path, still, ok := sc.Path, sc.Still, sc.OK
+			vin := fmt.Sprintf("[%d:v]", in)
 			if !ok {
 				fmt.Fprintf(&missing, "v%d;", li)
 				// offline media: a dark red slate in its place, never a crash
-				a = append(a, "-f", "lavfi", "-i", fmt.Sprintf("color=c=0x5a0000:s=%dx%d:r=%s:d=%s", W, H, rate, secs(l.Dur)))
+				fg = append(fg, fmt.Sprintf("color=c=0x5a0000:s=%dx%d:r=%s:d=%s[sl%d]", W, H, rate, secs(l.Dur), li))
+				vin = fmt.Sprintf("[sl%d]", li)
 			} else if still {
 				a = append(a, "-stream_loop", "-1", "-t", secs(l.Dur), "-i", path)
 			} else {
@@ -607,19 +639,21 @@ func (r *Renderer) args(p *Piece, out string, frameOnly bool, probes map[tl.Medi
 			}
 			if fc != "" {
 				fmtOut = "format=yuva420p"
-				fg = append(fg, fmt.Sprintf("[%d:v]%s%snull[f%d]", in, warp, fc, li))
+				fg = append(fg, fmt.Sprintf("%s%s%snull[f%d]", vin, warp, fc, li))
 				place, _ := l.placement(fw, fh, p.Rate.Float(), fmtOut, true)
 				fg = append(fg, fmt.Sprintf("[f%d]%ssetpts=PTS-STARTPTS+%s/TB,%s[v%d]",
 					li, norm, secs(l.At), place, li))
 			} else {
 				place, _ := l.placement(fw, fh, p.Rate.Float(), fmtOut, alpha)
-				fg = append(fg, fmt.Sprintf("[%d:v]%s%ssetpts=PTS-STARTPTS+%s/TB,%s[v%d]",
-					in, warp, norm, secs(l.At), place, li))
+				fg = append(fg, fmt.Sprintf("%s%s%ssetpts=PTS-STARTPTS+%s/TB,%s[v%d]",
+					vin, warp, norm, secs(l.At), place, li))
 			}
 			_, at := l.placement(fw, fh, p.Rate.Float(), fmtOut, true)
 			fg = append(fg, fmt.Sprintf("%s[v%d]overlay=eof_action=pass:repeatlast=0%s[o%d]", vlast, li, at, li))
 			vlast = fmt.Sprintf("[o%d]", li)
-			in++
+			if ok {
+				in++
+			}
 		}
 		if !frameOnly && l.Audio && !l.Freeze && pr == nil {
 			fmt.Fprintf(&missing, "a%d;", li)
