@@ -303,6 +303,6 @@ button.ghost { box-shadow: none; background: transparent; }
 #branches li { min-width: 0; }
 #branches small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 #detail h3.clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
-#history { max-height: 42%; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #333 transparent; }
+#history { max-height: min(300px, 42dvh); overflow-y: auto; scrollbar-width: thin; scrollbar-color: #333 transparent; }
 #subtitle { min-width: 0; }
 @media (max-width: 860px) { #history { max-height: none; overflow: visible; } }
