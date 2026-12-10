@@ -111,7 +111,7 @@ type Piece struct {
 
 // renderVer is part of every cache key: bump it whenever the output of a
 // render changes for the same piece, so stale cached pieces are never served.
-const renderVer = "12"
+const renderVer = "13"
 
 func (p *Piece) Hash() string {
 	b, _ := json.Marshal(p)
@@ -582,7 +582,11 @@ func (r *Renderer) args(p *Piece, out string, frameOnly bool, probes map[tl.Medi
 				path := sc.Path
 				ms := int64(l.At.Float()*1000 + 0.5)
 				a = append(a, "-ss", fmt.Sprintf("%.6f", math.Max(0, aneed-sc.Off)), "-t", fmt.Sprintf("%.6f", aneedDur), "-i", path)
-				fg = append(fg, fmt.Sprintf("[%d:a]%saresample=48000,aformat=channel_layouts=stereo,%s%sadelay=%d:all=1[a%d]", in, l.audioWarp(), l.gain(p.Rate.Float()), fadeChain(l, p.Start.Add(l.At), false), ms, li))
+				mix := fmt.Sprintf("[%d:a]", in)
+				if !sc.Proxy { // a proxy is already the mix of every stream
+					mix = pr.AudioMix(in)
+				}
+				fg = append(fg, fmt.Sprintf("%s%saresample=48000,aformat=channel_layouts=stereo,%s%sadelay=%d:all=1[a%d]", mix, l.audioWarp(), l.gain(p.Rate.Float()), fadeChain(l, p.Start.Add(l.At), false), ms, li))
 				audio = append(audio, fmt.Sprintf("[a%d]", li))
 				in++
 			}

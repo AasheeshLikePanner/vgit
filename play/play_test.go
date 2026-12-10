@@ -479,3 +479,50 @@ func TestResolveFadesAndFlip(t *testing.T) {
 		t.Fatalf("flip x: left %d right %d, want dark left and white right", l, rr)
 	}
 }
+
+// A camera file with one microphone per audio stream: every stream is heard,
+// from the original and from its proxy (before, only the first one was).
+func TestEveryAudioStreamHeard(t *testing.T) {
+	need(t)
+	d := t.TempDir()
+	src := filepath.Join(d, "cam.mov")
+	ff(t, "-f", "lavfi", "-i", "color=c=gray:s=640x360:r=24:d=3", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:d=3",
+		"-f", "lavfi", "-i", "sine=frequency=1000:sample_rate=48000:d=3", "-map", "0:v", "-map", "1:a", "-map", "2:a",
+		"-c:v", "libx264", "-preset", "ultrafast", "-c:a", "pcm_s16le", "-shortest", src)
+	reg, _ := media.OpenRegistry(filepath.Join(d, "m.json"))
+	px := media.NewProxies(filepath.Join(d, "px"), reg, 2)
+	id := reg.ID(src)
+	if pr, err := px.Probe(context.Background(), id); err != nil || pr.AStreams != 2 {
+		t.Fatalf("probe should count 2 audio streams: %+v %v", pr, err)
+	}
+	x := tl.New("mics", tl.I(24))
+	x.Media[id] = &tl.Media{ID: id, Rate: tl.I(24)}
+	x.Items["c"] = &tl.Item{ID: "c", Kind: tl.KClip, Media: id, In: tl.I(0), Out: tl.I(2), Rate: tl.I(24)}
+	x.Storyline = []tl.ItemID{"c"}
+	level := func(file string, hz int) float64 {
+		out, _ := exec.Command("ffmpeg", "-hide_banner", "-nostats", "-i", file, "-af", fmt.Sprintf("bandpass=f=%d:width_type=q:w=8,volumedetect", hz), "-vn", "-f", "null", "-").CombinedOutput()
+		m := regexp.MustCompile(`mean_volume: ([-0-9.]+) dB`).FindSubmatch(out)
+		if m == nil {
+			t.Fatalf("no level: %s", out)
+		}
+		v, _ := strconv.ParseFloat(string(m[1]), 64)
+		return v
+	}
+	for _, proxied := range []bool{false, true} {
+		if proxied {
+			if _, _, err := px.Ensure(context.Background(), id); err != nil {
+				t.Fatal(err)
+			}
+		}
+		r := NewRenderer(filepath.Join(d, fmt.Sprint("cache", proxied)), reg, px)
+		r.Background = false
+		f, err := r.Render(context.Background(), Pieces(x)[0], "ts")
+		if err != nil {
+			t.Fatal(err)
+		}
+		a, b := level(f, 440), level(f, 1000)
+		if a < -40 || b < -40 || math.Abs(a-b) > 3 {
+			t.Fatalf("proxy=%v: mic 1 at %.1f dB, mic 2 at %.1f dB; both should be heard equally", proxied, a, b)
+		}
+	}
+}

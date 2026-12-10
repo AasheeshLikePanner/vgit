@@ -319,6 +319,9 @@ func cmdMedia(r *repo.Repo, fs *flag.FlagSet, asJSON *bool, args []string) error
 				}
 				if p.Audio {
 					aud = fmt.Sprintf("%s %dch %dHz", p.ACodec, p.Channels, p.Hz)
+					if p.AStreams > 1 {
+						aud += fmt.Sprintf(" x%d", p.AStreams) // e.g. one stream per microphone, all heard
+					}
 				}
 			}
 			file := m.File

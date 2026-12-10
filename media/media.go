@@ -554,9 +554,34 @@ type Probe struct {
 	SAR      float64 `json:"sar,omitempty"`   // pixel aspect; 0 or 1 means square
 	Field    string  `json:"field,omitempty"` // "progressive", "tt", "bb", ... as ffprobe says
 	Rotation int     `json:"rot,omitempty"`   // counter-clockwise degrees the picture is turned (phone footage)
+	// AStreams is how many audio streams the file has. Cameras often record each
+	// microphone as its own stream; all of them are heard, mixed.
+	AStreams int `json:"as,omitempty"`
 }
 
-const probeVer = 2
+// AudioMix is the filter that mixes every audio stream of input in into one,
+// for a filter graph (input label form "[in:a]" when there is just one).
+func (p *Probe) AudioMix(in int) string {
+	if p == nil || p.AStreams <= 1 {
+		return fmt.Sprintf("[%d:a]", in)
+	}
+	var b strings.Builder
+	for i := 0; i < p.AStreams; i++ {
+		fmt.Fprintf(&b, "[%d:a:%d]", in, i)
+	}
+	fmt.Fprintf(&b, "amix=inputs=%d:normalize=0:duration=longest,", p.AStreams)
+	return b.String()
+}
+
+// audioArgs maps the file's sound for a proxy: every stream, mixed.
+func (p *Probe) audioArgs() []string {
+	if p.AStreams <= 1 {
+		return []string{"-map", "0:a:0"}
+	}
+	return []string{"-filter_complex", strings.TrimSuffix(p.AudioMix(0), ",") + "[mix]", "-map", "[mix]"}
+}
+
+const probeVer = 3
 
 // Interlaced reports footage that needs deinterlacing before it is scaled.
 func (p *Probe) Interlaced() bool {
@@ -694,6 +719,7 @@ func ProbeFile(ctx context.Context, p string) (*Probe, error) {
 				fmt.Sscan(s.Hz, &pr.Hz)
 			}
 			pr.Audio = true
+			pr.AStreams++
 		}
 	}
 	pr.Ver = probeVer
@@ -737,7 +763,8 @@ func NewProxies(dir string, reg *Registry, parallel int) *Proxies {
 
 // proxyVer is part of every proxy file name: bump it when proxies change so old ones are rebuilt.
 // 2: lanczos scaling and quality 20 (frames 0.92 alike to the original on grainy 4K, from 0.83).
-const proxyVer = "2"
+// 3: sound proxies mix every audio stream of the file, not just the first.
+const proxyVer = "3"
 
 func key(id tl.MediaID) string {
 	h := sha256.Sum256([]byte(string(id) + "|proxy" + proxyVer))
@@ -799,8 +826,8 @@ func (p *Proxies) EnsureWindow(ctx context.Context, id tl.MediaID, k int64) erro
 	}
 	if pr.Audio {
 		if err := p.once(ctx, p.WinPath(id, k, false), func(tmp string) []string {
-			return []string{"-hide_banner", "-loglevel", "error", "-y", "-ss", from, "-t", win, "-i", src, "-map", "0:a:0", "-vn",
-				"-ac", "2", "-ar", "48000", "-c:a", "pcm_s16le", "-f", "wav", tmp}
+			return append(append([]string{"-hide_banner", "-loglevel", "error", "-y", "-ss", from, "-t", win, "-i", src}, pr.audioArgs()...), "-vn",
+				"-ac", "2", "-ar", "48000", "-c:a", "pcm_s16le", "-f", "wav", tmp)
 		}); err != nil {
 			return err
 		}
@@ -839,8 +866,8 @@ func (p *Proxies) Ensure(ctx context.Context, id tl.MediaID) (video, audio strin
 	}
 	if pr.Audio {
 		if err := p.once(ctx, p.AudioPath(id), func(tmp string) []string {
-			return []string{"-hide_banner", "-loglevel", "error", "-y", "-i", src, "-map", "0:a:0", "-vn",
-				"-ac", "2", "-ar", "48000", "-c:a", "pcm_s16le", "-f", "wav", tmp}
+			return append(append([]string{"-hide_banner", "-loglevel", "error", "-y", "-i", src}, pr.audioArgs()...), "-vn",
+				"-ac", "2", "-ar", "48000", "-c:a", "pcm_s16le", "-f", "wav", tmp)
 		}); err != nil {
 			return "", "", err
 		}
