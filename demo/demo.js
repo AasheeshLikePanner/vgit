@@ -438,6 +438,9 @@ function renderTimeline() {
     box.setAttribute("aria-label", `Keep ${side === "main" ? "main’s" : "the agent’s"} version: ${c.sides[side]}`);
     box.title = `${side === "main" ? "main" : D.agent_branch}: ${c.sides[side]} · click to keep`;
     if (cmp?.ear === side) box.dataset.hearing = "";
+    // which version this is, and whether it's the one kept
+    const kept = picks[c.what] === side;
+    box.append(el("span", `badge side-${side}${kept ? " is-kept" : ""}`, kept ? `✓ kept · ${side}` : side));
     box.addEventListener("pointerdown", e => e.stopPropagation()); // a choice, not a scrub
     box.addEventListener("click", () => decide(c, side));
     box.addEventListener("keydown", e => { if (e.key === "Enter") decide(c, side); });
@@ -455,18 +458,27 @@ function renderTimeline() {
       const conflict = what && D.conflicts.find(x => x.what === what);
       const side = kind === "title" ? (cmp?.c.what === "Title" ? "main" : sideIn("Title", view)) : kind === "audio" ? (cmp?.c.what === "Music" ? "main" : sideIn("Music", view)) : null;
       const box = clipBox(c, kind, file, fileLen, side);
-      if (what && merging && !picks[what]) {
+      if (what && merging) {
         if (cmp?.c.what === what) choosable(box, conflict, "main");
         else {
-          box.dataset.state = "open";
-          const badge = el("span", "badge", "2 versions");
+          // undecided: red, "2 versions". Decided: which one, in its colour.
+          // Either way it opens on click, so a choice can always be changed.
+          const kept = picks[what];
+          box.dataset.state = kept ? "decided" : "open";
+          if (kept) box.dataset.kept = kept;
+          const badge = el("span", `badge${kept ? ` kept-${kept}` : ""}`);
+          badge.append(el("span", "b-rest", kept ? `✓ ${kept}` : "2 versions"), el("span", "b-hover", kept ? "Change ▾" : "Show both ▾"));
           box.append(badge);
           box.classList.add("openable");
-          box.title = `${HEADLINE[what]} · click to compare`;
+          box.tabIndex = 0;
+          box.setAttribute("role", "button");
+          box.title = kept ? `${HEADLINE[what]} · kept ${kept === "main" ? "main’s" : "the agent’s"} · click to change` : `${HEADLINE[what]} · click to see both versions`;
+          box.setAttribute("aria-label", box.title);
           box.addEventListener("pointerdown", e => e.stopPropagation());
           box.addEventListener("click", () => compareBoth(conflict));
+          box.addEventListener("keydown", e => { if (e.key === "Enter") compareBoth(conflict); });
         }
-      } else if (what && merging && picks[what]) box.dataset.state = "decided";
+      }
       row.append(box);
     }
     if (!clips.length) row.append(el("span", "gone", kind === "audio" ? "No music in this version" : ""));
