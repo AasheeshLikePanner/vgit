@@ -745,7 +745,24 @@ type Proxies struct {
 
 	mu       sync.Mutex
 	inflight map[string]*call
+	running  map[string]*exec.Cmd // temp file -> the ffmpeg writing it
 	sem      chan struct{}
+	// Nice runs builds at low CPU priority: in a server they happen in the
+	// background, and the frame someone is waiting for must win the CPU.
+	Nice bool
+}
+
+// Stop kills the proxy builds still running and deletes their half-written
+// files: a server that shuts down must not leave .part files or ffmpeg behind.
+func (p *Proxies) Stop() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for tmp, cmd := range p.running {
+		if cmd.Process != nil {
+			cmd.Process.Kill()
+		}
+		os.Remove(tmp)
+	}
 }
 
 type call struct {
@@ -932,9 +949,25 @@ func (p *Proxies) once(ctx context.Context, out string, args func(tmp string) []
 		}
 		tmp := out + ".part" + fmt.Sprint(time.Now().UnixNano())
 		var stderr bytes.Buffer
-		cmd := exec.CommandContext(context.WithoutCancel(ctx), "ffmpeg", args(tmp)...) // finish for other waiters
+		bin, argv := "ffmpeg", args(tmp)
+		if p.Nice {
+			if nice, err := exec.LookPath("nice"); err == nil {
+				bin, argv = nice, append([]string{"-n", "15", "ffmpeg"}, argv...)
+			}
+		}
+		cmd := exec.CommandContext(context.WithoutCancel(ctx), bin, argv...) // finish for other waiters
 		cmd.Stderr = &stderr
-		if err := cmd.Run(); err != nil {
+		p.mu.Lock()
+		if p.running == nil {
+			p.running = map[string]*exec.Cmd{}
+		}
+		p.running[tmp] = cmd
+		p.mu.Unlock()
+		err := cmd.Run()
+		p.mu.Lock()
+		delete(p.running, tmp)
+		p.mu.Unlock()
+		if err != nil {
 			os.Remove(tmp)
 			return fmt.Errorf("proxy %s: %v: %s", filepath.Base(out), err, strings.TrimSpace(stderr.String()))
 		}

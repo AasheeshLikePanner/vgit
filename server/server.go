@@ -36,6 +36,7 @@ type Server struct {
 
 func New(r *repo.Repo, parallel int) *Server {
 	px := media.NewProxies(r.S.Path("proxies"), r.Media, parallel)
+	px.Nice = true // proxies build in the background here; requests come first
 	return &Server{R: r, Play: play.NewRenderer(r.S.Path("cache"), r.Media, px), Token: os.Getenv("VGIT_TOKEN")}
 }
 

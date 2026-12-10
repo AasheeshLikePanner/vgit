@@ -562,6 +562,11 @@ func run(cmd string, args []string) error {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 		defer stop()
 		go func() { // full hashes in the background: sampled ids get checked without making anyone wait
+			select { // not while the first requests come in: reading every byte competes for the disk
+			case <-time.After(30 * time.Second):
+			case <-ctx.Done():
+				return
+			}
 			if _, problems := r.Media.VerifyFull(ctx, nil); len(problems) > 0 {
 				for _, p := range problems {
 					fmt.Fprintln(os.Stderr, "vgit: media problem:", p)
@@ -594,6 +599,7 @@ func run(cmd string, args []string) error {
 		if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 			return err
 		}
+		s.Play.Proxies.Stop() // no half-built proxy left behind
 		r.Media.Save()
 	case "apply":
 		branch := fs.String("branch", "", "branch to commit on")
