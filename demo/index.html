@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#171815">
+  <title>Watch a merge conflict · vgit</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="demo.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <a class="wordmark" href="https://github.com/AasheeshLikePanner/vgit">vgit</a>
+      <span>Prepared demo</span>
+    </header>
+    <h1>Watch a merge conflict.</h1>
+    <p class="intro">An editor and an agent trimmed the start of the same shot. Listen to both cuts, then choose the one you want in the sequence.</p>
+    <section class="review" aria-label="Review the conflict">
+      <div class="screen">
+        <video id="player" controls playsinline preload="none" poster="media/poster.jpg" aria-label="Conflict preview"></video>
+        <div id="now" class="now" aria-live="polite">Sound on · Shot 2</div>
+      </div>
+      <div class="decisions">
+        <p class="context">Shot 2 <span>Both changed the in point</span></p>
+        <div class="choices" role="group" aria-label="Play a choice">
+          <button type="button" class="take" data-preview="editor" aria-pressed="false"><span>Editor</span><small>Play preview</small></button>
+          <button type="button" class="take" data-preview="agent" aria-pressed="false"><span>Agent</span><small>Play preview</small></button>
+        </div>
+        <div class="actions" role="group" aria-label="Resolve the conflict">
+          <button type="button" data-pick="editor">Keep editor’s cut</button>
+          <button type="button" data-pick="agent">Keep agent’s cut</button>
+        </div>
+        <p id="result" class="result" role="status"></p>
+        <button type="button" id="reset" class="quiet">Reset demo</button>
+      </div>
+    </section>
+    <div class="notes">
+      <p>These are saved vgit renders from a real merge. Your choice plays the corresponding full cut.</p>
+      <a href="https://github.com/AasheeshLikePanner/vgit#readme">Run vgit</a>
+    </div>
+    <p class="credit">Footage: <cite>Tears of Steel</cite> © Blender Foundation, <a href="https://mango.blender.org/">mango.blender.org</a>, <a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>. Excerpts trimmed for this demonstration.</p>
+  </main>
+</body>
+</html>
