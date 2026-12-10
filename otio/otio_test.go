@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"math/rand"
 	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -334,5 +336,52 @@ func TestRoundTripFuzz(t *testing.T) {
 		if !tl.Equal(x, y) {
 			t.Fatalf("seed %d round trip:\n%s\n%s", seed, tl.Canon(x), tl.Canon(y))
 		}
+	}
+}
+
+// Real timelines written by other tools must import, and a round trip through
+// vgit (import, export, import) must change nothing: no clip moved or lost, no
+// transition, effect or marker dropped, nested sequences keep their identity.
+func TestRealSamples(t *testing.T) {
+	files, _ := filepath.Glob("testdata/otio-samples/*.otio")
+	if len(files) < 13 {
+		t.Fatalf("expected the OpenTimelineIO samples, found %d", len(files))
+	}
+	for _, f := range files {
+		t.Run(filepath.Base(f), func(t *testing.T) {
+			data, err := os.ReadFile(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			a, err := Import(data, nil, nil)
+			if err != nil {
+				t.Fatalf("import: %v", err)
+			}
+			out, err := Export(a)
+			if err != nil {
+				t.Fatalf("export: %v", err)
+			}
+			b, err := Import(out, a, nil)
+			if err != nil {
+				t.Fatalf("re-import: %v\n%s", err, out)
+			}
+			if ch := tl.Diff(a, b); len(ch) > 0 {
+				t.Fatalf("round trip changed the timeline: %s", tl.Summarize(ch))
+			}
+			if bytes.Contains(data, []byte("Transition")) && bytes.Count(out, []byte(`"Transition.`)) < bytes.Count(data, []byte(`"Transition.`)) {
+				t.Fatalf("transitions lost: %d -> %d", bytes.Count(data, []byte(`"Transition.`)), bytes.Count(out, []byte(`"Transition.`)))
+			}
+			nf := regexp.MustCompile(`[:\[,]\s*(-?Infinity|-?Inf|NaN)\s*[,\]}\n]`)
+			count := func(b []byte) map[string]int {
+				m := map[string]int{}
+				for _, x := range nf.FindAllSubmatch(b, -1) {
+					m[string(x[1])]++
+				}
+				return m
+			}
+			if a, b := count(data), count(out); fmt.Sprint(a) != fmt.Sprint(b) {
+				t.Fatalf("non-finite values not kept: %v -> %v", a, b)
+			}
+		})
 	}
 }
