@@ -959,7 +959,8 @@ func Export(t *tl.Timeline) ([]byte, error) {
 			if gap := s.Start.Sub(dst.end); !gap.IsZero() {
 				dst.kids = append(dst.kids, gapObj(gap, t.Rate))
 			}
-			if tb, ok := t.Items[id].Props["otio.transition_before"]; ok && !gapNeeded(dst.end, s.Start) && len(dst.kids) > 0 {
+			// a transition into this item follows whatever came before it, a gap included (a fade in from black)
+			if tb, ok := t.Items[id].Props["otio.transition_before"]; ok && len(dst.kids) > 0 {
 				dst.kids = append(dst.kids, tb)
 			}
 			dst.kids = append(dst.kids, itemObj(t, t.Items[id]))

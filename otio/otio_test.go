@@ -385,3 +385,42 @@ func TestRealSamples(t *testing.T) {
 		})
 	}
 }
+
+// A fade in from black on a secondary track (gap, transition, clip) and a fade
+// out to black (clip, transition, gap) must both survive a round trip; real
+// exports from Resolve-style tools and players use both.
+func TestFadesAroundGapsOnSecondaryTrack(t *testing.T) {
+	rt := func(v float64) string { return fmt.Sprintf(`{"OTIO_SCHEMA":"RationalTime.1","rate":24,"value":%g}`, v) }
+	rng := func(s, d float64) string {
+		return fmt.Sprintf(`{"OTIO_SCHEMA":"TimeRange.1","start_time":%s,"duration":%s}`, rt(s), rt(d))
+	}
+	clip := func(name string, s, d float64) string {
+		return fmt.Sprintf(`{"OTIO_SCHEMA":"Clip.2","name":%q,"source_range":%s,"active_media_reference_key":"DEFAULT_MEDIA","media_references":{"DEFAULT_MEDIA":{"OTIO_SCHEMA":"ExternalReference.1","target_url":"%s.mov"}}}`, name, rng(s, d), name)
+	}
+	gap := func(d float64) string { return fmt.Sprintf(`{"OTIO_SCHEMA":"Gap.1","source_range":%s}`, rng(0, d)) }
+	tr := fmt.Sprintf(`{"OTIO_SCHEMA":"Transition.1","name":"Fade","transition_type":"SMPTE_Dissolve","in_offset":%s,"out_offset":%s}`, rt(0), rt(12))
+	tr2 := fmt.Sprintf(`{"OTIO_SCHEMA":"Transition.1","name":"Fade","transition_type":"SMPTE_Dissolve","in_offset":%s,"out_offset":%s}`, rt(12), rt(0))
+	doc := fmt.Sprintf(`{"OTIO_SCHEMA":"Timeline.1","name":"fades","tracks":{"OTIO_SCHEMA":"Stack.1","children":[
+		{"OTIO_SCHEMA":"Track.1","name":"V1","kind":"Video","children":[%s]},
+		{"OTIO_SCHEMA":"Track.1","name":"V2","kind":"Video","children":[%s,%s,%s,%s,%s,%s]}]}}`,
+		clip("main", 0, 240),
+		gap(24), tr, clip("title", 0, 48), tr2, gap(24), clip("end", 0, 24))
+	a, err := Import([]byte(doc), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := Export(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := bytes.Count(out, []byte(`"Transition.`)); n != 2 {
+		t.Fatalf("want both fades kept, got %d transitions\n%s", n, out)
+	}
+	b, err := Import(out, a, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ch := tl.Diff(a, b); len(ch) > 0 {
+		t.Fatalf("round trip changed: %s", tl.Summarize(ch))
+	}
+}
