@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#171815">
-  <title>Watch a merge conflict · vgit</title>
-  <link rel="stylesheet" href="style.css">
-  <script defer src="demo.js"></script>
+  <title>Resolve a video merge · vgit</title>
+  <link rel="stylesheet" href="style.css?v=1796930301">
+  <script defer src="demo.js?v=1796930301"></script>
 </head>
 <body>
   <main>
@@ -14,25 +14,33 @@
       <a class="wordmark" href="https://github.com/AasheeshLikePanner/vgit">vgit</a>
       <span>Prepared demo</span>
     </header>
-    <h1>Watch a merge conflict.</h1>
-    <p class="intro">Two versions trimmed the start of the same shot. vgit stopped and kept both instead of picking one. Listen to each, then keep one: the rest of the cut plays around your choice.</p>
-    <section class="review" aria-label="Review the conflict">
+    <h1>Resolve a video merge.</h1>
+    <p class="intro">An editor and an agent changed the same cut. vgit merged everything they agree on and stopped at four disagreements. Decide each one on its own, by sight and sound, and the whole cut plays with your choices.</p>
+
+    <section class="review" aria-label="Resolve the merge">
       <div class="screen">
-        <video id="player" controls playsinline preload="none" poster="media/poster.jpg" aria-label="Conflict preview"></video>
-        <div id="now" class="now" aria-live="polite">Sound on</div>
+        <video id="player" controls playsinline preload="metadata" poster="media/poster.jpg" aria-label="The cut"></video>
+        <div id="now" class="now" aria-live="polite">Your merge</div>
       </div>
       <div class="decisions">
-        <p class="context">Shot 2 <span>Both versions moved where it starts</span></p>
-        <div id="sides" class="sides"></div>
+        <div class="tally"><strong id="count">4 conflicts</strong><span id="left">Undecided ones play the editor’s side</span></div>
+        <ol id="conflicts" class="conflicts"></ol>
         <p id="result" class="result" role="status"></p>
-        <button type="button" id="reset" class="quiet">Reset demo</button>
+        <button type="button" id="reset" class="quiet">Start over</button>
       </div>
     </section>
+
+    <section class="versions" aria-label="Versions">
+      <div class="tabs" role="tablist" id="tabs"></div>
+      <div id="timeline" class="timeline" role="tabpanel"></div>
+      <p id="caption" class="caption"></p>
+    </section>
+
     <div class="notes">
-      <p>These are saved vgit renders from a real merge. Your choice plays the corresponding full cut.</p>
+      <p>Every picture and sound is a vgit render of a real merge, resolved by vgit for each combination of choices. The grade is the one thing vgit cannot draw: a stand-in for the editing app graded it, attached with <code>vgit attach</code>.</p>
       <a href="https://github.com/AasheeshLikePanner/vgit#readme">Run vgit</a>
     </div>
-    <p class="credit">Footage: <cite>Tears of Steel</cite> © Blender Foundation, <a href="https://mango.blender.org/">mango.blender.org</a>, <a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>. Excerpts trimmed for this demonstration.</p>
+    <p class="credit">Footage: <cite>Tears of Steel</cite> © Blender Foundation, <a href="https://mango.blender.org/">mango.blender.org</a>, <a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>. Excerpts trimmed and regraded for this demonstration.</p>
   </main>
 </body>
 </html>

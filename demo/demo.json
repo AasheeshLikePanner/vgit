@@ -1,76 +1,1133 @@
 {
- "conflict": {
-  "id": "38c43affac",
-  "kind": "same_cell",
-  "item": "i18eae6dcb2",
-  "field": "in",
-  "base": "267/2",
-  "ours": "815/6",
-  "theirs": "3287/24"
- },
+ "rate": 24,
  "line_starts": 136.6,
- "disputed_shot": 1,
- "base": {
-  "branch": "main",
-  "version": "be8265f235",
-  "author": "editor",
-  "agent": false,
-  "message": "Shared cut",
-  "shots": [
-   {
-    "in": 118.0,
-    "out": 121.0
-   },
-   {
-    "in": 133.5,
-    "out": 139.5
-   },
-   {
-    "in": 145.0,
-    "out": 148.0
-   }
-  ]
+ "agent_branch": "agent/tighten-dialogue",
+ "versions": {
+  "base": {
+   "version": "2c4c43bd87",
+   "author": "editor",
+   "agent": false,
+   "message": "Shared cut",
+   "tracks": [
+    {
+     "track": "V1",
+     "clips": [
+      {
+       "name": "Shot 1",
+       "item": "ic4ba57ac4b",
+       "start": 0.0,
+       "dur": 3.0
+      },
+      {
+       "name": "Shot 2 \u00b7 dialogue",
+       "item": "i18eae6dcb2",
+       "start": 3.0,
+       "dur": 6.0
+      },
+      {
+       "name": "Shot 3",
+       "item": "i1168715d28",
+       "start": 9.0,
+       "dur": 4.0
+      }
+     ]
+    },
+    {
+     "track": "V2",
+     "clips": [
+      {
+       "name": "Lower third",
+       "item": "i0668532548",
+       "start": 0.25,
+       "dur": 2.5
+      }
+     ]
+    },
+    {
+     "track": "A2",
+     "clips": [
+      {
+       "name": "Music",
+       "item": "i83873dd486",
+       "start": 0.0,
+       "dur": 9.5
+      }
+     ]
+    }
+   ],
+   "branch": "main",
+   "frames": 312
+  },
+  "editor": {
+   "version": "44659784fc",
+   "author": "editor",
+   "agent": false,
+   "message": "Tighten the pause, credit the director, music down 6 dB, warm grade",
+   "tracks": [
+    {
+     "track": "V1",
+     "clips": [
+      {
+       "name": "Shot 1",
+       "item": "ic4ba57ac4b",
+       "start": 0.0,
+       "dur": 3.0
+      },
+      {
+       "name": "Shot 2 \u00b7 dialogue",
+       "item": "i18eae6dcb2",
+       "start": 3.0,
+       "dur": 3.667
+      },
+      {
+       "name": "Shot 3",
+       "item": "i1168715d28",
+       "start": 6.667,
+       "dur": 4.0
+      }
+     ]
+    },
+    {
+     "track": "V2",
+     "clips": [
+      {
+       "name": "Lower third",
+       "item": "i0668532548",
+       "start": 0.25,
+       "dur": 2.5
+      }
+     ]
+    },
+    {
+     "track": "A2",
+     "clips": [
+      {
+       "name": "Music",
+       "item": "i83873dd486",
+       "start": 0.0,
+       "dur": 9.5
+      }
+     ]
+    }
+   ],
+   "branch": "main",
+   "frames": 256
+  },
+  "agent": {
+   "version": "ebc0d6bb07",
+   "author": "trim-agent",
+   "agent": true,
+   "message": "Tighten the dialogue, credit the director, drop the music, teal-orange grade",
+   "tracks": [
+    {
+     "track": "V1",
+     "clips": [
+      {
+       "name": "Shot 1",
+       "item": "ic4ba57ac4b",
+       "start": 0.0,
+       "dur": 3.0
+      },
+      {
+       "name": "Shot 2 \u00b7 dialogue",
+       "item": "i18eae6dcb2",
+       "start": 3.0,
+       "dur": 2.542
+      },
+      {
+       "name": "Shot 3",
+       "item": "i1168715d28",
+       "start": 5.542,
+       "dur": 4.0
+      }
+     ]
+    },
+    {
+     "track": "V2",
+     "clips": [
+      {
+       "name": "Lower third",
+       "item": "i0668532548",
+       "start": 0.25,
+       "dur": 2.5
+      }
+     ]
+    },
+    {
+     "track": "A2",
+     "clips": []
+    }
+   ],
+   "branch": "agent/tighten-dialogue",
+   "frames": 229
+  }
  },
- "editor": {
-  "branch": "main",
-  "version": "a0bf3d7ea6",
-  "author": "editor",
-  "agent": false,
-  "message": "Tighten the pause, keep the breath",
-  "shots": [
-   {
-    "in": 118.0,
-    "out": 121.0
-   },
-   {
-    "in": 135.83333333333334,
-    "out": 139.5
-   },
-   {
-    "in": 145.0,
-    "out": 148.0
+ "conflicts": [
+  {
+   "id": "38c43affac",
+   "kind": "same_cell",
+   "item": "i18eae6dcb2",
+   "field": "in",
+   "base": "267/2",
+   "ours": "815/6",
+   "theirs": "3287/24",
+   "what": "Trim",
+   "sides": {
+    "base": "Shot 2 started at 133.50 s",
+    "main": "Shot 2 at 135.83 s: keeps the whole line (0.77 s before it)",
+    "agent": "Shot 2 at 136.96 s: starts 0.36 s into the spoken line"
    }
-  ]
+  },
+  {
+   "id": "945e0e7fcb",
+   "kind": "same_cell",
+   "item": "i0668532548",
+   "field": "media",
+   "base": "s1:1b55ca5906b39b66ba110173c989f59d80e2588a25c1590d752a4c8324a0d7a1",
+   "ours": "s1:c5bbee67219cd77655e32631efddcb3f53b7f58f73e77ecec12e2c45db89cc15",
+   "theirs": "s1:b7d94a06a553fec22b538081d2caa1a13b7683bcb26df2daeff13750e5a3d18e",
+   "what": "Title",
+   "sides": {
+    "base": "\u201cTears of Steel\u201d",
+    "main": "\u201cDirected by Ian Hubert\u201d",
+    "agent": "\u201cDir. Ian Hubert\u201d"
+   }
+  },
+  {
+   "id": "e8ebf6a476",
+   "kind": "delete_vs_modify",
+   "item": "i83873dd486",
+   "base": {
+    "item": {
+     "id": "i83873dd486",
+     "kind": "clip",
+     "name": "Music",
+     "media": "s1:f9b18924a6a830cf364a99f2e276960d3d67915d7456142546ff7065fe7363f4",
+     "in": "660",
+     "out": "1339/2",
+     "rate": "24",
+     "anchor": {
+      "offset": "0",
+      "lane": -1,
+      "how": "floating"
+     },
+     "props": {
+      "otio.effects": [
+       {
+        "OTIO_SCHEMA": "Effect.1",
+        "effect_name": "Volume",
+        "metadata": {
+         "Resolve_OTIO": {
+          "Effect Name": "Fairlight Clip Volume and Fades",
+          "Enabled": true,
+          "Parameters": [
+           {
+            "Key Frames": {},
+            "Parameter ID": "volume",
+            "Parameter Value": -4,
+            "Variant Type": "Double"
+           }
+          ]
+         }
+        },
+        "name": "Volume"
+       }
+      ]
+     }
+    },
+    "after": ""
+   },
+   "ours": {
+    "item": {
+     "id": "i83873dd486",
+     "kind": "clip",
+     "name": "Music",
+     "media": "s1:f9b18924a6a830cf364a99f2e276960d3d67915d7456142546ff7065fe7363f4",
+     "in": "660",
+     "out": "1339/2",
+     "rate": "24",
+     "anchor": {
+      "offset": "0",
+      "lane": -1,
+      "how": "floating"
+     },
+     "props": {
+      "otio.effects": [
+       {
+        "OTIO_SCHEMA": "Effect.1",
+        "effect_name": "Volume",
+        "metadata": {
+         "Resolve_OTIO": {
+          "Effect Name": "Fairlight Clip Volume and Fades",
+          "Enabled": true,
+          "Parameters": [
+           {
+            "Key Frames": {},
+            "Parameter ID": "volume",
+            "Parameter Value": -10,
+            "Variant Type": "Double"
+           }
+          ]
+         }
+        },
+        "name": "Volume"
+       }
+      ]
+     }
+    },
+    "after": ""
+   },
+   "theirs": null,
+   "what": "Music",
+   "sides": {
+    "base": "Music at -4 dB",
+    "main": "Music down to -10 dB",
+    "agent": "Music removed"
+   }
+  },
+  {
+   "id": "a9af816518",
+   "kind": "same_cell",
+   "item": "i1168715d28",
+   "field": "props.otio.effects",
+   "base": [],
+   "ours": [
+    {
+     "OTIO_SCHEMA": "Effect.1",
+     "effect_name": "Color Corrector",
+     "metadata": {
+      "look": "warm"
+     },
+     "name": "Color Corrector"
+    }
+   ],
+   "theirs": [
+    {
+     "OTIO_SCHEMA": "Effect.1",
+     "effect_name": "Color Corrector",
+     "metadata": {
+      "look": "teal-orange"
+     },
+     "name": "Color Corrector"
+    }
+   ],
+   "what": "Grade",
+   "sides": {
+    "base": "No grade",
+    "main": "Warm grade",
+    "agent": "Teal-orange grade"
+   }
+  }
+ ],
+ "combos": {
+  "mmmm": {
+   "version": "d4725f413a",
+   "author": "editor",
+   "agent": false,
+   "message": "resolve 1 conflict(s) with ours",
+   "tracks": [
+    {
+     "track": "V1",
+     "clips": [
+      {
+       "name": "Shot 1",
+       "item": "ic4ba57ac4b",
+       "start": 0.0,
+       "dur": 3.0
+      },
+      {
+       "name": "Shot 2 \u00b7 dialogue",
+       "item": "i18eae6dcb2",
+       "start": 3.0,
+       "dur": 3.667
+      },
+      {
+       "name": "Shot 3",
+       "item": "i1168715d28",
+       "start": 6.667,
+       "dur": 4.0
+      }
+     ]
+    },
+    {
+     "track": "V2",
+     "clips": [
+      {
+       "name": "Lower third",
+       "item": "i0668532548",
+       "start": 0.25,
+       "dur": 2.5
+      }
+     ]
+    },
+    {
+     "track": "A2",
+     "clips": [
+      {
+       "name": "Music",
+       "item": "i83873dd486",
+       "start": 0.0,
+       "dur": 9.5
+      }
+     ]
+    }
+   ],
+   "frames": 256
+  },
+  "mmma": {
+   "version": "ae3ef2ff50",
+   "author": "editor",
+   "agent": false,
+   "message": "resolve 1 conflict(s) with theirs",
+   "tracks": [
+    {
+     "track": "V1",
+     "clips": [
+      {
+       "name": "Shot 1",
+       "item": "ic4ba57ac4b",
+       "start": 0.0,
+       "dur": 3.0
+      },
+      {
+       "name": "Shot 2 \u00b7 dialogue",
+       "item": "i18eae6dcb2",
+       "start": 3.0,
+       "dur": 3.667
+      },
+      {
+       "name": "Shot 3",
+       "item": "i1168715d28",
+       "start": 6.667,
+       "dur": 4.0
+      }
+     ]
+    },
+    {
+     "track": "V2",
+     "clips": [
+      {
+       "name": "Lower third",
+       "item": "i0668532548",
+       "start": 0.25,
+       "dur": 2.5
+      }
+     ]
+    },
+    {
+     "track": "A2",
+     "clips": [
+      {
+       "name": "Music",
+       "item": "i83873dd486",
+       "start": 0.0,
+       "dur": 9.5
+      }
+     ]
+    }
+   ],
+   "frames": 256
+  },
+  "mmam": {
+   "version": "66e02f73c5",
+   "author": "editor",
+   "agent": false,
+   "message": "resolve 1 conflict(s) with ours",
+   "tracks": [
+    {
+     "track": "V1",
+     "clips": [
+      {
+       "name": "Shot 1",
+       "item": "ic4ba57ac4b",
+       "start": 0.0,
+       "dur": 3.0
+      },
+      {
+       "name": "Shot 2 \u00b7 dialogue",
+       "item": "i18eae6dcb2",
+       "start": 3.0,
+       "dur": 3.667
+      },
+      {
+       "name": "Shot 3",
+       "item": "i1168715d28",
+       "start": 6.667,
+       "dur": 4.0
+      }
+     ]
+    },
+    {
+     "track": "V2",
+     "clips": [
+      {
+       "name": "Lower third",
+       "item": "i0668532548",
+       "start": 0.25,
+       "dur": 2.5
+      }
+     ]
+    },
+    {
+     "track": "A2",
+     "clips": []
+    }
+   ],
+   "frames": 256
+  },
+  "mmaa": {
+   "version": "a687e64084",
+   "author": "editor",
+   "agent": false,
+   "message": "resolve 1 conflict(s) with theirs",
+   "tracks": [
+    {
+     "track": "V1",
+     "clips": [
+      {
+       "name": "Shot 1",
+       "item": "ic4ba57ac4b",
+       "start": 0.0,
+       "dur": 3.0
+      },
+      {
+       "name": "Shot 2 \u00b7 dialogue",
+       "item": "i18eae6dcb2",
+       "start": 3.0,
+       "dur": 3.667
+      },
+      {
+       "name": "Shot 3",
+       "item": "i1168715d28",
+       "start": 6.667,
+       "dur": 4.0
+      }
+     ]
+    },
+    {
+     "track": "V2",
+     "clips": [
+      {
+       "name": "Lower third",
+       "item": "i0668532548",
+       "start": 0.25,
+       "dur": 2.5
+      }
+     ]
+    },
+    {
+     "track": "A2",
+     "clips": []
+    }
+   ],
+   "frames": 256
+  },
+  "mamm": {
+   "version": "9e56825edd",
+   "author": "editor",
+   "agent": false,
+   "message": "resolve 1 conflict(s) with ours",
+   "tracks": [
+    {
+     "track": "V1",
+     "clips": [
+      {
+       "name": "Shot 1",
+       "item": "ic4ba57ac4b",
+       "start": 0.0,
+       "dur": 3.0
+      },
+      {
+       "name": "Shot 2 \u00b7 dialogue",
+       "item": "i18eae6dcb2",
+       "start": 3.0,
+       "dur": 3.667
+      },
+      {
+       "name": "Shot 3",
+       "item": "i1168715d28",
+       "start": 6.667,
+       "dur": 4.0
+      }
+     ]
+    },
+    {
+     "track": "V2",
+     "clips": [
+      {
+       "name": "Lower third",
+       "item": "i0668532548",
+       "start": 0.25,
+       "dur": 2.5
+      }
+     ]
+    },
+    {
+     "track": "A2",
+     "clips": [
+      {
+       "name": "Music",
+       "item": "i83873dd486",
+       "start": 0.0,
+       "dur": 9.5
+      }
+     ]
+    }
+   ],
+   "frames": 256
+  },
+  "mama": {
+   "version": "87c6e6aaa6",
+   "author": "editor",
+   "agent": false,
+   "message": "resolve 1 conflict(s) with theirs",
+   "tracks": [
+    {
+     "track": "V1",
+     "clips": [
+      {
+       "name": "Shot 1",
+       "item": "ic4ba57ac4b",
+       "start": 0.0,
+       "dur": 3.0
+      },
+      {
+       "name": "Shot 2 \u00b7 dialogue",
+       "item": "i18eae6dcb2",
+       "start": 3.0,
+       "dur": 3.667
+      },
+      {
+       "name": "Shot 3",
+       "item": "i1168715d28",
+       "start": 6.667,
+       "dur": 4.0
+      }
+     ]
+    },
+    {
+     "track": "V2",
+     "clips": [
+      {
+       "name": "Lower third",
+       "item": "i0668532548",
+       "start": 0.25,
+       "dur": 2.5
+      }
+     ]
+    },
+    {
+     "track": "A2",
+     "clips": [
+      {
+       "name": "Music",
+       "item": "i83873dd486",
+       "start": 0.0,
+       "dur": 9.5
+      }
+     ]
+    }
+   ],
+   "frames": 256
+  },
+  "maam": {
+   "version": "0efc55730d",
+   "author": "editor",
+   "agent": false,
+   "message": "resolve 1 conflict(s) with ours",
+   "tracks": [
+    {
+     "track": "V1",
+     "clips": [
+      {
+       "name": "Shot 1",
+       "item": "ic4ba57ac4b",
+       "start": 0.0,
+       "dur": 3.0
+      },
+      {
+       "name": "Shot 2 \u00b7 dialogue",
+       "item": "i18eae6dcb2",
+       "start": 3.0,
+       "dur": 3.667
+      },
+      {
+       "name": "Shot 3",
+       "item": "i1168715d28",
+       "start": 6.667,
+       "dur": 4.0
+      }
+     ]
+    },
+    {
+     "track": "V2",
+     "clips": [
+      {
+       "name": "Lower third",
+       "item": "i0668532548",
+       "start": 0.25,
+       "dur": 2.5
+      }
+     ]
+    },
+    {
+     "track": "A2",
+     "clips": []
+    }
+   ],
+   "frames": 256
+  },
+  "maaa": {
+   "version": "72d3439737",
+   "author": "editor",
+   "agent": false,
+   "message": "resolve 1 conflict(s) with theirs",
+   "tracks": [
+    {
+     "track": "V1",
+     "clips": [
+      {
+       "name": "Shot 1",
+       "item": "ic4ba57ac4b",
+       "start": 0.0,
+       "dur": 3.0
+      },
+      {
+       "name": "Shot 2 \u00b7 dialogue",
+       "item": "i18eae6dcb2",
+       "start": 3.0,
+       "dur": 3.667
+      },
+      {
+       "name": "Shot 3",
+       "item": "i1168715d28",
+       "start": 6.667,
+       "dur": 4.0
+      }
+     ]
+    },
+    {
+     "track": "V2",
+     "clips": [
+      {
+       "name": "Lower third",
+       "item": "i0668532548",
+       "start": 0.25,
+       "dur": 2.5
+      }
+     ]
+    },
+    {
+     "track": "A2",
+     "clips": []
+    }
+   ],
+   "frames": 256
+  },
+  "ammm": {
+   "version": "2c0e83e35c",
+   "author": "editor",
+   "agent": false,
+   "message": "resolve 1 conflict(s) with ours",
+   "tracks": [
+    {
+     "track": "V1",
+     "clips": [
+      {
+       "name": "Shot 1",
+       "item": "ic4ba57ac4b",
+       "start": 0.0,
+       "dur": 3.0
+      },
+      {
+       "name": "Shot 2 \u00b7 dialogue",
+       "item": "i18eae6dcb2",
+       "start": 3.0,
+       "dur": 2.542
+      },
+      {
+       "name": "Shot 3",
+       "item": "i1168715d28",
+       "start": 5.542,
+       "dur": 4.0
+      }
+     ]
+    },
+    {
+     "track": "V2",
+     "clips": [
+      {
+       "name": "Lower third",
+       "item": "i0668532548",
+       "start": 0.25,
+       "dur": 2.5
+      }
+     ]
+    },
+    {
+     "track": "A2",
+     "clips": [
+      {
+       "name": "Music",
+       "item": "i83873dd486",
+       "start": 0.0,
+       "dur": 9.5
+      }
+     ]
+    }
+   ],
+   "frames": 229
+  },
+  "amma": {
+   "version": "a97c0116db",
+   "author": "editor",
+   "agent": false,
+   "message": "resolve 1 conflict(s) with theirs",
+   "tracks": [
+    {
+     "track": "V1",
+     "clips": [
+      {
+       "name": "Shot 1",
+       "item": "ic4ba57ac4b",
+       "start": 0.0,
+       "dur": 3.0
+      },
+      {
+       "name": "Shot 2 \u00b7 dialogue",
+       "item": "i18eae6dcb2",
+       "start": 3.0,
+       "dur": 2.542
+      },
+      {
+       "name": "Shot 3",
+       "item": "i1168715d28",
+       "start": 5.542,
+       "dur": 4.0
+      }
+     ]
+    },
+    {
+     "track": "V2",
+     "clips": [
+      {
+       "name": "Lower third",
+       "item": "i0668532548",
+       "start": 0.25,
+       "dur": 2.5
+      }
+     ]
+    },
+    {
+     "track": "A2",
+     "clips": [
+      {
+       "name": "Music",
+       "item": "i83873dd486",
+       "start": 0.0,
+       "dur": 9.5
+      }
+     ]
+    }
+   ],
+   "frames": 229
+  },
+  "amam": {
+   "version": "ada1d1ee39",
+   "author": "editor",
+   "agent": false,
+   "message": "resolve 1 conflict(s) with ours",
+   "tracks": [
+    {
+     "track": "V1",
+     "clips": [
+      {
+       "name": "Shot 1",
+       "item": "ic4ba57ac4b",
+       "start": 0.0,
+       "dur": 3.0
+      },
+      {
+       "name": "Shot 2 \u00b7 dialogue",
+       "item": "i18eae6dcb2",
+       "start": 3.0,
+       "dur": 2.542
+      },
+      {
+       "name": "Shot 3",
+       "item": "i1168715d28",
+       "start": 5.542,
+       "dur": 4.0
+      }
+     ]
+    },
+    {
+     "track": "V2",
+     "clips": [
+      {
+       "name": "Lower third",
+       "item": "i0668532548",
+       "start": 0.25,
+       "dur": 2.5
+      }
+     ]
+    },
+    {
+     "track": "A2",
+     "clips": []
+    }
+   ],
+   "frames": 229
+  },
+  "amaa": {
+   "version": "3d6c4989a5",
+   "author": "editor",
+   "agent": false,
+   "message": "resolve 1 conflict(s) with theirs",
+   "tracks": [
+    {
+     "track": "V1",
+     "clips": [
+      {
+       "name": "Shot 1",
+       "item": "ic4ba57ac4b",
+       "start": 0.0,
+       "dur": 3.0
+      },
+      {
+       "name": "Shot 2 \u00b7 dialogue",
+       "item": "i18eae6dcb2",
+       "start": 3.0,
+       "dur": 2.542
+      },
+      {
+       "name": "Shot 3",
+       "item": "i1168715d28",
+       "start": 5.542,
+       "dur": 4.0
+      }
+     ]
+    },
+    {
+     "track": "V2",
+     "clips": [
+      {
+       "name": "Lower third",
+       "item": "i0668532548",
+       "start": 0.25,
+       "dur": 2.5
+      }
+     ]
+    },
+    {
+     "track": "A2",
+     "clips": []
+    }
+   ],
+   "frames": 229
+  },
+  "aamm": {
+   "version": "8778daae58",
+   "author": "editor",
+   "agent": false,
+   "message": "resolve 1 conflict(s) with ours",
+   "tracks": [
+    {
+     "track": "V1",
+     "clips": [
+      {
+       "name": "Shot 1",
+       "item": "ic4ba57ac4b",
+       "start": 0.0,
+       "dur": 3.0
+      },
+      {
+       "name": "Shot 2 \u00b7 dialogue",
+       "item": "i18eae6dcb2",
+       "start": 3.0,
+       "dur": 2.542
+      },
+      {
+       "name": "Shot 3",
+       "item": "i1168715d28",
+       "start": 5.542,
+       "dur": 4.0
+      }
+     ]
+    },
+    {
+     "track": "V2",
+     "clips": [
+      {
+       "name": "Lower third",
+       "item": "i0668532548",
+       "start": 0.25,
+       "dur": 2.5
+      }
+     ]
+    },
+    {
+     "track": "A2",
+     "clips": [
+      {
+       "name": "Music",
+       "item": "i83873dd486",
+       "start": 0.0,
+       "dur": 9.5
+      }
+     ]
+    }
+   ],
+   "frames": 229
+  },
+  "aama": {
+   "version": "05cd957913",
+   "author": "editor",
+   "agent": false,
+   "message": "resolve 1 conflict(s) with theirs",
+   "tracks": [
+    {
+     "track": "V1",
+     "clips": [
+      {
+       "name": "Shot 1",
+       "item": "ic4ba57ac4b",
+       "start": 0.0,
+       "dur": 3.0
+      },
+      {
+       "name": "Shot 2 \u00b7 dialogue",
+       "item": "i18eae6dcb2",
+       "start": 3.0,
+       "dur": 2.542
+      },
+      {
+       "name": "Shot 3",
+       "item": "i1168715d28",
+       "start": 5.542,
+       "dur": 4.0
+      }
+     ]
+    },
+    {
+     "track": "V2",
+     "clips": [
+      {
+       "name": "Lower third",
+       "item": "i0668532548",
+       "start": 0.25,
+       "dur": 2.5
+      }
+     ]
+    },
+    {
+     "track": "A2",
+     "clips": [
+      {
+       "name": "Music",
+       "item": "i83873dd486",
+       "start": 0.0,
+       "dur": 9.5
+      }
+     ]
+    }
+   ],
+   "frames": 229
+  },
+  "aaam": {
+   "version": "71516befb8",
+   "author": "editor",
+   "agent": false,
+   "message": "resolve 1 conflict(s) with ours",
+   "tracks": [
+    {
+     "track": "V1",
+     "clips": [
+      {
+       "name": "Shot 1",
+       "item": "ic4ba57ac4b",
+       "start": 0.0,
+       "dur": 3.0
+      },
+      {
+       "name": "Shot 2 \u00b7 dialogue",
+       "item": "i18eae6dcb2",
+       "start": 3.0,
+       "dur": 2.542
+      },
+      {
+       "name": "Shot 3",
+       "item": "i1168715d28",
+       "start": 5.542,
+       "dur": 4.0
+      }
+     ]
+    },
+    {
+     "track": "V2",
+     "clips": [
+      {
+       "name": "Lower third",
+       "item": "i0668532548",
+       "start": 0.25,
+       "dur": 2.5
+      }
+     ]
+    },
+    {
+     "track": "A2",
+     "clips": []
+    }
+   ],
+   "frames": 229
+  },
+  "aaaa": {
+   "version": "6bf0be8a7f",
+   "author": "editor",
+   "agent": false,
+   "message": "resolve 1 conflict(s) with theirs",
+   "tracks": [
+    {
+     "track": "V1",
+     "clips": [
+      {
+       "name": "Shot 1",
+       "item": "ic4ba57ac4b",
+       "start": 0.0,
+       "dur": 3.0
+      },
+      {
+       "name": "Shot 2 \u00b7 dialogue",
+       "item": "i18eae6dcb2",
+       "start": 3.0,
+       "dur": 2.542
+      },
+      {
+       "name": "Shot 3",
+       "item": "i1168715d28",
+       "start": 5.542,
+       "dur": 4.0
+      }
+     ]
+    },
+    {
+     "track": "V2",
+     "clips": [
+      {
+       "name": "Lower third",
+       "item": "i0668532548",
+       "start": 0.25,
+       "dur": 2.5
+      }
+     ]
+    },
+    {
+     "track": "A2",
+     "clips": []
+    }
+   ],
+   "frames": 229
+  }
  },
- "agent": {
-  "branch": "agent/tighten-dialogue",
-  "version": "3e5948fa0c",
-  "author": "trim-agent",
-  "agent": true,
-  "message": "Tighten the pause before the line",
-  "shots": [
-   {
-    "in": 118.0,
-    "out": 121.0
-   },
-   {
-    "in": 136.95833333333334,
-    "out": 139.5
-   },
-   {
-    "in": 145.0,
-    "out": 148.0
-   }
-  ]
- }
+ "grade_by": "stand-in for the editing app (ffmpeg colorbalance), attached with vgit attach"
 }

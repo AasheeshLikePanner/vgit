@@ -1,95 +1,175 @@
-// Everything on this page comes from demo.json, which
-// scripts/realmedia/dialoguelab.sh writes from what vgit stored.
-const player = document.querySelector("#player");
-const now = document.querySelector("#now");
-const result = document.querySelector("#result");
-const sidesEl = document.querySelector("#sides");
-let request = 0;
-let data;
-
+// Everything here comes from demo.json, written by
+// scripts/realmedia/conflictdemo.py from what vgit stored and rendered.
+const $ = s => document.querySelector(s);
+const player = $("#player");
 const el = (tag, cls, text) => {
   const e = document.createElement(tag);
   if (cls) e.className = cls;
   if (text != null) e.textContent = text;
   return e;
 };
-const dur = s => s.out - s.in;
-const secs = x => `${x.toFixed(2)} s`;
+const button = (cls, text) => { const b = el("button", cls, text); b.type = "button"; return b; };
 
-function strip(side) {
-  const total = Math.max(...["base", "editor", "agent"].map(k => data[k].shots.reduce((t, s) => t + dur(s), 0)));
-  const row = el("div", "strip");
-  row.setAttribute("role", "img");
-  side.shots.forEach((s, i) => {
-    const shot = el("div", i === data.disputed_shot ? "shot disputed" : "shot", String(i + 1));
-    shot.style.flexBasis = `${(dur(s) / total) * 100}%`;
-    if (i === data.disputed_shot) {
-      const at = (data.line_starts - s.in) / dur(s);
-      const mark = el("i", at < 0 ? "line clipped" : "line");
-      mark.style.left = `${Math.max(0, at) * 100}%`;
-      shot.append(mark);
-    }
-    row.append(shot);
-  });
-  const shot = side.shots[data.disputed_shot];
-  const base = data.base.shots[data.disputed_shot];
-  const lead = data.line_starts - shot.in;
-  const note = lead >= 0
-    ? `Starts ${secs(shot.in - base.in)} later · the line begins ${secs(lead)} in`
-    : `Starts ${secs(shot.in - base.in)} later · cuts ${secs(-lead)} into the line`;
-  row.setAttribute("aria-label", `Three shots; shot 2 ${note.toLowerCase()}`);
-  return [row, el("p", lead >= 0 ? "note" : "note warn", note)];
+let data, picks, tab = "merge", request = 0;
+
+const comboKey = () => data.conflicts.map(c => picks[c.what] === "agent" ? "a" : "m").join("");
+const decided = () => data.conflicts.filter(c => picks[c.what]).length;
+
+function layoutOf(name) {
+  return name === "merge" ? data.combos[comboKey()] : data.versions[name];
 }
 
-function card(key) {
-  const side = data[key];
-  const c = el("article", "side");
-  c.dataset.side = key;
-  const head = el("div", "head");
-  head.append(el("code", "branch", side.branch));
-  if (side.agent) head.append(el("span", "tag", "agent"));
-  head.append(el("span", "author", side.author));
-  c.append(head, el("p", "message", side.message), el("p", "version", `version ${side.version}`), ...strip(side));
-  const buttons = el("div", "buttons");
-  const play = el("button", "play", "Play this cut");
-  play.type = "button";
-  play.setAttribute("aria-pressed", "false");
-  play.addEventListener("click", () => show(key, false));
-  const keep = el("button", "keep", "Keep this one");
-  keep.type = "button";
-  keep.addEventListener("click", () => show(key, true));
-  buttons.append(play, keep);
-  c.append(buttons);
-  return c;
+// Where a conflict happens in a version: so choosing plays the moment itself.
+function momentOf(what, lay) {
+  const v1 = lay.tracks.find(t => t.track === "V1").clips;
+  if (what === "Trim") return Math.max(0, v1[1].start - 1);
+  if (what === "Grade") return Math.max(0, v1[2].start - 0.5);
+  return 0;
 }
 
-async function show(key, keep) {
+async function play(file, label, at = 0) {
   const id = ++request;
-  const side = data[key];
-  sidesEl.querySelectorAll(".play").forEach(b => b.setAttribute("aria-pressed", String(!keep && b.closest(".side").dataset.side === key)));
-  sidesEl.querySelectorAll(".side").forEach(c => c.classList.toggle("kept", keep && c.dataset.side === key));
-  result.textContent = keep ? `Kept ${side.branch} (${side.author}) · conflict resolved, whole cut playing` : "";
-  now.textContent = keep ? "Resolved cut" : `Shot 2 · ${side.branch}`;
-  player.src = `media/${keep ? "chosen-" : ""}${key}.mp4`;
-  try {
-    await player.play();
-  } catch (error) {
-    if (id === request && error.name !== "AbortError") result.textContent = "Playback could not start. Use the video controls to retry.";
+  $("#now").textContent = label;
+  if (!player.src.endsWith(file)) {
+    player.src = file;
+    await new Promise(r => player.addEventListener("loadedmetadata", r, { once: true }));
+    if (id !== request) return;
+  }
+  player.currentTime = at;
+  try { await player.play(); } catch (e) {
+    if (id === request && e.name !== "AbortError") $("#result").textContent = "Playback could not start. Use the video controls.";
   }
 }
 
-document.querySelector("#reset").addEventListener("click", () => {
+function playMerge(at = 0) {
+  play(`media/choose-${comboKey()}.mp4`, decided() === data.conflicts.length ? "Your merge · resolved" : "Your merge", at);
+}
+
+function renderConflicts() {
+  const list = $("#conflicts");
+  list.replaceChildren();
+  for (const c of data.conflicts) {
+    const li = el("li", "conflict");
+    li.dataset.state = picks[c.what] ? "decided" : "open";
+    const head = el("div", "chead");
+    head.append(el("span", "kind", c.what), el("span", "before", `Before: ${c.sides.base}`));
+    const opts = el("div", "options");
+    for (const side of ["main", "agent"]) {
+      const v = data.versions[side === "main" ? "editor" : "agent"];
+      const b = button("option");
+      b.setAttribute("aria-pressed", String(picks[c.what] === side));
+      const who = el("span", "who");
+      who.append(el("code", null, v.branch));
+      if (v.agent) who.append(el("span", "tag", "agent"));
+      b.append(who, el("span", "what", c.sides[side]));
+      if (c.what === "Grade") b.append(el("span", "by", "drawn by the editing app"));
+      b.addEventListener("click", () => {
+        picks[c.what] = side;
+        renderConflicts();
+        if (tab !== "merge") selectTab("merge", false);
+        else renderTimeline();
+        playMerge(momentOf(c.what, layoutOf("merge")));
+      });
+      opts.append(b);
+    }
+    li.append(head, opts);
+    list.append(li);
+  }
+  const n = decided(), all = data.conflicts.length;
+  $("#count").textContent = n === all ? "Merge resolved" : `${all - n} of ${all} conflicts left`;
+  $("#left").textContent = n === all ? "This is the cut vgit commits" : "Undecided ones play the editor’s side, as vgit does";
+  $("#result").textContent = n === all ? `vgit resolve, ${all} times: version ${data.combos[comboKey()].version}` : "";
+}
+
+const TABS = [
+  ["merge", "Your merge"],
+  ["editor", null],
+  ["agent", null],
+  ["base", "Before both"],
+];
+
+function renderTabs() {
+  const bar = $("#tabs");
+  bar.replaceChildren();
+  for (const [key, label] of TABS) {
+    const b = button("tab");
+    b.setAttribute("role", "tab");
+    b.setAttribute("aria-selected", String(tab === key));
+    if (label) b.append(label);
+    else {
+      const v = data.versions[key];
+      b.append(el("code", null, v.branch));
+      if (v.agent) b.append(el("span", "tag", "agent"));
+      b.append(el("span", "author", v.author));
+    }
+    b.addEventListener("click", () => selectTab(key, true));
+    bar.append(b);
+  }
+}
+
+function selectTab(key, andPlay) {
+  tab = key;
+  renderTabs();
+  renderTimeline();
+  if (!andPlay) return;
+  if (key === "merge") playMerge();
+  else play(`media/${key}.mp4`, key === "base" ? "Before both" : `${data.versions[key].branch} · ${data.versions[key].author}`);
+}
+
+function renderTimeline() {
+  const lay = layoutOf(tab);
+  const total = Math.max(...Object.values(data.versions).map(v => v.tracks[0].clips.reduce((t, c) => Math.max(t, c.start + c.dur), 0)));
+  const ids = new Set(data.conflicts.map(c => c.item));
+  const order = ["V2", "V1", "A2"];
+  const box = $("#timeline");
+  box.replaceChildren();
+  const ruler = el("div", "ruler");
+  for (let s = 0; s <= Math.floor(total); s += 2) {
+    const t = el("span", null, `${s}s`);
+    t.style.left = `${(s / total) * 100}%`;
+    ruler.append(t);
+  }
+  box.append(el("span", "lane-name"), ruler);
+  for (const name of order) {
+    const track = lay.tracks.find(t => t.track === name) || { clips: [] };
+    const lane = el("div", name === "A2" ? "lane sound" : "lane");
+    for (const c of track.clips) {
+      const what = data.conflicts.find(x => x.item === c.item)?.what;
+      const b = el("div", ids.has(c.item) ? "clip disputed" : "clip");
+      b.style.left = `${(c.start / total) * 100}%`;
+      b.style.width = `${(c.dur / total) * 100}%`;
+      b.title = `${c.name} · ${c.start.toFixed(2)}–${(c.start + c.dur).toFixed(2)} s`;
+      b.append(el("span", null, c.name));
+      if (what && tab === "merge") b.dataset.state = picks[what] ? "decided" : "open";
+      lane.append(b);
+    }
+    if (!track.clips.length && name === "A2") lane.append(el("span", "empty", "no music"));
+    box.append(el("span", "lane-name", name), lane);
+  }
+  const v = tab === "merge" ? null : data.versions[tab];
+  $("#caption").textContent = tab === "merge"
+    ? "The merge as you have decided it so far. Outlined clips are in conflict."
+    : `${v.message} · version ${v.version}${v.agent ? " · saved on an agent branch" : ""}`;
+}
+
+$("#reset").addEventListener("click", () => {
+  picks = {};
+  renderConflicts();
+  selectTab("merge", false);
   request++;
   player.pause();
   player.removeAttribute("src");
   player.load();
-  sidesEl.querySelectorAll(".play").forEach(b => b.setAttribute("aria-pressed", "false"));
-  sidesEl.querySelectorAll(".side").forEach(c => c.classList.remove("kept"));
-  result.textContent = "";
-  now.textContent = "Sound on";
+  $("#now").textContent = "Your merge";
 });
 
-fetch("demo.json")
+fetch("demo.json?v=1796930301")
   .then(r => r.json())
-  .then(d => { data = d; sidesEl.append(card("editor"), card("agent")); })
-  .catch(() => { result.textContent = "The conflict data could not load."; });
+  .then(d => {
+    data = d;
+    picks = {};
+    renderConflicts();
+    renderTabs();
+    renderTimeline();
+  })
+  .catch(() => { $("#result").textContent = "The merge data could not load."; });
