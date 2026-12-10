@@ -167,9 +167,14 @@ Rule: **no mocks, no synthetic stand-ins for the thing under test.** Every test 
 5. **Probing was too thin** to explain problems: now records codec, pixel format, pixel aspect, field order, channels, sample rate, rotation.
 
 ### Known issues (not fixed yet)
-- A ranged `vgit render -from -to` is one frame short (about 21 ms audio-priming offset inside each piece).
-- Only the first audio stream of a file is used; cameras that record four mono tracks lose three.
-- Dissolves render; wipes, speed ramps, effects and color do not.
+- Resolve settings not yet drawn: Dynamic Zoom (enabled in 2 of 154 real uses), composite blend modes, pitch/yaw, lens correction; color grades need the editing app.
+- A stopped server leaves its half-built proxy until `vgit gc` sweeps it (after an hour).
+
+### Fixed since the first lab run
+- Ranged `vgit render -from -to` was one frame short: now frame-exact, sound exactly as long (end-to-end test decodes every frame).
+- Only the first audio stream of a file was heard: every stream (one per camera microphone) is now mixed in renders and proxies.
+- Pictures with transparency (title PNGs, ProRes 4444) were flattened onto black: they now composite.
+- Layers fully hidden under an opaque one were still decoded: skipped now (a real Resolve timeline rendered 27x faster, identical output).
 
 ## Decisions made
 1. **Hashing huge files: sampled id plus a background full check.** New footage is identified by its size plus 32 evenly spaced 1 MiB blocks (`s1:` ids), so a 100 GB file costs a 32 MiB read, not a full pass (a full pass is about 1 minute on an SSD, 15 minutes on a NAS, hours over the internet). `vgit media -verify` and `vgit serve` later hash every byte once and report any two different files that sampling took for one. Old `sha256:` ids keep working.
