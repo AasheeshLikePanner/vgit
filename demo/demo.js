@@ -10,6 +10,9 @@ const el = (tag, cls, text) => {
 };
 const btn = (cls, text) => { const b = el("button", cls, text); b.type = "button"; return b; };
 const pill = (cls, text) => el("span", `pill ${cls}`, text);
+// Branch names differ at both ends (agent/…/pass-2): keep both, cut the middle.
+const mid = (s, n = 34) => (s.length <= n ? s : `${s.slice(0, Math.ceil(n * 0.45))}…${s.slice(s.length - Math.floor(n * 0.45))}`);
+const named = (tag, cls, full, n) => { const e = el(tag, cls, mid(full, n)); if (e.textContent !== full) e.title = full; return e; };
 const NS = "http://www.w3.org/2000/svg";
 const svg = (tag, attrs) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); return e; };
 
@@ -156,13 +159,15 @@ function renderHistory() {
     li.tabIndex = 0;
     li.setAttribute("aria-current", String(cur));
     const msg = el("div", "msg");
-    msg.append(el("span", null, r.msg ?? r.message));
+    const m = el("span", null, r.msg ?? r.message);
+    m.title = m.textContent;
+    msg.append(m);
     if (r.v === "merge") msg.append(committed ? pill("chip-good", "committed") : pill("chip-bad", `${D.conflicts.length - decided()} to decide`));
     if (r.agent) msg.append(pill("chip-agent", "agent"));
     const meta = el("div", "meta");
     meta.append(el("span", null, `${r.who ?? r.author} · ${String(r.hash ?? r.version).slice(0, 10)}`));
     if (r.v === "merge") meta.append(pill("chip-ref", "main"));
-    if (r.v === "agent") meta.append(pill("chip-ref", D.agent_branch));
+    if (r.v === "agent") { const p = pill("chip-ref", mid(D.agent_branch, 26)); p.title = D.agent_branch; meta.append(p); }
     li.append(msg, meta);
     const go = () => open(r.v);
     li.addEventListener("click", go);
@@ -184,7 +189,9 @@ function renderDetail() {
   box.replaceChildren();
   if (view !== "merge") {
     const v = D.versions[view];
-    box.append(el("h3", null, v.message), el("p", "sub mono", `${v.author} · ${v.branch} · ${v.version}`));
+    const h = el("h3", "clamp", v.message);
+    h.title = v.message;
+    box.append(h, el("p", "sub mono", `${v.author} · ${mid(v.branch, 40)} · ${v.version}`));
     if (view === "base") {
       box.append(el("p", "section", "The cut both versions started from."));
     } else {
@@ -204,7 +211,9 @@ function renderDetail() {
     return;
   }
   const left = D.conflicts.length - decided();
-  box.append(el("h3", null, `Merge ${D.agent_branch} into main`), el("p", "sub mono", `editor · ${D.merge}`));
+  const h = el("h3", "clamp", `Merge ${D.agent_branch} into main`);
+  h.title = h.textContent;
+  box.append(h, el("p", "sub mono", `editor · ${D.merge}`));
   const call = el("p", left ? "callout" : "callout done");
   const b = el("b", null, committed ? "Committed." : left ? `${left} decision${left > 1 ? "s" : ""} to make.` : "Every conflict is decided.");
   call.append(b, document.createTextNode(committed ? ` The merged cut is version ${D.combos[key()].version}.`
@@ -228,7 +237,7 @@ function renderDetail() {
     const dl = el("dl", "vals");
     const row = (label, chip, text, extra) => {
       const dt = el("dt");
-      dt.append(el("code", null, label));
+      dt.append(named("code", null, label, 30));
       if (chip) dt.append(chip);
       const dd = el("dd", null, text);
       if (extra) dd.append(el("span", "muted", ` · ${extra}`));
@@ -335,9 +344,11 @@ function renderStatic() {
     const n = el("span", "name");
     const dot = el("span", "dot");
     dot.style.background = v.agent ? "#8f82ff" : "#e6e6e6";
-    n.append(dot, el("code", null, name));
+    n.append(dot, named("code", null, name, 24));
     if (v.agent) n.append(pill("chip-agent", "agent"));
-    li.append(n, el("small", null, `${v.author} · ${v.version.slice(0, 7)}`));
+    const who = el("small", null, `${v.author} · ${v.version.slice(0, 7)}`);
+    who.title = who.textContent;
+    li.append(n, who);
     branches.append(li);
   }
 }
@@ -396,7 +407,19 @@ $("#commit").addEventListener("click", () => {
   open("merge", { play: true, at: 0 });
 });
 
-fetch("demo.json?v=4e65d0db")
+// break-ui: worst-case data behind a toggle, on localhost only (never live)
+const local = ["localhost", "127.0.0.1"].includes(location.hostname);
+const worst = local && new URLSearchParams(location.search).get("data") === "worst";
+if (local) {
+  const bar = el("div", "devtoggle");
+  for (const [label, on] of [["Demo data", false], ["Worst case", true]]) {
+    const b = btn(on === worst ? "on" : "", label);
+    b.addEventListener("click", () => { const u = new URL(location.href); on ? u.searchParams.set("data", "worst") : u.searchParams.delete("data"); location.href = u; });
+    bar.append(b);
+  }
+  document.body.append(bar);
+}
+fetch(worst ? "demo.worst.json" : "demo.json?v=4e65d0db")
   .then(r => r.json())
   .then(d => {
     D = d;

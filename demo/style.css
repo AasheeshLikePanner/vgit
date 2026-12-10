@@ -286,3 +286,23 @@ button.ghost { box-shadow: none; background: transparent; }
   #bar > div { max-width: 100%; width: 100%; min-width: 0; }
   #subtitle { max-width: 100%; }
 }
+/* break-ui dev toggle (localhost only) */
+.devtoggle { position: fixed; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 99; display: flex; gap: 2px; padding: 3px; border-radius: 999px; background: #3a3a3c; font: 12px system-ui; }
+.devtoggle button { height: 26px; padding: 0 12px; border-radius: 999px; background: transparent; box-shadow: none; color: #ddd; font: inherit; }
+.devtoggle button.on { background: #fff; color: #000; }
+
+/* break-ui fixes: nothing grows past its panel; every section scrolls in its own box */
+.cards { grid-template-columns: minmax(0, 1fr); }
+.card, .card .head, .vals, .vals dt, .vals dd { min-width: 0; }
+.vals dt code { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vals dt .pill { flex-shrink: 0; }
+.acts { min-width: 0; }
+#commits .meta > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+#commits .meta .pill { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+#commits .msg .pill { flex-shrink: 0; }
+#branches li { min-width: 0; }
+#branches small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+#detail h3.clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+#history { max-height: 42%; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #333 transparent; }
+#subtitle { min-width: 0; }
+@media (max-width: 860px) { #history { max-height: none; overflow: visible; } }

@@ -1,0 +1,1331 @@
+{
+ "rate": 24,
+ "line_starts": 136.6,
+ "merge": "209bf75a7a",
+ "music_peaks": [
+  0.125,
+  0.178,
+  0.154,
+  0.125,
+  0.115,
+  0.111,
+  0.12,
+  0.09,
+  0.077,
+  0.092,
+  0.084,
+  0.094,
+  0.12,
+  0.126,
+  0.103,
+  0.095,
+  0.073,
+  0.097,
+  0.102,
+  0.074,
+  0.066,
+  0.068,
+  0.064,
+  0.096,
+  0.086,
+  0.083,
+  0.062,
+  0.066,
+  0.101,
+  0.081,
+  0.075,
+  0.077,
+  0.083,
+  0.069,
+  0.069,
+  0.057,
+  0.058,
+  0.067,
+  0.079,
+  0.079,
+  0.09,
+  0.082,
+  0.072,
+  0.05,
+  0.063,
+  0.057,
+  0.062,
+  0.04,
+  0.047,
+  0.059,
+  0.055,
+  0.052,
+  0.062,
+  0.049,
+  0.065,
+  0.059,
+  0.065,
+  0.077,
+  0.069,
+  0.119,
+  0.272,
+  0.316,
+  0.263,
+  0.181,
+  0.194,
+  0.206,
+  0.256,
+  0.278,
+  0.181,
+  0.218,
+  0.459,
+  0.405,
+  0.336,
+  0.178,
+  0.188,
+  0.18,
+  0.314,
+  0.259,
+  0.163,
+  0.168,
+  0.214,
+  0.252,
+  0.216,
+  0.225,
+  0.197,
+  0.2,
+  0.175,
+  0.149,
+  0.141,
+  0.222,
+  0.223,
+  0.244,
+  0.202,
+  0.293,
+  0.225,
+  0.201,
+  0.145,
+  0.12,
+  0.146,
+  0.215,
+  0.196,
+  0.201,
+  0.242,
+  0.154,
+  0.188,
+  0.205,
+  0.224,
+  0.189,
+  0.23,
+  0.194,
+  0.179,
+  0.181,
+  0.186,
+  0.173,
+  0.176,
+  0.207,
+  0.224,
+  0.193,
+  0.257,
+  0.192,
+  0.198,
+  0.213,
+  0.233,
+  0.212,
+  0.269,
+  0.158,
+  0.195,
+  0.204,
+  0.241,
+  0.236,
+  0.236,
+  0.243,
+  0.337,
+  0.293,
+  0.31,
+  0.3,
+  0.371,
+  0.311,
+  0.307,
+  0.307,
+  0.306,
+  0.301,
+  0.35,
+  0.337,
+  0.259,
+  0.316,
+  0.236,
+  0.241,
+  0.27,
+  0.276,
+  0.242,
+  0.146,
+  0.201,
+  0.372,
+  0.316,
+  0.265,
+  0.21,
+  0.184,
+  0.246,
+  0.238,
+  0.198,
+  0.138,
+  0.187,
+  0.209,
+  0.232,
+  0.198,
+  0.193,
+  0.183,
+  0.242,
+  0.221,
+  0.177,
+  0.165,
+  0.253,
+  0.27,
+  0.255,
+  0.304,
+  0.276,
+  0.287,
+  0.276,
+  0.21,
+  0.196,
+  0.229,
+  0.293,
+  0.228,
+  0.323,
+  0.376,
+  0.251,
+  0.224,
+  0.232,
+  0.259
+ ],
+ "music_gain": {
+  "base": -4,
+  "editor": -10,
+  "agent": null
+ },
+ "agent_branch": "agent/aleksandra-wisniewska-kowalczyk/tighten-dialogue-pass-2-after-client-notes",
+ "versions": {
+  "base": {
+   "version": "4a6e5f5eda",
+   "author": "editor",
+   "agent": false,
+   "message": "Shared cut",
+   "tracks": [
+    {
+     "track": "V1",
+     "clips": [
+      {
+       "name": "IMG_20250914_183022_HDR_portrait_edited_edited.MOV",
+       "item": "ic4ba57ac4b",
+       "start": 0.0,
+       "dur": 3.0
+      },
+      {
+       "name": "Shot 2 \u00b7 \u738b\u79c0\u82f1 dialogue, take 14 (circled)",
+       "item": "i18eae6dcb2",
+       "start": 3.0,
+       "dur": 6.0
+      },
+      {
+       "name": "Shot 3 \u00b7 \u0110\u1eb7ng Th\u1ecb Ng\u1ecdc H\u00e2n reaction",
+       "item": "i1168715d28",
+       "start": 9.0,
+       "dur": 4.0
+      }
+     ]
+    },
+    {
+     "track": "V2",
+     "clips": [
+      {
+       "name": "Lower third",
+       "item": "i0668532548",
+       "start": 0.25,
+       "dur": 2.5
+      }
+     ]
+    },
+    {
+     "track": "A2",
+     "clips": [
+      {
+       "name": "Q3 Board Deck \u2014 temp score FINAL (revised) v12 [approved by legal].wav",
+       "item": "i83873dd486",
+       "start": 0.0,
+       "dur": 9.5
+      }
+     ]
+    }
+   ],
+   "branch": "main",
+   "frames": 312
+  },
+  "editor": {
+   "version": "7af666e966",
+   "author": "Christopher Alexander Montgomery III",
+   "agent": false,
+   "message": "Benachrichtigungseinstellungen: tighten the pause, keep the breath, music down 6 dB, warm grade",
+   "tracks": [
+    {
+     "track": "V1",
+     "clips": [
+      {
+       "name": "IMG_20250914_183022_HDR_portrait_edited_edited.MOV",
+       "item": "ic4ba57ac4b",
+       "start": 0.0,
+       "dur": 3.0
+      },
+      {
+       "name": "Shot 2 \u00b7 \u738b\u79c0\u82f1 dialogue, take 14 (circled)",
+       "item": "i18eae6dcb2",
+       "start": 3.0,
+       "dur": 3.667
+      },
+      {
+       "name": "Shot 3 \u00b7 \u0110\u1eb7ng Th\u1ecb Ng\u1ecdc H\u00e2n reaction",
+       "item": "i1168715d28",
+       "start": 6.667,
+       "dur": 4.0
+      }
+     ]
+    },
+    {
+     "track": "V2",
+     "clips": [
+      {
+       "name": "Lower third",
+       "item": "i0668532548",
+       "start": 0.25,
+       "dur": 2.5
+      }
+     ]
+    },
+    {
+     "track": "A2",
+     "clips": [
+      {
+       "name": "Q3 Board Deck \u2014 temp score FINAL (revised) v12 [approved by legal].wav",
+       "item": "i83873dd486",
+       "start": 0.0,
+       "dur": 9.5
+      }
+     ]
+    }
+   ],
+   "branch": "main",
+   "frames": 256
+  },
+  "agent": {
+   "version": "14417a3390",
+   "author": "Aleksandra Wi\u015bniewska-Kowalczyk (via trim-agent)",
+   "agent": true,
+   "message": "Tighten the dialogue in shot 2 per the client's notes from Tuesday, credit the director in full, drop the temp music until licensing clears, and try the teal-orange look the DP asked for",
+   "tracks": [
+    {
+     "track": "V1",
+     "clips": [
+      {
+       "name": "IMG_20250914_183022_HDR_portrait_edited_edited.MOV",
+       "item": "ic4ba57ac4b",
+       "start": 0.0,
+       "dur": 3.0
+      },
+      {
+       "name": "Shot 2 \u00b7 \u738b\u79c0\u82f1 dialogue, take 14 (circled)",
+       "item": "i18eae6dcb2",
+       "start": 3.0,
+       "dur": 2.542
+      },
+      {
+       "name": "Shot 3 \u00b7 \u0110\u1eb7ng Th\u1ecb Ng\u1ecdc H\u00e2n reaction",
+       "item": "i1168715d28",
+       "start": 5.542,
+       "dur": 4.0
+      }
+     ]
+    },
+    {
+     "track": "V2",
+     "clips": [
+      {
+       "name": "Lower third",
+       "item": "i0668532548",
+       "start": 0.25,
+       "dur": 2.5
+      }
+     ]
+    },
+    {
+     "track": "A2",
+     "clips": []
+    }
+   ],
+   "branch": "agent/aleksandra-wisniewska-kowalczyk/tighten-dialogue-pass-2-after-client-notes",
+   "frames": 229
+  }
+ },
+ "conflicts": [
+  {
+   "id": "38c43affac",
+   "kind": "same_cell",
+   "item": "i18eae6dcb2",
+   "field": "in",
+   "base": "267/2",
+   "ours": "815/6",
+   "theirs": "3287/24",
+   "what": "Trim",
+   "sides": {
+    "base": "Shot 2 started at 133.50 s",
+    "main": "Shot 2 at 135.83 s: keeps the whole line (0.77 s before it)",
+    "agent": "Shot 2 at 136.96 s: starts 0.36 s into the spoken line"
+   }
+  },
+  {
+   "id": "945e0e7fcb",
+   "kind": "same_cell",
+   "item": "i0668532548",
+   "field": "media",
+   "base": "s1:1b55ca5906b39b66ba110173c989f59d80e2588a25c1590d752a4c8324a0d7a1",
+   "ours": "s1:c5bbee67219cd77655e32631efddcb3f53b7f58f73e77ecec12e2c45db89cc15",
+   "theirs": "s1:b7d94a06a553fec22b538081d2caa1a13b7683bcb26df2daeff13750e5a3d18e",
+   "what": "Title",
+   "sides": {
+    "base": "\u201cTears of Steel\u201d",
+    "main": "\u201cWritten and directed by Ian Hubert, produced by the Blender Foundation\u201d",
+    "agent": "\u201cDir. Ian Hubert\u201d"
+   }
+  },
+  {
+   "id": "e8ebf6a476",
+   "kind": "delete_vs_modify",
+   "item": "i83873dd486",
+   "base": {
+    "item": {
+     "id": "i83873dd486",
+     "kind": "clip",
+     "name": "Music",
+     "media": "s1:f9b18924a6a830cf364a99f2e276960d3d67915d7456142546ff7065fe7363f4",
+     "in": "660",
+     "out": "1339/2",
+     "rate": "24",
+     "anchor": {
+      "offset": "0",
+      "lane": -1,
+      "how": "floating"
+     },
+     "props": {
+      "otio.effects": [
+       {
+        "OTIO_SCHEMA": "Effect.1",
+        "effect_name": "Volume",
+        "metadata": {
+         "Resolve_OTIO": {
+          "Effect Name": "Fairlight Clip Volume and Fades",
+          "Enabled": true,
+          "Parameters": [
+           {
+            "Key Frames": {},
+            "Parameter ID": "volume",
+            "Parameter Value": -4,
+            "Variant Type": "Double"
+           }
+          ]
+         }
+        },
+        "name": "Volume"
+       }
+      ]
+     }
+    },
+    "after": ""
+   },
+   "ours": {
+    "item": {
+     "id": "i83873dd486",
+     "kind": "clip",
+     "name": "Music",
+     "media": "s1:f9b18924a6a830cf364a99f2e276960d3d67915d7456142546ff7065fe7363f4",
+     "in": "660",
+     "out": "1339/2",
+     "rate": "24",
+     "anchor": {
+      "offset": "0",
+      "lane": -1,
+      "how": "floating"
+     },
+     "props": {
+      "otio.effects": [
+       {
+        "OTIO_SCHEMA": "Effect.1",
+        "effect_name": "Volume",
+        "metadata": {
+         "Resolve_OTIO": {
+          "Effect Name": "Fairlight Clip Volume and Fades",
+          "Enabled": true,
+          "Parameters": [
+           {
+            "Key Frames": {},
+            "Parameter ID": "volume",
+            "Parameter Value": -10,
+            "Variant Type": "Double"
+           }
+          ]
+         }
+        },
+        "name": "Volume"
+       }
+      ]
+     }
+    },
+    "after": ""
+   },
+   "theirs": null,
+   "what": "Music",
+   "sides": {
+    "base": "Music at -4 dB",
+    "main": "Music down to -10 dB under the dialogue, ducked a further 3 dB at the line",
+    "agent": "Music removed"
+   }
+  },
+  {
+   "id": "a9af816518",
+   "kind": "same_cell",
+   "item": "i1168715d28",
+   "field": "props.otio.effects",
+   "base": [],
+   "ours": [
+    {
+     "OTIO_SCHEMA": "Effect.1",
+     "effect_name": "Color Corrector",
+     "metadata": {
+      "look": "warm"
+     },
+     "name": "Color Corrector"
+    }
+   ],
+   "theirs": [
+    {
+     "OTIO_SCHEMA": "Effect.1",
+     "effect_name": "Color Corrector",
+     "metadata": {
+      "look": "teal-orange"
+     },
+     "name": "Color Corrector"
+    }
+   ],
+   "what": "Grade",
+   "sides": {
+    "base": "No grade",
+    "main": "Warm grade",
+    "agent": "Teal-orange grade"
+   }
+  }
+ ],
+ "combos": {
+  "mmmm": {
+   "version": "de54ea135b",
+   "author": "editor",
+   "agent": false,
+   "message": "resolve 1 conflict(s) with ours",
+   "tracks": [
+    {
+     "track": "V1",
+     "clips": [
+      {
+       "name": "IMG_20250914_183022_HDR_portrait_edited_edited.MOV",
+       "item": "ic4ba57ac4b",
+       "start": 0.0,
+       "dur": 3.0
+      },
+      {
+       "name": "Shot 2 \u00b7 \u738b\u79c0\u82f1 dialogue, take 14 (circled)",
+       "item": "i18eae6dcb2",
+       "start": 3.0,
+       "dur": 3.667
+      },
+      {
+       "name": "Shot 3 \u00b7 \u0110\u1eb7ng Th\u1ecb Ng\u1ecdc H\u00e2n reaction",
+       "item": "i1168715d28",
+       "start": 6.667,
+       "dur": 4.0
+      }
+     ]
+    },
+    {
+     "track": "V2",
+     "clips": [
+      {
+       "name": "Lower third",
+       "item": "i0668532548",
+       "start": 0.25,
+       "dur": 2.5
+      }
+     ]
+    },
+    {
+     "track": "A2",
+     "clips": [
+      {
+       "name": "Q3 Board Deck \u2014 temp score FINAL (revised) v12 [approved by legal].wav",
+       "item": "i83873dd486",
+       "start": 0.0,
+       "dur": 9.5
+      }
+     ]
+    }
+   ],
+   "frames": 256
+  },
+  "mmma": {
+   "version": "5f7261a1bb",
+   "author": "editor",
+   "agent": false,
+   "message": "resolve 1 conflict(s) with theirs",
+   "tracks": [
+    {
+     "track": "V1",
+     "clips": [
+      {
+       "name": "IMG_20250914_183022_HDR_portrait_edited_edited.MOV",
+       "item": "ic4ba57ac4b",
+       "start": 0.0,
+       "dur": 3.0
+      },
+      {
+       "name": "Shot 2 \u00b7 \u738b\u79c0\u82f1 dialogue, take 14 (circled)",
+       "item": "i18eae6dcb2",
+       "start": 3.0,
+       "dur": 3.667
+      },
+      {
+       "name": "Shot 3 \u00b7 \u0110\u1eb7ng Th\u1ecb Ng\u1ecdc H\u00e2n reaction",
+       "item": "i1168715d28",
+       "start": 6.667,
+       "dur": 4.0
+      }
+     ]
+    },
+    {
+     "track": "V2",
+     "clips": [
+      {
+       "name": "Lower third",
+       "item": "i0668532548",
+       "start": 0.25,
+       "dur": 2.5
+      }
+     ]
+    },
+    {
+     "track": "A2",
+     "clips": [
+      {
+       "name": "Q3 Board Deck \u2014 temp score FINAL (revised) v12 [approved by legal].wav",
+       "item": "i83873dd486",
+       "start": 0.0,
+       "dur": 9.5
+      }
+     ]
+    }
+   ],
+   "frames": 256
+  },
+  "mmam": {
+   "version": "50b7f3a27f",
+   "author": "editor",
+   "agent": false,
+   "message": "resolve 1 conflict(s) with ours",
+   "tracks": [
+    {
+     "track": "V1",
+     "clips": [
+      {
+       "name": "IMG_20250914_183022_HDR_portrait_edited_edited.MOV",
+       "item": "ic4ba57ac4b",
+       "start": 0.0,
+       "dur": 3.0
+      },
+      {
+       "name": "Shot 2 \u00b7 \u738b\u79c0\u82f1 dialogue, take 14 (circled)",
+       "item": "i18eae6dcb2",
+       "start": 3.0,
+       "dur": 3.667
+      },
+      {
+       "name": "Shot 3 \u00b7 \u0110\u1eb7ng Th\u1ecb Ng\u1ecdc H\u00e2n reaction",
+       "item": "i1168715d28",
+       "start": 6.667,
+       "dur": 4.0
+      }
+     ]
+    },
+    {
+     "track": "V2",
+     "clips": [
+      {
+       "name": "Lower third",
+       "item": "i0668532548",
+       "start": 0.25,
+       "dur": 2.5
+      }
+     ]
+    },
+    {
+     "track": "A2",
+     "clips": []
+    }
+   ],
+   "frames": 256
+  },
+  "mmaa": {
+   "version": "182b2be5aa",
+   "author": "editor",
+   "agent": false,
+   "message": "resolve 1 conflict(s) with theirs",
+   "tracks": [
+    {
+     "track": "V1",
+     "clips": [
+      {
+       "name": "IMG_20250914_183022_HDR_portrait_edited_edited.MOV",
+       "item": "ic4ba57ac4b",
+       "start": 0.0,
+       "dur": 3.0
+      },
+      {
+       "name": "Shot 2 \u00b7 \u738b\u79c0\u82f1 dialogue, take 14 (circled)",
+       "item": "i18eae6dcb2",
+       "start": 3.0,
+       "dur": 3.667
+      },
+      {
+       "name": "Shot 3 \u00b7 \u0110\u1eb7ng Th\u1ecb Ng\u1ecdc H\u00e2n reaction",
+       "item": "i1168715d28",
+       "start": 6.667,
+       "dur": 4.0
+      }
+     ]
+    },
+    {
+     "track": "V2",
+     "clips": [
+      {
+       "name": "Lower third",
+       "item": "i0668532548",
+       "start": 0.25,
+       "dur": 2.5
+      }
+     ]
+    },
+    {
+     "track": "A2",
+     "clips": []
+    }
+   ],
+   "frames": 256
+  },
+  "mamm": {
+   "version": "b6102256c0",
+   "author": "editor",
+   "agent": false,
+   "message": "resolve 1 conflict(s) with ours",
+   "tracks": [
+    {
+     "track": "V1",
+     "clips": [
+      {
+       "name": "IMG_20250914_183022_HDR_portrait_edited_edited.MOV",
+       "item": "ic4ba57ac4b",
+       "start": 0.0,
+       "dur": 3.0
+      },
+      {
+       "name": "Shot 2 \u00b7 \u738b\u79c0\u82f1 dialogue, take 14 (circled)",
+       "item": "i18eae6dcb2",
+       "start": 3.0,
+       "dur": 3.667
+      },
+      {
+       "name": "Shot 3 \u00b7 \u0110\u1eb7ng Th\u1ecb Ng\u1ecdc H\u00e2n reaction",
+       "item": "i1168715d28",
+       "start": 6.667,
+       "dur": 4.0
+      }
+     ]
+    },
+    {
+     "track": "V2",
+     "clips": [
+      {
+       "name": "Lower third",
+       "item": "i0668532548",
+       "start": 0.25,
+       "dur": 2.5
+      }
+     ]
+    },
+    {
+     "track": "A2",
+     "clips": [
+      {
+       "name": "Q3 Board Deck \u2014 temp score FINAL (revised) v12 [approved by legal].wav",
+       "item": "i83873dd486",
+       "start": 0.0,
+       "dur": 9.5
+      }
+     ]
+    }
+   ],
+   "frames": 256
+  },
+  "mama": {
+   "version": "6309136383",
+   "author": "editor",
+   "agent": false,
+   "message": "resolve 1 conflict(s) with theirs",
+   "tracks": [
+    {
+     "track": "V1",
+     "clips": [
+      {
+       "name": "IMG_20250914_183022_HDR_portrait_edited_edited.MOV",
+       "item": "ic4ba57ac4b",
+       "start": 0.0,
+       "dur": 3.0
+      },
+      {
+       "name": "Shot 2 \u00b7 \u738b\u79c0\u82f1 dialogue, take 14 (circled)",
+       "item": "i18eae6dcb2",
+       "start": 3.0,
+       "dur": 3.667
+      },
+      {
+       "name": "Shot 3 \u00b7 \u0110\u1eb7ng Th\u1ecb Ng\u1ecdc H\u00e2n reaction",
+       "item": "i1168715d28",
+       "start": 6.667,
+       "dur": 4.0
+      }
+     ]
+    },
+    {
+     "track": "V2",
+     "clips": [
+      {
+       "name": "Lower third",
+       "item": "i0668532548",
+       "start": 0.25,
+       "dur": 2.5
+      }
+     ]
+    },
+    {
+     "track": "A2",
+     "clips": [
+      {
+       "name": "Q3 Board Deck \u2014 temp score FINAL (revised) v12 [approved by legal].wav",
+       "item": "i83873dd486",
+       "start": 0.0,
+       "dur": 9.5
+      }
+     ]
+    }
+   ],
+   "frames": 256
+  },
+  "maam": {
+   "version": "95b8d2bc59",
+   "author": "editor",
+   "agent": false,
+   "message": "resolve 1 conflict(s) with ours",
+   "tracks": [
+    {
+     "track": "V1",
+     "clips": [
+      {
+       "name": "IMG_20250914_183022_HDR_portrait_edited_edited.MOV",
+       "item": "ic4ba57ac4b",
+       "start": 0.0,
+       "dur": 3.0
+      },
+      {
+       "name": "Shot 2 \u00b7 \u738b\u79c0\u82f1 dialogue, take 14 (circled)",
+       "item": "i18eae6dcb2",
+       "start": 3.0,
+       "dur": 3.667
+      },
+      {
+       "name": "Shot 3 \u00b7 \u0110\u1eb7ng Th\u1ecb Ng\u1ecdc H\u00e2n reaction",
+       "item": "i1168715d28",
+       "start": 6.667,
+       "dur": 4.0
+      }
+     ]
+    },
+    {
+     "track": "V2",
+     "clips": [
+      {
+       "name": "Lower third",
+       "item": "i0668532548",
+       "start": 0.25,
+       "dur": 2.5
+      }
+     ]
+    },
+    {
+     "track": "A2",
+     "clips": []
+    }
+   ],
+   "frames": 256
+  },
+  "maaa": {
+   "version": "f64b81e68a",
+   "author": "editor",
+   "agent": false,
+   "message": "resolve 1 conflict(s) with theirs",
+   "tracks": [
+    {
+     "track": "V1",
+     "clips": [
+      {
+       "name": "IMG_20250914_183022_HDR_portrait_edited_edited.MOV",
+       "item": "ic4ba57ac4b",
+       "start": 0.0,
+       "dur": 3.0
+      },
+      {
+       "name": "Shot 2 \u00b7 \u738b\u79c0\u82f1 dialogue, take 14 (circled)",
+       "item": "i18eae6dcb2",
+       "start": 3.0,
+       "dur": 3.667
+      },
+      {
+       "name": "Shot 3 \u00b7 \u0110\u1eb7ng Th\u1ecb Ng\u1ecdc H\u00e2n reaction",
+       "item": "i1168715d28",
+       "start": 6.667,
+       "dur": 4.0
+      }
+     ]
+    },
+    {
+     "track": "V2",
+     "clips": [
+      {
+       "name": "Lower third",
+       "item": "i0668532548",
+       "start": 0.25,
+       "dur": 2.5
+      }
+     ]
+    },
+    {
+     "track": "A2",
+     "clips": []
+    }
+   ],
+   "frames": 256
+  },
+  "ammm": {
+   "version": "689cafbbb0",
+   "author": "editor",
+   "agent": false,
+   "message": "resolve 1 conflict(s) with ours",
+   "tracks": [
+    {
+     "track": "V1",
+     "clips": [
+      {
+       "name": "IMG_20250914_183022_HDR_portrait_edited_edited.MOV",
+       "item": "ic4ba57ac4b",
+       "start": 0.0,
+       "dur": 3.0
+      },
+      {
+       "name": "Shot 2 \u00b7 \u738b\u79c0\u82f1 dialogue, take 14 (circled)",
+       "item": "i18eae6dcb2",
+       "start": 3.0,
+       "dur": 2.542
+      },
+      {
+       "name": "Shot 3 \u00b7 \u0110\u1eb7ng Th\u1ecb Ng\u1ecdc H\u00e2n reaction",
+       "item": "i1168715d28",
+       "start": 5.542,
+       "dur": 4.0
+      }
+     ]
+    },
+    {
+     "track": "V2",
+     "clips": [
+      {
+       "name": "Lower third",
+       "item": "i0668532548",
+       "start": 0.25,
+       "dur": 2.5
+      }
+     ]
+    },
+    {
+     "track": "A2",
+     "clips": [
+      {
+       "name": "Q3 Board Deck \u2014 temp score FINAL (revised) v12 [approved by legal].wav",
+       "item": "i83873dd486",
+       "start": 0.0,
+       "dur": 9.5
+      }
+     ]
+    }
+   ],
+   "frames": 229
+  },
+  "amma": {
+   "version": "e53775b77a",
+   "author": "editor",
+   "agent": false,
+   "message": "resolve 1 conflict(s) with theirs",
+   "tracks": [
+    {
+     "track": "V1",
+     "clips": [
+      {
+       "name": "IMG_20250914_183022_HDR_portrait_edited_edited.MOV",
+       "item": "ic4ba57ac4b",
+       "start": 0.0,
+       "dur": 3.0
+      },
+      {
+       "name": "Shot 2 \u00b7 \u738b\u79c0\u82f1 dialogue, take 14 (circled)",
+       "item": "i18eae6dcb2",
+       "start": 3.0,
+       "dur": 2.542
+      },
+      {
+       "name": "Shot 3 \u00b7 \u0110\u1eb7ng Th\u1ecb Ng\u1ecdc H\u00e2n reaction",
+       "item": "i1168715d28",
+       "start": 5.542,
+       "dur": 4.0
+      }
+     ]
+    },
+    {
+     "track": "V2",
+     "clips": [
+      {
+       "name": "Lower third",
+       "item": "i0668532548",
+       "start": 0.25,
+       "dur": 2.5
+      }
+     ]
+    },
+    {
+     "track": "A2",
+     "clips": [
+      {
+       "name": "Q3 Board Deck \u2014 temp score FINAL (revised) v12 [approved by legal].wav",
+       "item": "i83873dd486",
+       "start": 0.0,
+       "dur": 9.5
+      }
+     ]
+    }
+   ],
+   "frames": 229
+  },
+  "amam": {
+   "version": "c0e7d7b262",
+   "author": "editor",
+   "agent": false,
+   "message": "resolve 1 conflict(s) with ours",
+   "tracks": [
+    {
+     "track": "V1",
+     "clips": [
+      {
+       "name": "IMG_20250914_183022_HDR_portrait_edited_edited.MOV",
+       "item": "ic4ba57ac4b",
+       "start": 0.0,
+       "dur": 3.0
+      },
+      {
+       "name": "Shot 2 \u00b7 \u738b\u79c0\u82f1 dialogue, take 14 (circled)",
+       "item": "i18eae6dcb2",
+       "start": 3.0,
+       "dur": 2.542
+      },
+      {
+       "name": "Shot 3 \u00b7 \u0110\u1eb7ng Th\u1ecb Ng\u1ecdc H\u00e2n reaction",
+       "item": "i1168715d28",
+       "start": 5.542,
+       "dur": 4.0
+      }
+     ]
+    },
+    {
+     "track": "V2",
+     "clips": [
+      {
+       "name": "Lower third",
+       "item": "i0668532548",
+       "start": 0.25,
+       "dur": 2.5
+      }
+     ]
+    },
+    {
+     "track": "A2",
+     "clips": []
+    }
+   ],
+   "frames": 229
+  },
+  "amaa": {
+   "version": "4cabe7fa51",
+   "author": "editor",
+   "agent": false,
+   "message": "resolve 1 conflict(s) with theirs",
+   "tracks": [
+    {
+     "track": "V1",
+     "clips": [
+      {
+       "name": "IMG_20250914_183022_HDR_portrait_edited_edited.MOV",
+       "item": "ic4ba57ac4b",
+       "start": 0.0,
+       "dur": 3.0
+      },
+      {
+       "name": "Shot 2 \u00b7 \u738b\u79c0\u82f1 dialogue, take 14 (circled)",
+       "item": "i18eae6dcb2",
+       "start": 3.0,
+       "dur": 2.542
+      },
+      {
+       "name": "Shot 3 \u00b7 \u0110\u1eb7ng Th\u1ecb Ng\u1ecdc H\u00e2n reaction",
+       "item": "i1168715d28",
+       "start": 5.542,
+       "dur": 4.0
+      }
+     ]
+    },
+    {
+     "track": "V2",
+     "clips": [
+      {
+       "name": "Lower third",
+       "item": "i0668532548",
+       "start": 0.25,
+       "dur": 2.5
+      }
+     ]
+    },
+    {
+     "track": "A2",
+     "clips": []
+    }
+   ],
+   "frames": 229
+  },
+  "aamm": {
+   "version": "fb221d724a",
+   "author": "editor",
+   "agent": false,
+   "message": "resolve 1 conflict(s) with ours",
+   "tracks": [
+    {
+     "track": "V1",
+     "clips": [
+      {
+       "name": "IMG_20250914_183022_HDR_portrait_edited_edited.MOV",
+       "item": "ic4ba57ac4b",
+       "start": 0.0,
+       "dur": 3.0
+      },
+      {
+       "name": "Shot 2 \u00b7 \u738b\u79c0\u82f1 dialogue, take 14 (circled)",
+       "item": "i18eae6dcb2",
+       "start": 3.0,
+       "dur": 2.542
+      },
+      {
+       "name": "Shot 3 \u00b7 \u0110\u1eb7ng Th\u1ecb Ng\u1ecdc H\u00e2n reaction",
+       "item": "i1168715d28",
+       "start": 5.542,
+       "dur": 4.0
+      }
+     ]
+    },
+    {
+     "track": "V2",
+     "clips": [
+      {
+       "name": "Lower third",
+       "item": "i0668532548",
+       "start": 0.25,
+       "dur": 2.5
+      }
+     ]
+    },
+    {
+     "track": "A2",
+     "clips": [
+      {
+       "name": "Q3 Board Deck \u2014 temp score FINAL (revised) v12 [approved by legal].wav",
+       "item": "i83873dd486",
+       "start": 0.0,
+       "dur": 9.5
+      }
+     ]
+    }
+   ],
+   "frames": 229
+  },
+  "aama": {
+   "version": "dcd3ed8c98",
+   "author": "editor",
+   "agent": false,
+   "message": "resolve 1 conflict(s) with theirs",
+   "tracks": [
+    {
+     "track": "V1",
+     "clips": [
+      {
+       "name": "IMG_20250914_183022_HDR_portrait_edited_edited.MOV",
+       "item": "ic4ba57ac4b",
+       "start": 0.0,
+       "dur": 3.0
+      },
+      {
+       "name": "Shot 2 \u00b7 \u738b\u79c0\u82f1 dialogue, take 14 (circled)",
+       "item": "i18eae6dcb2",
+       "start": 3.0,
+       "dur": 2.542
+      },
+      {
+       "name": "Shot 3 \u00b7 \u0110\u1eb7ng Th\u1ecb Ng\u1ecdc H\u00e2n reaction",
+       "item": "i1168715d28",
+       "start": 5.542,
+       "dur": 4.0
+      }
+     ]
+    },
+    {
+     "track": "V2",
+     "clips": [
+      {
+       "name": "Lower third",
+       "item": "i0668532548",
+       "start": 0.25,
+       "dur": 2.5
+      }
+     ]
+    },
+    {
+     "track": "A2",
+     "clips": [
+      {
+       "name": "Q3 Board Deck \u2014 temp score FINAL (revised) v12 [approved by legal].wav",
+       "item": "i83873dd486",
+       "start": 0.0,
+       "dur": 9.5
+      }
+     ]
+    }
+   ],
+   "frames": 229
+  },
+  "aaam": {
+   "version": "61546bfcae",
+   "author": "editor",
+   "agent": false,
+   "message": "resolve 1 conflict(s) with ours",
+   "tracks": [
+    {
+     "track": "V1",
+     "clips": [
+      {
+       "name": "IMG_20250914_183022_HDR_portrait_edited_edited.MOV",
+       "item": "ic4ba57ac4b",
+       "start": 0.0,
+       "dur": 3.0
+      },
+      {
+       "name": "Shot 2 \u00b7 \u738b\u79c0\u82f1 dialogue, take 14 (circled)",
+       "item": "i18eae6dcb2",
+       "start": 3.0,
+       "dur": 2.542
+      },
+      {
+       "name": "Shot 3 \u00b7 \u0110\u1eb7ng Th\u1ecb Ng\u1ecdc H\u00e2n reaction",
+       "item": "i1168715d28",
+       "start": 5.542,
+       "dur": 4.0
+      }
+     ]
+    },
+    {
+     "track": "V2",
+     "clips": [
+      {
+       "name": "Lower third",
+       "item": "i0668532548",
+       "start": 0.25,
+       "dur": 2.5
+      }
+     ]
+    },
+    {
+     "track": "A2",
+     "clips": []
+    }
+   ],
+   "frames": 229
+  },
+  "aaaa": {
+   "version": "07450752ff",
+   "author": "editor",
+   "agent": false,
+   "message": "resolve 1 conflict(s) with theirs",
+   "tracks": [
+    {
+     "track": "V1",
+     "clips": [
+      {
+       "name": "IMG_20250914_183022_HDR_portrait_edited_edited.MOV",
+       "item": "ic4ba57ac4b",
+       "start": 0.0,
+       "dur": 3.0
+      },
+      {
+       "name": "Shot 2 \u00b7 \u738b\u79c0\u82f1 dialogue, take 14 (circled)",
+       "item": "i18eae6dcb2",
+       "start": 3.0,
+       "dur": 2.542
+      },
+      {
+       "name": "Shot 3 \u00b7 \u0110\u1eb7ng Th\u1ecb Ng\u1ecdc H\u00e2n reaction",
+       "item": "i1168715d28",
+       "start": 5.542,
+       "dur": 4.0
+      }
+     ]
+    },
+    {
+     "track": "V2",
+     "clips": [
+      {
+       "name": "Lower third",
+       "item": "i0668532548",
+       "start": 0.25,
+       "dur": 2.5
+      }
+     ]
+    },
+    {
+     "track": "A2",
+     "clips": []
+    }
+   ],
+   "frames": 229
+  }
+ },
+ "grade_by": "stand-in for the editing app (ffmpeg colorbalance), attached with vgit attach"
+}
