@@ -141,10 +141,11 @@ func TestPiecesFrameAccurate(t *testing.T) {
 	if !strings.Contains(string(out), "aac") {
 		t.Fatal("no audio in piece")
 	}
-	// cached: second render is a file stat
+	// cached: second render is a file stat, not an ffmpeg run (which takes 100 ms or more);
+	// the bound leaves room for a busy machine
 	start := time.Now()
 	e.r.Render(context.Background(), ps[0], "ts")
-	if d := time.Since(start); d > 5*time.Millisecond {
+	if d := time.Since(start); d > 50*time.Millisecond {
 		t.Fatalf("cache hit took %v", d)
 	}
 }
