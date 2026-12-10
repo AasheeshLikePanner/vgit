@@ -36,6 +36,31 @@ func ff(t *testing.T, args ...string) {
 	}
 }
 
+func TestFractionalRatePieceKeepsLastFrame(t *testing.T) {
+	need(t)
+	dir := t.TempDir()
+	source := filepath.Join(dir, "source.mp4")
+	ff(t, "-f", "lavfi", "-i", "color=red:s=64x36:r=60000/1001:d=3",
+		"-c:v", "libx264", "-preset", "ultrafast", source)
+	reg, err := media.OpenRegistry(filepath.Join(dir, "media.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rate := tl.R(24000, 1001)
+	dur := tl.I(48).Div(rate)
+	piece := &Piece{Rate: rate, Start: dur, Dur: dur, Layers: []Layer{
+		{Media: reg.ID(source), Video: true, Dur: dur},
+	}}
+	renderer := NewRenderer(filepath.Join(dir, "cache"), reg, media.NewProxies(filepath.Join(dir, "proxy"), reg, 1))
+	path, err := renderer.Render(context.Background(), piece, "ts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(lumas(t, path)); got != 48 {
+		t.Fatalf("decoded %d frames, want 48", got)
+	}
+}
+
 // codeOf is the brightness source frame n is painted with.
 func codeOf(n int) float64 { return float64(n%8)*24 + 20 }
 

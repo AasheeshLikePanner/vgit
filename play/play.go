@@ -113,7 +113,7 @@ type Piece struct {
 
 // renderVer is part of every cache key: bump it whenever the output of a
 // render changes for the same piece, so stale cached pieces are never served.
-const renderVer = "14"
+const renderVer = "15"
 
 func (p *Piece) Hash() string {
 	b, _ := json.Marshal(p)
@@ -657,7 +657,9 @@ func (r *Renderer) args(p *Piece, out string, frameOnly bool, probes map[tl.Medi
 			}
 		}
 	}
-	fg = append(fg, fmt.Sprintf("%sfps=%s,format=yuv420p[vout]", vlast, rate))
+	// The base layer already supplies the timeline frame clock. A second
+	// fps filter can drop the final frame at overlay EOF on FFmpeg 6.
+	fg = append(fg, vlast+"format=yuv420p[vout]")
 	if !frameOnly {
 		fg = append(fg, fmt.Sprintf("%samix=inputs=%d:normalize=0:duration=first[aout]", strings.Join(audio, ""), len(audio)))
 	}
