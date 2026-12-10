@@ -172,7 +172,10 @@ func (o imp) str(k string) string { s, _ := o[k].(string); return s }
 func (o imp) schema() string {
 	s := o.str("OTIO_SCHEMA")
 	if i := strings.IndexByte(s, '.'); i >= 0 {
-		return s[:i]
+		s = s[:i]
+	}
+	if s == "Sequence" { // OTIO's old name for Track
+		return "Track"
 	}
 	return s
 }
@@ -274,7 +277,7 @@ func Import(data []byte, prev *tl.Timeline, mf MediaFunc) (out *tl.Timeline, err
 		}
 	}()
 	var root any
-	if err := json.Unmarshal(data, &root); err != nil {
+	if err := json.Unmarshal(protectNonFinite(data), &root); err != nil {
 		return nil, fmt.Errorf("otio: not JSON: %w", err)
 	}
 	top, _ := root.(map[string]any)
@@ -386,6 +389,7 @@ func importTimeline(top imp, prev *tl.Timeline, mf MediaFunc) (*tl.Timeline, err
 		}
 		pos := tl.Rat{}
 		var pendingTrans json.RawMessage
+		var lastOnTrack *tl.Item
 		for ci, ch := range tr.list("children") {
 			if ch == nil {
 				return nil, fmt.Errorf("otio: track %d item %d is not an object", ti, ci)
@@ -421,7 +425,7 @@ func importTimeline(top imp, prev *tl.Timeline, mf MediaFunc) (*tl.Timeline, err
 				return nil, fmt.Errorf("otio: track %d item %d: %w", ti, ci, err)
 			}
 			var mediaID tl.MediaID
-			if kind == "Clip" || kind == "Stack" {
+			if kind == "Clip" || kind == "Stack" || kind == "Track" {
 				var m *tl.Media
 				var ar any
 				mediaID, m, ar = mediaOf(ch, kind, mf)
@@ -456,6 +460,10 @@ func importTimeline(top imp, prev *tl.Timeline, mf MediaFunc) (*tl.Timeline, err
 			itemStart := pos
 			pos = pos.Add(dur)
 			if kind == "Gap" && ti != story {
+				if pendingTrans != nil && lastOnTrack != nil { // a fade out before a gap belongs to the clip before it
+					lastOnTrack.Props["otio.transition_after"] = pendingTrans
+					pendingTrans = nil
+				}
 				continue // spacing on a secondary track
 			}
 			it := &tl.Item{Kind: tl.KClip, Name: ch.str("name"), Media: mediaID, In: start, Out: start.Add(dur), Rate: rate, Props: map[string]json.RawMessage{}}
@@ -476,7 +484,13 @@ func importTimeline(top imp, prev *tl.Timeline, mf MediaFunc) (*tl.Timeline, err
 				it.Props["otio.transition_before"] = pendingTrans
 				pendingTrans = nil
 			}
+			if ti != story {
+				lastOnTrack = it
+			}
 			pieces = append(pieces, p)
+		}
+		if pendingTrans != nil && lastOnTrack != nil { // a fade out at the end of a secondary track
+			lastOnTrack.Props["otio.transition_after"] = pendingTrans
 		}
 	}
 	for _, m := range topVM.Media { // media no clip uses right now
@@ -576,10 +590,11 @@ func readVgit(o imp, props map[string]json.RawMessage) (tl.ItemID, *tl.Anchor, *
 
 // mediaOf returns the clip's media and its available_range (decoded).
 func mediaOf(ch imp, kind string, mf MediaFunc) (tl.MediaID, *tl.Media, any) {
-	if kind == "Stack" {
-		// nested sequence / compound clip: kept opaque, addressed by content
+	if kind == "Stack" || kind == "Track" {
+		// nested sequence / compound clip (a Stack or a Track inside a track):
+		// kept opaque, addressed by content, written back with its own schema
 		b := rawv(map[string]any(ch))
-		h := sha256.Sum256(b)
+		h := sha256.Sum256(rawv(map[string]any{"schema": kind, "children": ch["children"]}))
 		id := tl.MediaID("otio-stack:" + hex.EncodeToString(h[:8]))
 		return id, &tl.Media{ID: id, Extra: map[string]json.RawMessage{"otio.stack": b}}, nil
 	}
@@ -948,6 +963,9 @@ func Export(t *tl.Timeline) ([]byte, error) {
 				dst.kids = append(dst.kids, tb)
 			}
 			dst.kids = append(dst.kids, itemObj(t, t.Items[id]))
+			if ta, ok := t.Items[id].Props["otio.transition_after"]; ok {
+				dst.kids = append(dst.kids, ta)
+			}
 			dst.end = s.End
 		}
 		if len(subs) == 0 {
@@ -964,7 +982,69 @@ func Export(t *tl.Timeline) ([]byte, error) {
 	}
 	stack["children"] = raw(tracks)
 	top["tracks"] = raw(stack)
-	return json.MarshalIndent(top, "", "  ")
+	b, err := json.MarshalIndent(top, "", "  ")
+	return restoreNonFinite(b), err
+}
+
+// OTIO writes Inf, -Infinity and NaN as bare tokens (not legal JSON) in
+// metadata. They travel through vgit as marked strings and come back out as
+// the same tokens, so a file with them round-trips exactly.
+const nonFinite = "__vgit_nonfinite__:"
+
+func protectNonFinite(b []byte) []byte {
+	if !bytes.ContainsAny(b, "IN") {
+		return b
+	}
+	var out []byte
+	inStr, esc := false, false
+	for i := 0; i < len(b); i++ {
+		c := b[i]
+		if inStr {
+			out = append(out, c)
+			switch {
+			case esc:
+				esc = false
+			case c == '\\':
+				esc = true
+			case c == '"':
+				inStr = false
+			}
+			continue
+		}
+		if c == '"' {
+			inStr = true
+			out = append(out, c)
+			continue
+		}
+		for _, tok := range []string{"-Infinity", "Infinity", "-Inf", "Inf", "NaN"} {
+			if bytes.HasPrefix(b[i:], []byte(tok)) && (i+len(tok) == len(b) || !isWordByte(b[i+len(tok)])) {
+				out = append(out, '"')
+				out = append(out, nonFinite+tok...)
+				out = append(out, '"')
+				i += len(tok) - 1
+				c = 0
+				break
+			}
+		}
+		if c != 0 {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func isWordByte(c byte) bool {
+	return c == '_' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+}
+
+func restoreNonFinite(b []byte) []byte {
+	if !bytes.Contains(b, []byte(nonFinite)) {
+		return b
+	}
+	for _, tok := range []string{"-Infinity", "Infinity", "-Inf", "Inf", "NaN"} {
+		b = bytes.ReplaceAll(b, []byte(`"`+nonFinite+tok+`"`), []byte(tok))
+	}
+	return b
 }
 
 func sortedMedia(t *tl.Timeline) []tl.MediaID {
@@ -990,7 +1070,7 @@ func gapNeeded(end, start tl.Rat) bool { return !end.Eq(start) }
 
 func restore(o obj, extra map[string]json.RawMessage) {
 	for k, v := range extra {
-		if strings.HasPrefix(k, "otio.") && k != "otio.stack" && k != "otio.transition_before" {
+		if strings.HasPrefix(k, "otio.") && k != "otio.stack" && k != "otio.transition_before" && k != "otio.transition_after" {
 			o[strings.TrimPrefix(k, "otio.")] = v
 		}
 	}
@@ -1047,7 +1127,7 @@ func itemObj(t *tl.Timeline, it *tl.Item) json.RawMessage {
 		switch k {
 		case "otio.metadata":
 			json.Unmarshal(v, &md)
-		case "otio.transition_before":
+		case "otio.transition_before", "otio.transition_after":
 		default:
 			if strings.HasPrefix(k, "otio.") {
 				o[strings.TrimPrefix(k, "otio.")] = v
