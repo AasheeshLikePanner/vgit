@@ -414,3 +414,16 @@ func TestMergeMetaAndProps(t *testing.T) {
 		t.Fatalf("%+v", r.Conflicts)
 	}
 }
+
+// Changes read in editing words, not in the export format's field names.
+func TestDescribeUsesEditingWords(t *testing.T) {
+	for field, want := range map[string]string{
+		"props.otio.effects": "changed the effects on Shot 3",
+		"props.otio.custom":  "changed custom on Shot 3",
+		"props.vendor.thing": "changed vendor.thing on Shot 3",
+	} {
+		if got := (Change{Kind: "set", Field: field, Name: "Shot 3"}).Describe(); got != want {
+			t.Errorf("%s: got %q, want %q", field, got, want)
+		}
+	}
+}

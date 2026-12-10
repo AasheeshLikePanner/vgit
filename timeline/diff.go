@@ -296,7 +296,20 @@ func (c Change) Describe() string {
 	case "media_swap":
 		return fmt.Sprintf("replaced media of %s", c.Name)
 	}
-	return fmt.Sprintf("changed %s on %s", strings.TrimPrefix(c.Field, "props."), c.Name)
+	field := strings.TrimPrefix(c.Field, "props.")
+	if plain, ok := plainField[field]; ok {
+		field = plain
+	} else if _, rest, ok := strings.Cut(field, "."); ok && (strings.HasPrefix(field, "otio.") || strings.HasPrefix(field, "xmeml.")) {
+		field = rest // a format's own key, without the format's name
+	}
+	return fmt.Sprintf("changed %s on %s", field, c.Name)
+}
+
+// plainField names the settings editors change, the way they say them.
+var plainField = map[string]string{
+	"otio.effects": "the effects", "otio.enabled": "whether it plays", "otio.markers": "the markers",
+	"otio.metadata": "app settings", "xmeml.audio_input": "the audio channel", "xmeml.audio_output": "the audio output",
+	"xmeml.link": "its links", "in": "the start", "out": "the end",
 }
 
 // ChangeStats counts editorial operations and their net effect on the
