@@ -107,22 +107,46 @@ function momentOf(what, lay) {
   if (what === "Grade") return Math.max(0, v1[2].start - 0.6);
   return what === "Title" ? 0 : 0.4;
 }
-async function compareBoth(c) {
+async function compareBoth(c, card) {
   const run = ++compare;
+  const button = card?.querySelector(".play-both");
+  const label = button?.querySelector(".label");
+  const done = () => {
+    if (!card) return;
+    delete card.dataset.playing;
+    if (label) label.textContent = "Play both sides";
+  };
   for (const side of ["main", "agent"]) {
     const k = key({ [c.what]: side });
     const lay = D.combos[k];
     const at = momentOf(c.what, lay);
     renderTimeline(lay, c.what, side);
-    setTag(side === "main" ? "main · editor" : "agent/tighten-dialogue", side);
-    if (!(await show(`choose-${k}`, at, true)) || run !== compare) return;
-    await new Promise(r => {
-      const stop = () => { if (run !== compare || front.currentTime >= at + 3.2 || front.ended) { front.removeEventListener("timeupdate", stop); r(); } };
-      front.addEventListener("timeupdate", stop);
+    setTag(side === "main" ? "main · editor" : mid(D.agent_branch, 30), side);
+    if (card) {
+      card.dataset.playing = side;
+      if (label) label.textContent = side === "main" ? "Playing main’s side…" : "Playing agent’s side…";
+      // a newer action (another compare, a decision, a version switch) ends this one
+      const stopShowing = () => { if (run !== compare) done(); };
+      setTimeout(stopShowing, 4000);
+    }
+    if (!(await show(`choose-${k}`, at, true)) || run !== compare) return done();
+    // the side ends after 3.2 s of it; pausing, a blocked start or a stall ends
+    // the whole comparison instead of leaving it "playing" forever
+    const ended = await new Promise(r => {
+      const v = front;
+      const finish = why => { v.removeEventListener("timeupdate", tick); v.removeEventListener("pause", paused); clearTimeout(cap); r(why); };
+      const tick = () => { if (run !== compare) finish("cancelled"); else if (v.currentTime >= at + 3.2 || v.ended) finish("done"); };
+      const paused = () => { if (v.currentTime < at + 3.15 && !v.ended) finish("paused"); };
+      const cap = setTimeout(() => finish(v.paused ? "paused" : "done"), 6000);
+      v.addEventListener("timeupdate", tick);
+      v.addEventListener("pause", paused);
+      if (v.paused) setTimeout(() => { if (v.paused) finish("paused"); }, 1200); // the browser refused to start it
     });
-    if (run !== compare) return;
+    if (ended !== "done") { if (run === compare) compare++; return done(); }
+    if (run !== compare) return done();
     front.pause();
   }
+  done();
   // back to what is being reviewed, at the moment just compared
   renderTimeline();
   setTag(viewLabel(view), null);
@@ -267,7 +291,7 @@ function renderDetail() {
   const call = el("p", left ? "callout" : "callout done");
   const b = el("b", null, committed ? "Committed." : left ? `${left} decision${left > 1 ? "s" : ""} to make.` : "Every conflict is decided.");
   call.append(b, document.createTextNode(committed ? ` main now points at version ${D.combos[key()].version}, the cut playing above. The editor’s and the agent’s versions stay in the history.`
-    : left ? " The cut already plays with main’s side of each until you choose. Compare both plays the same moment on each side."
+    : left ? " Until you choose, the cut plays main’s side of each. Play both sides to hear and see the difference, then keep one."
       : " Commit to save this cut as a version of main."));
   box.append(call);
   const cards = el("div", "cards");
@@ -287,30 +311,34 @@ function renderDetail() {
     }
     head.append(pill("chip-bad", c.what.toLowerCase()), el("b", null, HEADLINE[c.what]));
     const dl = el("dl", "vals");
-    const row = (label, chip, text, extra) => {
+    const row = (label, chip, text, extra, side) => {
       const dt = el("dt");
+      if (side) dt.dataset.side = side;
       dt.append(named("code", null, label, 30));
       if (chip) dt.append(chip);
       const dd = el("dd", null, text);
+      if (side) dd.dataset.side = side;
       if (extra) dd.append(el("span", "muted", ` · ${extra}`));
       dl.append(dt, dd);
     };
     const by = c.what === "Grade" ? "drawn by the editing app" : null;
-    row("main", null, c.sides.main, by);
-    row(D.agent_branch, pill("chip-agent", "agent"), c.sides.agent, by);
+    row("main", null, c.sides.main, by, "main");
+    row(D.agent_branch, pill("chip-agent", "agent"), c.sides.agent, by, "agent");
     row("before both", null, c.sides.base);
     const acts = el("div", "acts");
-    const cmp = btn("", "");
+    const cmp = btn("play-both", "");
     cmp.append(svg("svg", { viewBox: "0 0 16 16", "aria-hidden": "true" }));
     cmp.firstChild.append(svg("path", { d: "M4.5 2.8v10.4L13 8z", fill: "currentColor" }));
-    cmp.append("Compare both");
-    cmp.addEventListener("click", () => compareBoth(c));
+    cmp.append(el("span", "label", "Play both sides"));
+    cmp.addEventListener("click", () => compareBoth(c, card));
     const keep = btn("primary", "Keep main");
     keep.addEventListener("click", () => decide(c, "main"));
     const take = btn("", "Take agent’s");
     take.addEventListener("click", () => decide(c, "agent"));
-    acts.append(keep, take, cmp);
+    acts.append(cmp, keep, take);
     card.append(head, dl, acts);
+    // explain once, on the first decision still open
+    if (!cards.querySelector(".hint")) card.append(el("p", "hint", "Play both sides plays this moment twice: main’s version, then the agent’s. Then keep one."));
     cards.append(card);
   }
   box.append(cards);
