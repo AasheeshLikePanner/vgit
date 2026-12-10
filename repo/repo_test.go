@@ -301,3 +301,80 @@ func TestLabelsAndSwitch(t *testing.T) {
 		t.Fatal("bad branch name")
 	}
 }
+
+// Take (cherry-pick) brings one version's change onto another branch and keeps
+// what that branch did since; Undo (revert) takes one change back and keeps the
+// edits made after it; a clip changed again since becomes a conflict, and the
+// cut still plays.
+func TestTakeAndUndo(t *testing.T) {
+	r := newRepo(t)
+	edit := func(b string, msg string, e ...tl.Edit) store.Hash {
+		t.Helper()
+		x, _, err := r.Load(string(tip(t, r, b)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		y, err := x.Apply(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h, err := r.Commit(y, msg, CommitOpts{Branch: b})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	if _, err := r.Commit(base(), "assembly", CommitOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Branch("agent", "main"); err != nil {
+		t.Fatal(err)
+	}
+	trim := edit("agent", "agent: tighten c2", tl.Edit{Op: "trim", ID: "c2", Out: ptr(f(124))})
+	edit("agent", "agent: rename c3", tl.Edit{Op: "rename", ID: "c3", Name: "agent title"})
+	rn := edit("main", "editor: rename c1", tl.Edit{Op: "rename", ID: "c1", Name: "Cold open"})
+
+	// take only the agent's trim: main gets it, keeps its own rename, not the agent's other change
+	res, err := r.Take(string(trim), "main", "")
+	if err != nil || len(res.Conflicts) > 0 {
+		t.Fatalf("take: %v %+v", err, res)
+	}
+	m, _, _ := r.Load("main")
+	if !m.Items["c2"].Out.Eq(f(124)) || m.Items["c1"].Name != "Cold open" || m.Items["c3"].Name != "c3" {
+		t.Fatalf("take brought the wrong things: c2 out %v, c1 %q, c3 %q", m.Items["c2"].Out, m.Items["c1"].Name, m.Items["c3"].Name)
+	}
+	if _, err := r.Take(string(trim), "main", ""); err == nil || !strings.Contains(err.Error(), "nothing to take") {
+		t.Fatalf("taking it twice should say there is nothing to take: %v", err)
+	}
+
+	// undo the editor's rename after more edits: the rename goes, the later trim stays
+	edit("main", "editor: trim c1", tl.Edit{Op: "trim", ID: "c1", In: ptr(f(6))})
+	if _, err := r.Undo(string(rn), "main", ""); err != nil {
+		t.Fatal(err)
+	}
+	m, _, _ = r.Load("main")
+	if m.Items["c1"].Name != "c1" || !m.Items["c1"].In.Eq(f(6)) || !m.Items["c2"].Out.Eq(f(124)) {
+		t.Fatalf("undo: c1 %q in %v, c2 out %v", m.Items["c1"].Name, m.Items["c1"].In, m.Items["c2"].Out)
+	}
+	if _, err := r.Undo(string(rn), "main", ""); err == nil {
+		t.Fatal("undoing it twice should say there is nothing to undo")
+	}
+
+	// undo a trim whose edge was trimmed again since: a conflict, not a silent overwrite
+	tr1 := edit("main", "trim c3 a", tl.Edit{Op: "trim", ID: "c3", Out: ptr(f(240))})
+	edit("main", "trim c3 b", tl.Edit{Op: "trim", ID: "c3", Out: ptr(f(236))})
+	res, err = r.Undo(string(tr1), "main", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Conflicts) != 1 || res.Conflicts[0].Item != "c3" {
+		t.Fatalf("want one conflict on c3, got %+v", res.Conflicts)
+	}
+	m, c, _ := r.Load("main")
+	if len(c.Conflicts) != 1 || !m.Items["c3"].Out.Eq(f(236)) { // the cut plays with the branch's latest choice
+		t.Fatalf("conflict not recorded or cut changed: %d conflicts, c3 out %v", len(c.Conflicts), m.Items["c3"].Out)
+	}
+	if _, err := r.Take(string(trim), "main", ""); !errors.Is(err, ErrConflicts) {
+		t.Fatalf("a branch with open conflicts must not take more changes: %v", err)
+	}
+}

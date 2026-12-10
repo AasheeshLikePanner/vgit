@@ -31,7 +31,19 @@ import (
 const usage = `vgit - version control for video edits
 
 Your editing app is the working copy: export the timeline as .otio,
-commit it, branch, merge, and play any version instantly.
+save versions, try ideas side by side, bring them together, and play any
+version instantly.
+
+In editing words (the git names in brackets also work):
+  vgit save [-m msg]                save a version            (commit)
+  vgit versions                     the history               (log)
+  vgit compare [a] [b]              what changed              (diff)
+  vgit try <idea>                   try an idea on its own    (switch -c)
+  vgit bring <idea>                 bring an idea in          (merge)
+  vgit take <version>               take one change from it   (cherry-pick)
+  vgit undo <version>               undo one change           (revert)
+
+Everything:
 
   vgit init [cut.otio]              start a repo (and remember the file you export)
   vgit status [cut.otio]            what changed since the last commit
@@ -73,11 +85,37 @@ func main() {
 		pprof.StartCPUProfile(f)
 		defer pprof.StopCPUProfile()
 	}
-	if err := tl.Safe(func() error { return run(os.Args[1], os.Args[2:]) }); err != nil {
+	cmd, args := words(os.Args[1], os.Args[2:])
+	if err := tl.Safe(func() error { return run(cmd, args) }); err != nil {
 		pprof.StopCPUProfile()
 		fmt.Fprintln(os.Stderr, "vgit:", err)
 		os.Exit(1)
 	}
+}
+
+// words maps the commands editors say to the ones vgit runs, so nobody has to
+// learn git to use it. The git names keep working for scripts and agents.
+func words(cmd string, args []string) (string, []string) {
+	switch cmd {
+	case "save":
+		return "commit", args
+	case "versions", "history":
+		return "log", args
+	case "compare":
+		return "diff", args
+	case "bring":
+		return "merge", args
+	case "cherry-pick":
+		return "take", args
+	case "revert":
+		return "undo", args
+	case "try": // try an idea: a new branch, switched to
+		if len(args) > 0 {
+			return "switch", append([]string{args[0], "-c"}, args[1:]...)
+		}
+		return "switch", args
+	}
+	return cmd, args
 }
 
 type config struct {
@@ -378,6 +416,38 @@ func run(cmd string, args []string) error {
 			return err
 		}
 		fmt.Printf("wrote %s at %s - reopen/reimport it in your editing app\n", f, rev)
+	case "take", "undo":
+		msg := fs.String("m", "", "message")
+		pos := parse(fs, args)
+		if len(pos) == 0 {
+			return fmt.Errorf("%s which version? (vgit versions lists them)", cmd)
+		}
+		var res *repo.MergeResult
+		var err error
+		if cmd == "take" {
+			res, err = r.Take(pos[0], "", *msg)
+		} else {
+			res, err = r.Undo(pos[0], "", *msg)
+		}
+		if err != nil {
+			return err
+		}
+		b, _, _, _ := r.Head()
+		out(*asJSON, res, func() {
+			verb := map[string]string{"take": "took", "undo": "undid"}[cmd]
+			fmt.Printf("%s %s on %s -> %s: %s\n", verb, pos[0], b, res.Commit[:10], tl.Summarize(res.Changes))
+			for _, w := range res.Warnings {
+				printWarning(w)
+			}
+			if len(res.Conflicts) > 0 {
+				fmt.Printf("%d conflicts: a clip changed since; the cut plays with what %s has now until you decide.\n", len(res.Conflicts), b)
+				mt, _, _ := r.Load(string(res.Commit))
+				for _, c := range res.Conflicts {
+					fmt.Println("  " + describeConflict(mt, c))
+				}
+				fmt.Println("watch a side: vgit preview <id> ours|theirs   decide: vgit resolve <id> ours|theirs|base")
+			}
+		})
 	case "merge":
 		msg := fs.String("m", "", "message")
 		pos := parse(fs, args)

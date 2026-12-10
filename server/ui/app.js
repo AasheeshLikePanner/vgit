@@ -521,6 +521,16 @@ function renderDetail(c, tlj, diff) {
     el("h3", {}, c.message),
     el("p", { class: "muted" }, `${c.author} · ${new Date(c.time).toLocaleString()} · ${c.parents?.length > 1 ? "merge" : "version"} ${short(c.hash)}`),
   ];
+  if (c.parents?.length) { // history moves in editing words: undo this change, take it into another idea
+    const acts = el("div", { class: "acts" },
+      el("button", { type: "button", onclick: (e) => historyAct(e, "undo", c.hash, state.branch) }, "Undo this change"));
+    const others = Object.keys(state.branches).filter((b) => b !== state.branch).sort();
+    if (others.length) {
+      const sel = el("select", { "aria-label": "Branch to take it into" }, others.map((b) => el("option", { value: b }, b)));
+      acts.append(el("button", { type: "button", onclick: (e) => historyAct(e, "take", c.hash, sel.value) }, "Take this change into"), sel);
+    }
+    kids.push(acts);
+  }
 
   if (c.conflicts?.length) {
     const tip = state.branches[state.branch] === c.hash;
@@ -719,3 +729,22 @@ $("#branchForm").addEventListener("submit", async (e) => {
 
 refresh().catch((e) => { $("#title").textContent = "Can't reach vgit"; showMsg(e.message); });
 setInterval(() => { if (!document.hidden) refresh().catch(() => {}); }, 3000);
+
+// undo one change, or take one change into another branch; the result is a new
+// version (with conflicts as decisions if a clip changed since)
+async function historyAct(e, op, rev, branch) {
+  const box = e.target.closest(".acts");
+  box.querySelectorAll("button,select").forEach((b) => (b.disabled = true));
+  try {
+    const res = await api(`/api/${op}`, { rev, branch });
+    state.branch = branch;
+    state.sig = "";
+    await refresh();
+    await loadLog(true);
+    const n = res.Conflicts?.length || 0;
+    showMsg(`${op === "undo" ? "Undid" : "Took"} the change on ${branch}${n ? ` — ${n} decision${n > 1 ? "s" : ""} to make below` : ""}.`);
+  } catch (err) {
+    box.querySelectorAll("button,select").forEach((b) => (b.disabled = false));
+    alertIn(box, err.message);
+  }
+}

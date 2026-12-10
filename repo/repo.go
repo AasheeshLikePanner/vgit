@@ -600,3 +600,100 @@ func (r *Repo) Preview(rev, id, choice string) (store.Hash, tl.Conflict, error) 
 		Message: fmt.Sprintf("preview: %s for %s", choice, cf.ID), Conflicts: others, Warnings: c.Warnings})
 	return p, *cf, err
 }
+
+// Take applies one version's change onto a branch (git's cherry-pick): what
+// rev changed relative to its parent is merged into the branch tip. Undo is
+// the reverse (git's revert): it takes back what rev changed. Both are a
+// three-way merge, so a clip changed since then is kept and a real
+// disagreement becomes a conflict on the commit, and the cut still plays.
+func (r *Repo) Take(rev, branch, msg string) (*MergeResult, error) {
+	return r.applyChange(rev, branch, msg, false)
+}
+
+func (r *Repo) Undo(rev, branch, msg string) (*MergeResult, error) {
+	return r.applyChange(rev, branch, msg, true)
+}
+
+func (r *Repo) applyChange(rev, branch, msg string, undo bool) (*MergeResult, error) {
+	verb := "take"
+	if undo {
+		verb = "undo"
+	}
+	if rev == "" {
+		return nil, fmt.Errorf("%s which version? name a commit, branch or label", verb)
+	}
+	if branch == "" {
+		var err error
+		if branch, _, err = r.S.Head(); err != nil {
+			return nil, err
+		}
+	}
+	tip, err := r.S.Ref("heads/" + branch)
+	if err != nil {
+		return nil, err
+	}
+	h, err := r.S.ResolveRev(rev)
+	if err != nil {
+		return nil, err
+	}
+	c, err := r.S.ReadCommit(h)
+	if err != nil {
+		return nil, err
+	}
+	if len(c.Parents) == 0 {
+		return nil, fmt.Errorf("%s is the first version: there is no change in it to %s", short(h), verb)
+	}
+	tc, err := r.S.ReadCommit(tip)
+	if err != nil {
+		return nil, err
+	}
+	if len(tc.Conflicts) > 0 {
+		return nil, fmt.Errorf("%s has %d %w: resolve them first", branch, len(tc.Conflicts), ErrConflicts)
+	}
+	if !undo {
+		if ok, err := r.S.IsAncestor(h, tip); err != nil {
+			return nil, err
+		} else if ok {
+			return nil, fmt.Errorf("%s is already in %s: nothing to take", short(h), branch)
+		}
+	}
+	pc, err := r.S.ReadCommit(c.Parents[0]) // a merge's change is relative to the branch it merged into
+	if err != nil {
+		return nil, err
+	}
+	before, err := r.S.ReadTree(pc.Tree)
+	if err != nil {
+		return nil, err
+	}
+	after, err := r.S.ReadTree(c.Tree)
+	if err != nil {
+		return nil, err
+	}
+	ours, err := r.S.ReadTree(tc.Tree)
+	if err != nil {
+		return nil, err
+	}
+	base, theirs := before, after
+	if undo {
+		base, theirs = after, before
+	}
+	m := tl.Merge(base, ours, theirs)
+	ch := tl.Diff(ours, m.T)
+	if len(ch) == 0 && len(m.Conflicts) == 0 {
+		if undo {
+			return nil, fmt.Errorf("%s already has none of what %s changed: nothing to undo", branch, short(h))
+		}
+		return nil, fmt.Errorf("%s already has what %s changed: nothing to take", branch, short(h))
+	}
+	if msg == "" {
+		msg = fmt.Sprintf("%s %s: %s", verb, short(h), c.Message)
+		if n := len(m.Conflicts); n > 0 {
+			msg += fmt.Sprintf(" (%d conflicts)", n)
+		}
+	}
+	nh, err := r.Commit(m.T, msg, CommitOpts{Branch: branch, Expect: tip, Conflicts: m.Conflicts, Warnings: m.Warnings, keepConf: true, AllowEmpty: true})
+	if err != nil {
+		return nil, err
+	}
+	return &MergeResult{Commit: nh, Conflicts: m.Conflicts, Warnings: m.Warnings, Changes: ch}, nil
+}

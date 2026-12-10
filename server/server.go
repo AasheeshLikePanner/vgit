@@ -55,6 +55,8 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("POST /api/apply", s.apply)
 	m.HandleFunc("POST /api/merge", s.merge)
 	m.HandleFunc("POST /api/resolve", s.resolve)
+	m.HandleFunc("POST /api/take", s.take)
+	m.HandleFunc("POST /api/undo", s.take)
 	m.HandleFunc("GET /api/preview", s.preview)
 	m.HandleFunc("POST /api/branch", s.branch)
 	return s.guard(m)
@@ -370,6 +372,27 @@ func (s *Server) merge(w http.ResponseWriter, r *http.Request) {
 		send(w, map[string]any{"up_to_date": true})
 		return
 	}
+	if err != nil {
+		s.failErr(w, err)
+		return
+	}
+	send(w, res)
+}
+
+// take (POST /api/take) brings one version's change onto a branch; undo
+// (POST /api/undo) takes one change back. Body: {"rev", "branch", "message"}.
+func (s *Server) take(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Rev, Branch, Message string
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	f := s.R.Take
+	if strings.HasSuffix(r.URL.Path, "/undo") {
+		f = s.R.Undo
+	}
+	res, err := f(req.Rev, req.Branch, req.Message)
 	if err != nil {
 		s.failErr(w, err)
 		return
