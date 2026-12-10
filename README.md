@@ -1,6 +1,15 @@
 # vgit
 
-Version control for video edits. Every version you save can be played instantly and shows exactly what changed. People and AI agents try ideas on separate branches and merge the good ones without breaking sync, from any editing app.
+A video merge conflict should be something you can play. vgit saves versions of an edit so an editor and an agent can work on separate branches, compare their cuts, and watch both sides of a conflict before choosing.
+
+From a checkout with Go, Python 3 and FFmpeg installed:
+
+```bash
+go install ./cmd/vgit
+VGIT="${GOBIN:-$(go env GOPATH)/bin}/vgit" scripts/realmedia/cloudlab.sh "$(mktemp -d)"
+```
+
+The cloud benchmark uses Netflix’s public 4K footage in S3 and renders both sides of a real merge conflict. See [the benchmark and its limits](CLOUD-TEST.md).
 
 Your editing app (Resolve, Premiere, FCP, Avid via OTIO) stays the working copy. You export the timeline as `.otio`, and vgit does the rest. Footage is never copied: it is identified by its content (its size plus 32 sampled blocks, so a 100 GB file is identified in a fraction of a second; every byte is checked later in the background).
 

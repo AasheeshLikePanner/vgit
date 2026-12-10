@@ -27,21 +27,20 @@ story, exactly as an editor and an AI agent would:
    conflict. Nothing is silently overwritten.
 6. **Watch both choices** as real video (`vgit preview <id> ours|theirs`),
    then decide.
-7. **Render the merged cut.** The script checks the frame count.
-8. **Undo the agent's change** while keeping everything after it, then render
-   again.
+7. **Render the merged cut.** The hosted workflow checks the decoded frame count.
+8. **Undo the merge** to restore the editor’s saved cut, then render again.
 
 ```bash
-scripts/realmedia/cloudlab.sh /tmp/lab                                    # footage from Netflix's S3
-scripts/realmedia/cloudlab.sh /tmp/lab http://127.0.0.1:9911              # footage from the simulated cloud
+scripts/realmedia/cloudlab.sh "$(mktemp -d)"                                    # footage from Netflix's S3
+scripts/realmedia/cloudlab.sh "$(mktemp -d)" http://127.0.0.1:9911              # footage from the simulated cloud
 ```
 
-Every run produced the right cut:
+The benchmark checks these outcomes:
 
 - The merge kept the editor's shot 2, the agent's new take for shot 4 and the
   editor's ending.
-- 13.5 s at 23.976 fps came out at exactly **324 frames**, both after the
-  merge and after the undo.
+- Both final videos must decode to **324 frames** for the 13.5-second cut.
+  Undo restores the editor’s saved cut with zero pending conflicts.
 
 ## What reading from the cloud really costs
 
@@ -100,7 +99,7 @@ connection and 12 MB/s in total. I ran the same story with both builds:
 | Bring the agent's work in | 0.04 s | 0.05 s |
 | Watch conflict, editor's side (5.5 s of video) | 21.2 s | **12.5 s** |
 | Watch conflict, agent's side (4.0 s of video) | 14.4 s | **1.7 s** |
-| Render merged cut (13.5 s of 4K) | 34.9 s | **12.7 s** |
+| Render merged cut (13.5 s from 4K source) | 34.9 s | **12.7 s** |
 | Undo a change | 0.04 s | 0.05 s |
 | Render after undo | 13.6 s | **5.5 s** |
 
@@ -121,18 +120,15 @@ are already on disk.
   included.
 - **One ID everywhere:** cloud footage gets the same ID as a local copy of the
   same file. Identifying 13.4 GB costs a 32 MB read.
-- **Saving, branching and merging are instant (1–2 s and 0.05 s).** They never
-  touch the footage.
+- **Branching and merging use saved timeline data.** Saving a cut may read
+  source bytes to identify its footage.
 - **Reading cloud footage is up to 8× faster** without changing a single
   output frame.
 
 **Not yet proven:**
 
-- **The worker next to the footage.** These numbers are a laptop pulling 4K
-  across the internet. The real setup is vgit running in the same cloud region
-  as the bucket, where links are 10–100× faster and latency is about 10 ms
-  instead of 300–800 ms. That run is blocked on R2 being enabled (below) and
-  a cloud machine to run on.
+- **Same-region latency.** GitHub controls placement of the standard runner.
+  The hosted benchmark measures its connection to Netflix’s public S3 bucket.
 - **Cold start is still latency-bound.** The first frame costs about four
   round trips: open the file, read its index at the end, then seek. Fetching
   the index in parallel with the first block would save one or two of them.
@@ -141,15 +137,3 @@ are already on disk.
 - **Effects, grades and titles are not rendered by vgit.** The editing app
   renders those and attaches the result (`vgit changed` / `vgit attach`), and
   that loop is tested separately.
-
-## Next: our own bucket (Cloudflare R2)
-
-`wrangler` is installed and logged in. R2 still has to be switched on once in
-the Cloudflare dashboard: R2 Object Storage → enable. Cloudflare asks for a
-card, and there's no charge under 10 GB. Then:
-
-1. Create a bucket and upload footage. Wrangler uploads at most 300 MB per
-   file, so we use clips of the masters or an S3-compatible uploader.
-2. Run the same `cloudlab.sh` against the bucket.
-3. Run vgit on a cloud machine in the bucket's region. That's the number that
-   matters for Cardboard.
