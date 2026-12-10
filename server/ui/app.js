@@ -493,8 +493,10 @@ $("#zoom").addEventListener("input", (e) => {
   drawStrip();
 });
 
-// hover shows the exact frame at once (a JPEG); click or drag seeks the player
-let dragging = false, hovering = false, scrubT = -1, scrubBusy = false;
+// Hover requests one exact frame. A paused pointer takes priority over an older
+// request, while continuous dragging keeps at most one fetch in flight.
+const scrubImage = $("#scrub");
+let dragging = false, hovering = false, scrubTarget, scrubRequest, scrubTimer, scrubURL;
 const timeAt = (e) => {
   const r = strip.getBoundingClientRect();
   const f = Math.max(0, Math.min(1, (e.clientX - r.left + scroller.scrollLeft) / fullW()));
@@ -502,17 +504,57 @@ const timeAt = (e) => {
   const frame = 1 / (rat(state.tl?.timeline.rate) || state.rate);
   return Math.min(f * duration, Math.max(0, duration - frame));
 };
+async function fetchScrub() {
+  const target = scrubTarget;
+  if (!target || scrubRequest) return;
+  const request = new AbortController();
+  scrubRequest = request;
+  let url;
+  try {
+    const response = await fetch(target.frame, { signal: request.signal });
+    if (!response.ok || scrubTarget !== target || state.tl?.commit !== target.commit) return;
+    url = URL.createObjectURL(await response.blob());
+    const frame = new Image();
+    frame.src = url;
+    await frame.decode();
+    if (request.signal.aborted || scrubTarget !== target || state.tl?.commit !== target.commit) return;
+    if (scrubURL) URL.revokeObjectURL(scrubURL);
+    scrubURL = url;
+    url = null;
+    scrubImage.src = scrubURL;
+    scrubImage.dataset.frame = target.frame;
+    scrubImage.hidden = false;
+  } catch {
+    // Keep the last good picture if a frame request fails or is superseded.
+  } finally {
+    if (url) URL.revokeObjectURL(url);
+    clearTimeout(scrubTimer);
+    scrubRequest = null;
+    if (scrubTarget && scrubTarget !== target) fetchScrub();
+  }
+}
 function preview(t) {
-  scrubT = t;
-  if (scrubBusy || !state.tl?.commit) return;
-  scrubBusy = true;
-  const want = t, commit = state.tl?.commit, img = new Image();
-  img.onload = img.onerror = () => {
-    scrubBusy = false;
-    if ((dragging || hovering) && commit === state.tl?.commit && img.naturalWidth) { $("#scrub").src = img.src; $("#scrub").hidden = false; }
-    if ((dragging || hovering) && (scrubT !== want || commit !== state.tl?.commit)) preview(scrubT);
-  };
-  img.src = `/api/frame/${commit}?t=${want.toFixed(3)}`;
+  const commit = state.tl?.commit;
+  const rate = rat(state.tl?.timeline.rate) || state.rate;
+  if (!commit || !(rate > 0)) return;
+  // Address the same frame for every pixel that lands within it. Use the
+  // frame midpoint so decimal formatting cannot round onto the prior frame.
+  const sec = (Math.floor(t * rate) + 0.5) / rate;
+  const frame = `/api/frame/${commit}?t=${sec.toFixed(6)}`;
+  if (scrubTarget?.frame === frame) return;
+  scrubTarget = { commit, frame };
+  if (!scrubRequest) {
+    fetchScrub();
+  } else {
+    clearTimeout(scrubTimer);
+    const current = scrubRequest;
+    scrubTimer = setTimeout(() => current.abort(), 80);
+  }
+}
+function stopScrub() {
+  scrubTarget = null;
+  clearTimeout(scrubTimer);
+  scrubRequest?.abort();
 }
 strip.addEventListener("pointerdown", (e) => {
   hovering = false;
@@ -532,11 +574,15 @@ strip.addEventListener("pointermove", (e) => {
 });
 strip.addEventListener("pointerleave", () => {
   hovering = false;
-  if (!dragging) $("#scrub").hidden = true;
+  if (!dragging) {
+    stopScrub();
+    scrubImage.hidden = true;
+  }
 });
 let scrubSeek;
 strip.addEventListener("pointerup", (e) => {
   dragging = false;
+  stopScrub();
   scrubSeek?.abort();
   if (player.seek(timeAt(e))) {
     scrubSeek = new AbortController();
@@ -550,6 +596,7 @@ strip.addEventListener("pointerup", (e) => {
 });
 strip.addEventListener("pointercancel", () => {
   dragging = hovering = false;
+  stopScrub();
   scrubSeek?.abort();
   $("#scrub").hidden = true;
 });

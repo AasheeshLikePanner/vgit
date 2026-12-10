@@ -30,7 +30,7 @@ async function bench() {
       return image.evaluate(async (img, { target, duration }) => {
         const deadline = performance.now() + 30000;
         while (performance.now() < deadline) {
-          const time = Number(new URL(img.src || location.href).searchParams.get("t"));
+          const time = Number(new URL(img.dataset.frame || img.src || location.href, location.href).searchParams.get("t"));
           if (!img.hidden && Math.abs(time - target) < duration / 400 && img.naturalWidth > 0) {
             await img.decode();
             return { time, ms: Math.round(performance.now() - window.scrubStarted), pixels: img.naturalWidth };
@@ -70,6 +70,27 @@ async function bench() {
       const times = results.filter(row => row.phase === phase).map(row => row.ms).sort((a, b) => a - b);
       return `${phase}: median ${(times[3] + times[4]) / 2} ms, max ${times.at(-1)} ms (${times.length} targets)`;
     }
+    // Hold one obsolete request long enough to distinguish cancellation from
+    // waiting for it. The replacement is a real frame warmed by the first pass.
+    const slowX = xAt(0.57);
+    const slowTarget = (slowX - rect.x) / rect.width * timeline.duration;
+    let intercepted;
+    const stalled = new Promise(resolve => { intercepted = resolve; });
+    await page.route("**/api/frame/**", async route => {
+      const time = Number(new URL(route.request().url()).searchParams.get("t"));
+      if (Math.abs(time - slowTarget) < 0.14) {
+        intercepted();
+        await new Promise(resolve => setTimeout(resolve, 1600));
+      }
+      await route.continue().catch(() => {}); // cancellation can close the route
+    });
+    await page.mouse.move(slowX, y);
+    await Promise.race([stalled, page.waitForTimeout(5000).then(() => { throw new Error("No scrub request to stall"); })]);
+    const hotX = xAt(targets[1]);
+    await page.mouse.move(hotX, y);
+    const replacement = await displayed((hotX - rect.x) / rect.width * timeline.duration);
+    assert(replacement.ms < 900, `Latest frame waited on obsolete work: ${replacement.ms} ms`);
+    console.log(`warm target replaced a stalled request in ${replacement.ms} ms`);
     console.log(summary("cold"));
     console.log(summary("repeat"));
     assert.deepEqual(errors, []);
