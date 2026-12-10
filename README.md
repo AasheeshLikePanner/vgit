@@ -2,7 +2,7 @@
 
 Version control for video edits. Every version you save can be played instantly and shows exactly what changed. People and AI agents try ideas on separate branches and merge the good ones without breaking sync, from any editing app.
 
-Your editing app (Resolve, Premiere, FCP, Avid via OTIO) stays the working copy. You export the timeline as `.otio`, and vgit does the rest. Footage is never copied: it is identified by the SHA-256 of its bytes.
+Your editing app (Resolve, Premiere, FCP, Avid via OTIO) stays the working copy. You export the timeline as `.otio`, and vgit does the rest. Footage is never copied: it is identified by its content (its size plus 32 sampled blocks, so a 100 GB file is identified in a fraction of a second; every byte is checked later in the background).
 
 ```bash
 vgit init cut.otio            # remember the file your app exports
@@ -12,6 +12,11 @@ vgit status                   # "trimmed end of A001, everything after rippled -
 vgit merge agent/music        # bring in an agent's branch
 vgit checkout HEAD            # write the merged cut back for your app
 vgit serve                    # review UI at http://localhost:7878, plus the HTTP API
+vgit preview 7287 theirs      # render a conflict's moment with their choice, without choosing
+vgit render -from 10 -to 20   # any version (or a range of it) as one .mp4, frame-exact
+vgit frame -t 01:00:12:05     # one exact frame as a JPEG
+vgit media                    # footage: online?, codecs, audio streams, proxies
+vgit doctor                   # ffmpeg, encoders and disk space, before anything fails halfway
 ```
 
 ## What makes it different
@@ -24,6 +29,8 @@ vgit serve                    # review UI at http://localhost:7878, plus the HTT
 - **The app's file always wins.** An anchor is trusted only if it reproduces where the app actually put the clip. If an app drops vgit's metadata, clips are matched back by media and source range. A clip duplicated with its metadata gets a new id. A file re-rendered under the same name counts as new media.
 - **Agents can't clobber each other.** Every branch move is a compare-and-swap. An agent applies edits against the commit it read (`vgit apply -expect`, or `POST /api/apply`). If someone moved the branch first, it gets exit code 3 or HTTP 409 and retries.
 - **Nothing unsaved gets overwritten.** `checkout` refuses to overwrite an `.otio` file holding work that isn't in any reachable version.
+- **Renders what the editor set, not just the cut.** Speed changes, reverse and freeze frames (OTIO), and DaVinci Resolve's clip Transform (zoom, position, rotation, anchor point, flips, crop), opacity, fade handles and clip volume with keyframes and eases, placed within a pixel of Resolve's own renders. Pictures with transparency composite over the layers below; every audio stream of a file is heard.
+- **Real files, not samples.** 158 of 158 OpenTimelineIO timelines found in public projects (Resolve and Premiere exports among them) import and export with no change.
 - **Instant playback with no export.** Each version is cut into 2 s pieces, each rendered on demand by one ffmpeg graph from all-intra 540p proxies and cached by content. Two versions that share a stretch of edit share its pieces. Offline footage plays from its proxy, or as a red slate. Dissolves render, with an audio crossfade; when a clip runs out of handle, its last frame is held. Footage with a start timecode (01:00:00:00, drop-frame too) plays from the right frame, whether or not the app wrote an `available_range`.
 - **Exact time at any frame rate.** 23.976, 29.97, 59.94, 47.952, 44.1/48/96 kHz, and odd rates like 7.3 fps all round-trip exactly. Times that aren't whole frames are kept on a 1/705,600,000 s grid, so sums can't overflow.
 - **Disk stays bounded.** `vgit gc` caps the playback cache (least recently watched first), drops proxies no version uses, and prunes unreachable data older than a grace period (14 days by default, 10 minutes minimum, so it can never race a commit). `vgit serve` keeps its cache under `VGIT_CACHE_MAX` (default 10 GB).
