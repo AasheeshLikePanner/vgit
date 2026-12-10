@@ -29,6 +29,21 @@ type Look struct {
 	Rot     *Curve `json:"r,omitempty"`
 	Opacity *Curve `json:"o,omitempty"`
 	GainDB  *Curve `json:"g,omitempty"`
+	// AnchorX/Y: the point zoom and rotation turn about, from the middle, in
+	// fractions of the picture, y up.
+	AnchorX *Curve `json:"ax,omitempty"`
+	AnchorY *Curve `json:"ay,omitempty"`
+	FlipX   bool   `json:"fx,omitempty"`
+	FlipY   bool   `json:"fy,omitempty"`
+	// Crop: fractions of the picture cut off each side (the rest stays in place).
+	CropL, CropR, CropT, CropB float64 `json:",omitempty"`
+	// Fade handles, in timeline frames: picture by opacity, sound by gain.
+	VFadeIn, VFadeOut, AFadeIn, AFadeOut float64 `json:",omitempty"`
+}
+
+func (l *Look) pictureSet() bool {
+	return l != nil && (l.ZoomX != nil || l.ZoomY != nil || l.Pan != nil || l.Tilt != nil || l.Rot != nil || l.Opacity != nil ||
+		l.AnchorX != nil || l.AnchorY != nil || l.FlipX || l.FlipY || l.CropL+l.CropR+l.CropT+l.CropB > 0 || l.VFadeIn+l.VFadeOut > 0)
 }
 
 // Curve is a value, or keyframes that animate it.
@@ -136,6 +151,61 @@ func lookOf(it *tl.Item) *Look {
 				dst = &l.Opacity
 			case "Fairlight Clip Volume and Fades/volume":
 				dst = &l.GainDB
+			case "Transform/transformationAnchorPoint":
+				ax, ay := &Curve{}, &Curve{}
+				if pt, ok := p.Value.([]any); ok && len(pt) == 2 {
+					ax.V, ay.V = num(pt[0]), num(pt[1])
+				}
+				for k, raw := range p.Keys {
+					f, err := strconv.ParseFloat(k, 64)
+					var kv struct{ Value []float64 }
+					if err == nil && json.Unmarshal(raw, &kv) == nil && len(kv.Value) == 2 {
+						ax.Keys = append(ax.Keys, Key{F: f, V: kv.Value[0]})
+						ay.Keys = append(ay.Keys, Key{F: f, V: kv.Value[1]})
+					}
+				}
+				for _, c := range []*Curve{ax, ay} {
+					sort.Slice(c.Keys, func(i, j int) bool { return c.Keys[i].F < c.Keys[j].F })
+					if len(c.Keys) == 1 {
+						c.V, c.Keys = c.Keys[0].V, nil
+					}
+				}
+				l.AnchorX, l.AnchorY, set = ax, ay, true
+				continue
+			case "Transform/transformationFlipX":
+				l.FlipX, set = p.Value == true, set || p.Value == true
+				continue
+			case "Transform/transformationFlipY":
+				l.FlipY, set = p.Value == true, set || p.Value == true
+				continue
+			case "Cropping/cropLeft", "Cropping/cropRight", "Cropping/cropTop", "Cropping/cropBottom":
+				v := math.Max(0, math.Min(1, num(p.Value)))
+				switch p.ID {
+				case "cropLeft":
+					l.CropL = v
+				case "cropRight":
+					l.CropR = v
+				case "cropTop":
+					l.CropT = v
+				default:
+					l.CropB = v
+				}
+				set = set || v > 0
+				continue
+			case "Video Faders/videoFaderIn", "Video Faders/videoFaderOut", "Fairlight Clip Volume and Fades/faderIn", "Fairlight Clip Volume and Fades/faderOut":
+				v := math.Max(0, num(p.Value))
+				switch p.ID {
+				case "videoFaderIn":
+					l.VFadeIn = v
+				case "videoFaderOut":
+					l.VFadeOut = v
+				case "faderIn":
+					l.AFadeIn = v
+				default:
+					l.AFadeOut = v
+				}
+				set = set || v > 0
+				continue
 			default:
 				continue
 			}
@@ -194,17 +264,16 @@ func (c *Curve) def(d float64) *Curve {
 	return c
 }
 
-// expr turns a curve into an ffmpeg expression of time variable tv (seconds
-// into the layer, after subtracting t0): one value per output frame, chosen by
-// a balanced tree of comparisons so a long layer stays a shallow expression.
-func (c *Curve) expr(f0, rate float64, n int, tv string, t0 float64, conv func(float64) float64) string {
-	vals := make([]float64, n+1)
+// sampled turns one value per output frame into an ffmpeg expression of time
+// variable tv (seconds into the layer after subtracting t0): a constant when
+// they are all equal, else a balanced tree of comparisons, so a long layer stays
+// a shallow expression.
+func sampled(vals []float64, tv string, t0, rate float64) string {
 	same := true
-	for i := range vals {
-		vals[i] = conv(c.At(f0 + float64(i)))
-		same = same && math.Abs(vals[i]-vals[0]) < 1e-9
+	for _, v := range vals {
+		same = same && math.Abs(v-vals[0]) < 1e-9
 	}
-	if !c.animated() || same {
+	if same {
 		return fmt.Sprintf("%.6f", vals[0])
 	}
 	var node func(lo, hi int) string
@@ -218,12 +287,27 @@ func (c *Curve) expr(f0, rate float64, n int, tv string, t0 float64, conv func(f
 	return node(0, len(vals))
 }
 
+// fadeAt is the fade handles' factor at frame f of a clip of n frames.
+func fadeAt(f, n, in, out float64) float64 {
+	k := 1.0
+	if in > 0 {
+		k *= math.Min(1, math.Max(0, f/in))
+	}
+	if out > 0 {
+		k *= math.Min(1, math.Max(0, (n-f)/out))
+	}
+	return k
+}
+
 // placement builds the filters that place a layer's picture on the frame, and
 // the overlay position, for a picture whose fitted size in the frame is fw x fh.
-// Without a Look: fit and centre, as before.
+// Without a Look: fit and centre, as before. With one, each frame's zoom, turn,
+// position and opacity are computed here (Resolve's order: crop and flip the
+// picture, then zoom and turn it about the anchor point, then move it by pan and
+// tilt; the middle lands at A - R*S*A + pan) and handed to ffmpeg as numbers.
 func (l Layer) placement(fw, fh, rate float64, fmtOut string, keepAlpha bool) (filters, at string) {
 	lk := l.Look
-	if lk == nil || (lk.ZoomX == nil && lk.ZoomY == nil && lk.Pan == nil && lk.Tilt == nil && lk.Rot == nil && lk.Opacity == nil) {
+	if !lk.pictureSet() {
 		pad := fmt.Sprintf("pad=%d:%d:(ow-iw)/2:(oh-ih)/2", W, H)
 		if keepAlpha {
 			pad += ":color=black@0"
@@ -232,50 +316,76 @@ func (l Layer) placement(fw, fh, rate float64, fmtOut string, keepAlpha bool) (f
 	}
 	n := int(math.Ceil(l.Dur.Float()*rate)) + 1
 	f0 := l.ClipAt.Float() * rate
+	clipN := l.ClipLen.Float() * rate
 	t0 := l.At.Float()
-	id := func(v float64) float64 { return v }
-	zx := lk.ZoomX.def(1).expr(f0, rate, n, "t", t0, id)
-	zy := lk.ZoomY.def(1).expr(f0, rate, n, "t", t0, id)
+	zxs, zys, rots, ops, pxs, pys := make([]float64, n), make([]float64, n), make([]float64, n), make([]float64, n), make([]float64, n), make([]float64, n)
+	for i := 0; i < n; i++ {
+		f := f0 + float64(i)
+		zx, zy := lk.ZoomX.def(1).At(f), lk.ZoomY.def(1).At(f)
+		th := lk.Rot.def(0).At(f) * math.Pi / 180
+		ax, ay := lk.AnchorX.def(0).At(f)*fw, -lk.AnchorY.def(0).At(f)*fh // screen pixels from the middle, y down
+		// R*S*A with R turning counter-clockwise on screen (y down)
+		sx, sy := zx*ax, zy*ay
+		rx, ry := sx*math.Cos(th)+sy*math.Sin(th), -sx*math.Sin(th)+sy*math.Cos(th)
+		zxs[i], zys[i], rots[i] = zx, zy, -th
+		pxs[i] = ax - rx + lk.Pan.def(0).At(f)*fw
+		pys[i] = ay - ry - lk.Tilt.def(0).At(f)*fh
+		ops[i] = math.Max(0, math.Min(1, lk.Opacity.def(100).At(f)/100)) * fadeAt(f, clipN, lk.VFadeIn, lk.VFadeOut)
+	}
+	var fl []string
+	fl = append(fl, fmt.Sprintf("scale=%d:%d", even(fw), even(fh)), "format=yuva420p")
+	if c := lk.CropL + lk.CropR + lk.CropT + lk.CropB; c > 0 { // cut edges become transparent; the picture stays put
+		cw, ch := even(fw*(1-lk.CropL-lk.CropR)), even(fh*(1-lk.CropT-lk.CropB))
+		fl = append(fl, fmt.Sprintf("crop=%d:%d:%d:%d,pad=%d:%d:%d:%d:color=black@0", max(2, cw), max(2, ch), int(fw*lk.CropL), int(fh*lk.CropT),
+			even(fw), even(fh), int(fw*lk.CropL), int(fh*lk.CropT)))
+	}
+	if lk.FlipX {
+		fl = append(fl, "hflip")
+	}
+	if lk.FlipY {
+		fl = append(fl, "vflip")
+	}
+	if r := sampled(rots, "t", t0, rate); r != "0.000000" {
+		side := even(math.Hypot(fw, fh))
+		fl = append(fl, fmt.Sprintf("rotate=a='%s':ow=%d:oh=%d:c=none", r, side, side))
+	}
+	zx, zy := sampled(zxs, "t", t0, rate), sampled(zys, "t", t0, rate)
 	ev := ""
-	if lk.ZoomX.animated() || lk.ZoomY.animated() {
+	if strings.HasPrefix(zx, "if") || strings.HasPrefix(zy, "if") {
 		ev = ":eval=frame"
 	}
-	var f []string
-	f = append(f, fmt.Sprintf("scale=%d:%d", even(fw), even(fh)), "format=yuva420p")
-	if lk.Rot != nil {
-		rot := lk.Rot.expr(f0, rate, n, "t", t0, func(d float64) float64 { return -d * math.Pi / 180 }) // rotate turns clockwise
-		side := even(math.Hypot(fw, fh))
-		f = append(f, fmt.Sprintf("rotate=a='%s':ow=%d:oh=%d:c=none", rot, side, side))
+	fl = append(fl, fmt.Sprintf("scale=w='max(2,trunc(iw*(%s)/2)*2)':h='max(2,trunc(ih*(%s)/2)*2)'%s", zx, zy, ev))
+	switch op := sampled(ops, "T", t0, rate); {
+	case strings.HasPrefix(op, "if"):
+		fl = append(fl, fmt.Sprintf("geq=lum='lum(X,Y)':cb='cb(X,Y)':cr='cr(X,Y)':a='alpha(X,Y)*(%s)'", op))
+	case op != "1.000000":
+		fl = append(fl, "colorchannelmixer=aa="+op)
 	}
-	f = append(f, fmt.Sprintf("scale=w='max(2,trunc(iw*(%s)/2)*2)':h='max(2,trunc(ih*(%s)/2)*2)'%s", zx, zy, ev))
-	if lk.Opacity != nil {
-		if lk.Opacity.animated() {
-			op := lk.Opacity.expr(f0, rate, n, "T", t0, func(v float64) float64 { return math.Max(0, math.Min(1, v/100)) })
-			f = append(f, fmt.Sprintf("geq=lum='lum(X,Y)':cb='cb(X,Y)':cr='cr(X,Y)':a='alpha(X,Y)*(%s)'", op))
-		} else {
-			f = append(f, fmt.Sprintf("colorchannelmixer=aa=%.6f", math.Max(0, math.Min(1, lk.Opacity.V/100))))
-		}
-	}
-	px := lk.Pan.def(0).expr(f0, rate, n, "t", t0, func(v float64) float64 { return v * fw })
-	py := lk.Tilt.def(0).expr(f0, rate, n, "t", t0, func(v float64) float64 { return -v * fh }) // tilt is up
+	px, py := sampled(pxs, "t", t0, rate), sampled(pys, "t", t0, rate)
 	oev := ""
-	if lk.Pan.animated() || lk.Tilt.animated() || ev != "" {
+	if ev != "" || strings.HasPrefix(px, "if") || strings.HasPrefix(py, "if") {
 		oev = ":eval=frame"
 	}
-	return strings.Join(f, ","), fmt.Sprintf(":x='(W-w)/2+(%s)':y='(H-h)/2+(%s)'%s", px, py, oev)
+	return strings.Join(fl, ","), fmt.Sprintf(":x='(W-w)/2+(%s)':y='(H-h)/2+(%s)'%s", px, py, oev)
 }
 
-// gain is the audio filter for a layer's clip volume (nothing when unset).
+// gain is the audio filter for a layer's clip volume and fade handles (nothing when unset).
 func (l Layer) gain(rate float64) string {
-	if l.Look == nil || l.Look.GainDB == nil {
+	lk := l.Look
+	if lk == nil || lk.GainDB == nil && lk.AFadeIn+lk.AFadeOut == 0 {
 		return ""
 	}
-	g := l.Look.GainDB
-	if !g.animated() {
-		return fmt.Sprintf("volume=%.4fdB,", g.V)
-	}
 	n := int(math.Ceil(l.Dur.Float()*rate)) + 1
-	e := g.expr(l.ClipAt.Float()*rate, rate, n, "t", 0, func(db float64) float64 { return math.Pow(10, db/20) })
+	f0, clipN := l.ClipAt.Float()*rate, l.ClipLen.Float()*rate
+	vals := make([]float64, n)
+	for i := range vals {
+		f := f0 + float64(i)
+		vals[i] = math.Pow(10, lk.GainDB.def(0).At(f)/20) * fadeAt(f, clipN, lk.AFadeIn, lk.AFadeOut)
+	}
+	e := sampled(vals, "t", 0, rate)
+	if !strings.HasPrefix(e, "if") {
+		return fmt.Sprintf("volume=%s,", e)
+	}
 	return fmt.Sprintf("volume='%s':eval=frame,", e)
 }
 

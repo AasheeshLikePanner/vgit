@@ -52,8 +52,9 @@ type Layer struct {
 	Freeze bool    `json:"fz,omitempty"`
 	// Look is the clip's placement, opacity and volume (nil: fitted, full, unchanged);
 	// ClipAt is how far into the clip this layer starts, for its keyframes.
-	Look   *Look  `json:"lk,omitempty"`
-	ClipAt tl.Rat `json:"ca,omitempty"`
+	Look    *Look  `json:"lk,omitempty"`
+	ClipAt  tl.Rat `json:"ca,omitempty"`
+	ClipLen tl.Rat `json:"cl,omitempty"` // the clip's length on the timeline, for fade-outs
 }
 
 // timeWarp reads an item's OTIO time effects: LinearTimeWarp (a speed;
@@ -110,7 +111,7 @@ type Piece struct {
 
 // renderVer is part of every cache key: bump it whenever the output of a
 // render changes for the same piece, so stale cached pieces are never served.
-const renderVer = "11"
+const renderVer = "12"
 
 func (p *Piece) Hash() string {
 	b, _ := json.Marshal(p)
@@ -368,7 +369,7 @@ func Pieces(t *tl.Timeline) []*Piece {
 			}
 			L := Layer{Media: it.Media, Dur: e.Sub(s), At: s.Sub(p0), Lane: a.lane, Video: v, Audio: au, Fades: fades}
 			if L.Look = lookOf(it); L.Look != nil {
-				L.ClipAt = s.Sub(a.s)
+				L.ClipAt, L.ClipLen = s.Sub(a.s), a.e.Sub(a.s)
 			}
 			src := a.in.Add(s.Sub(a.s))
 			if sp, fz := timeWarp(it); fz {

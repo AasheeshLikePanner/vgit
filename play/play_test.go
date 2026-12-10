@@ -353,6 +353,11 @@ func TestResolveLookPlacement(t *testing.T) {
 		{"rotate 90", eff("Transform", append(half, p("transformationRotationAngle", 90, 0, ""))...), 6, 270, 480, 345, 30},
 		{"zoom keys at frame 12", eff("Transform", p("transformationZoomX", 1, 1, lin), p("transformationZoomY", 1, 1, lin)), 12, 720, 405, 120, 68},
 		{"eased zoom at frame 6", eff("Transform", p("transformationZoomX", 1, 1, ease), p("transformationZoomY", 1, 1, ease)), 6, 885, 498, 38, 21},
+		{"zoom about an anchor point", eff("Transform", append(half, `{"Parameter ID":"transformationAnchorPoint","Parameter Value":[0.25,0.125],"Key Frames":{},"Variant Type":"POINTF"}`)...), 6, 480, 270, 360, 101},
+		// zoom 0.3 turned 90 degrees about a point a quarter-width right of the middle:
+		// the middle lands at A - R*S*A = (240, 72) from the frame centre, the picture 162x288
+		{"turn about an anchor point", eff("Transform", p("transformationZoomX", 0.3, 1, ""), p("transformationZoomY", 0.3, 1, ""), p("transformationRotationAngle", 90, 0, ""), `{"Parameter ID":"transformationAnchorPoint","Parameter Value":[0.25,0.0],"Key Frames":{},"Variant Type":"POINTF"}`), 6, 162, 288, 639, 198},
+		{"crop left 0.1", eff("Cropping", p("cropLeft", 0.1, 0, "")), 6, 864, 540, 96, 0},
 	}
 	x := tl.New("look", tl.I(24))
 	x.Media[id] = &tl.Media{ID: id, Rate: tl.I(24)}
@@ -428,5 +433,49 @@ func TestTransparentTitleOverVideo(t *testing.T) {
 	}
 	if r1, g1, b1 := at(480, 270); r1 < 200 || g1 < 200 || b1 < 200 {
 		t.Fatalf("opaque part of the title should be white, got %d,%d,%d", r1, g1, b1)
+	}
+}
+
+// Resolve's fade handles fade the picture by opacity and the sound by gain;
+// Flip X mirrors the picture.
+func TestResolveFadesAndFlip(t *testing.T) {
+	need(t)
+	d := t.TempDir()
+	src := filepath.Join(d, "half.mov") // left half white, right half black, with a tone
+	ff(t, "-f", "lavfi", "-i", "color=c=black:s=1920x1080:r=24:d=3,drawbox=x=0:y=0:w=960:h=1080:color=white:t=fill",
+		"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:d=3", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "pcm_s16le", "-shortest", src)
+	reg, _ := media.OpenRegistry(filepath.Join(d, "m.json"))
+	px := media.NewProxies(filepath.Join(d, "px"), reg, 2)
+	r := NewRenderer(filepath.Join(d, "cache"), reg, px)
+	r.Background = false
+	id := reg.ID(src)
+	px.Probe(context.Background(), id)
+	fx := func(name, params string) map[string]json.RawMessage {
+		return map[string]json.RawMessage{"otio.effects": json.RawMessage(fmt.Sprintf(`[{"OTIO_SCHEMA":"Effect.1","metadata":{"Resolve_OTIO":{"Effect Name":%q,"Enabled":true,"Parameters":[%s]}}}]`, name, params))}
+	}
+	x := tl.New("fades", tl.I(24))
+	x.Media[id] = &tl.Media{ID: id, Rate: tl.I(24)}
+	x.Items["fade"] = &tl.Item{ID: "fade", Kind: tl.KClip, Media: id, In: tl.I(0), Out: tl.I(1), Rate: tl.I(24),
+		Props: fx("Video Faders", `{"Parameter ID":"videoFaderIn","Parameter Value":12.0,"Key Frames":{}}`)}
+	x.Items["flip"] = &tl.Item{ID: "flip", Kind: tl.KClip, Media: id, In: tl.I(0), Out: tl.I(1), Rate: tl.I(24),
+		Props: fx("Transform", `{"Parameter ID":"transformationFlipX","Parameter Value":true,"Key Frames":{}}`)}
+	x.Storyline = []tl.ItemID{"fade", "flip"}
+	lum := func(at tl.Rat, xx, yy int) int {
+		b, err := r.Frame(context.Background(), x, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		img, _ := jpeg.Decode(bytes.NewReader(b))
+		g, _, _, _ := img.At(xx, yy).RGBA()
+		return int(g >> 8)
+	}
+	if v := lum(tl.R(6, 24), 240, 270); v < 110 || v > 150 { // half way through a 12-frame fade in: half bright
+		t.Fatalf("fade in at frame 6 of 12: brightness %d, want about 128", v)
+	}
+	if v := lum(tl.R(18, 24), 240, 270); v < 240 { // after the fade: full
+		t.Fatalf("after the fade in: brightness %d, want 255", v)
+	}
+	if l, rr := lum(tl.R(30, 24), 240, 270), lum(tl.R(30, 24), 720, 270); l > 30 || rr < 225 { // flipped: white on the right
+		t.Fatalf("flip x: left %d right %d, want dark left and white right", l, rr)
 	}
 }
