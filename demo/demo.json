@@ -1,0 +1,76 @@
+{
+ "conflict": {
+  "id": "38c43affac",
+  "kind": "same_cell",
+  "item": "i18eae6dcb2",
+  "field": "in",
+  "base": "267/2",
+  "ours": "815/6",
+  "theirs": "3287/24"
+ },
+ "line_starts": 136.6,
+ "disputed_shot": 1,
+ "base": {
+  "branch": "main",
+  "version": "be8265f235",
+  "author": "editor",
+  "agent": false,
+  "message": "Shared cut",
+  "shots": [
+   {
+    "in": 118.0,
+    "out": 121.0
+   },
+   {
+    "in": 133.5,
+    "out": 139.5
+   },
+   {
+    "in": 145.0,
+    "out": 148.0
+   }
+  ]
+ },
+ "editor": {
+  "branch": "main",
+  "version": "a0bf3d7ea6",
+  "author": "editor",
+  "agent": false,
+  "message": "Tighten the pause, keep the breath",
+  "shots": [
+   {
+    "in": 118.0,
+    "out": 121.0
+   },
+   {
+    "in": 135.83333333333334,
+    "out": 139.5
+   },
+   {
+    "in": 145.0,
+    "out": 148.0
+   }
+  ]
+ },
+ "agent": {
+  "branch": "agent/tighten-dialogue",
+  "version": "3e5948fa0c",
+  "author": "trim-agent",
+  "agent": true,
+  "message": "Tighten the pause before the line",
+  "shots": [
+   {
+    "in": 118.0,
+    "out": 121.0
+   },
+   {
+    "in": 136.95833333333334,
+    "out": 139.5
+   },
+   {
+    "in": 145.0,
+    "out": 148.0
+   }
+  ]
+ }
+}
