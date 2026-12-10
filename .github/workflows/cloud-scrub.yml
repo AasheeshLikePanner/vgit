@@ -2,7 +2,13 @@ name: Cloud browser scrubbing
 on:
   workflow_dispatch:
   push:
-    branches: [codex/cloud-scrub]
+    branches: [main, codex/cloud-scrub]
+    paths:
+      - .github/workflows/cloud-scrub.yml
+      - scripts/realmedia/cloudscrub.*
+      - server/**
+      - play/**
+      - media/**
 
 permissions:
   contents: read

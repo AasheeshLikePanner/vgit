@@ -287,9 +287,6 @@ button.ghost { box-shadow: none; background: transparent; }
   #subtitle { max-width: 100%; }
 }
 /* break-ui dev toggle (localhost only) */
-.devtoggle { position: fixed; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 99; display: flex; gap: 2px; padding: 3px; border-radius: 999px; background: #3a3a3c; font: 12px system-ui; }
-.devtoggle button { height: 26px; padding: 0 12px; border-radius: 999px; background: transparent; box-shadow: none; color: #ddd; font: inherit; }
-.devtoggle button.on { background: #fff; color: #000; }
 
 /* break-ui fixes: nothing grows past its panel; every section scrolls in its own box */
 .cards { grid-template-columns: minmax(0, 1fr); }
@@ -461,11 +458,11 @@ kbd { font: 11px var(--mono); padding: 1px 5px; border-radius: 4px; background: 
   @starting-style { opacity: 0; transform: translateY(-6px); } }
 #heads .head.alt { opacity: 1; transition: opacity 200ms var(--ease-out); @starting-style { opacity: 0; } }
 
-/* open conflicts: red, with a badge; click to compare */
+/* Branch labels sit on the two expanded clips. */
 .clip .badge { position: absolute; right: 4px; top: 3px; padding: 0 6px; border-radius: 999px; font-size: 9.5px; line-height: 15px; letter-spacing: .02em;
   background: color-mix(in srgb, var(--bad) 85%, #000); color: #fff; box-shadow: 0 1px 3px #0008; }
 .clip.openable { cursor: pointer; }
-@media (hover: hover) and (pointer: fine) { .clip.openable:hover, .clip.choose:hover { filter: brightness(1.2); } }
+@media (hover: hover) and (pointer: fine) { .clip.choose:hover { filter: brightness(1.2); } }
 
 /* the two versions being compared: amber main, violet agent; the one you hear glows */
 .clip.choose { cursor: pointer; transition: filter 150ms ease, transform 160ms var(--ease-out); }
@@ -524,23 +521,43 @@ kbd { font: 11px var(--mono); padding: 1px 5px; border-radius: 4px; background: 
 .changes .clipname { flex-shrink: 0; min-width: 82px; color: var(--muted); font-size: 12px; }
 .clip .badge { font-size: 9.5px; padding: 0 6px; }
 
-/* a "2 versions" clip says it opens; a decided one says which it kept */
-.clip.openable { transition: left 250ms var(--ease-out), width 250ms var(--ease-out), transform 160ms var(--ease-out), box-shadow 160ms var(--ease-out), filter 150ms ease; }
-.clip .badge .b-hover { display: none; }
+/* Highlight the clip edge. Keep the branch name visible after a choice. */
+.clip.openable {
+  --clip-accent: var(--bad);
+  container-type: inline-size;
+  transition: left 250ms var(--ease-out), width 250ms var(--ease-out), box-shadow 160ms var(--ease-out), filter 160ms ease;
+}
+.clip.openable[data-kept="main"] { --clip-accent: var(--change); }
+.clip.openable[data-kept="agent"] { --clip-accent: #a496ff; }
+.clip.openable::after { box-shadow: inset 0 1px 0 #ffffff33, inset 0 0 0 1.5px var(--clip-accent); }
+.clip.openable[data-state="open"]::after {
+  box-shadow: inset 0 1px 0 #ffffff33, inset 0 -9px 12px -11px var(--clip-accent), inset 0 0 0 1.5px var(--clip-accent);
+}
+.clip-mark {
+  position: absolute; right: 5px; bottom: 5px; display: inline-flex; align-items: center; gap: 7px;
+  max-width: calc(100% - 10px); height: 20px; padding: 0 7px; border-radius: 4px;
+  background: linear-gradient(180deg, #292728cc, #151415d9);
+  box-shadow: inset 0 1px 0 #ffffff20, 0 0 0 1px #ffffff1a, 0 2px 4px #0009;
+  color: var(--clip-accent); pointer-events: none;
+  font: 500 11px/1 Geist, system-ui, sans-serif; white-space: nowrap;
+}
+.clip-mark-caption { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.clip-mark::after {
+  content: ""; flex: none; width: 4px; height: 4px; margin: -2px 1px 0 0;
+  border: solid currentColor; border-width: 0 1px 1px 0; transform: rotate(45deg); opacity: .78;
+}
+.clip[data-state="open"] .clip-mark { color: #f4e9e9; }
+@container (width < 98px) {
+  .clip-mark-detail { display: none; }
+}
 @media (hover: hover) and (pointer: fine) {
-  .clip.openable:hover { transform: translateY(-2px); box-shadow: 0 8px 18px #000000d9, 0 0 0 .5px #ffffff26; filter: brightness(1.15); }
-  .clip.openable:hover .badge .b-rest { display: none; }
-  .clip.openable:hover .badge .b-hover { display: inline; }
+  .clip.openable:hover {
+    box-shadow: 0 3px 9px #000c, 0 0 0 1px color-mix(in srgb, var(--clip-accent) 65%, transparent);
+    filter: brightness(1.16);
+  }
 }
 .clip.openable:focus-visible { outline: 1.5px solid #fff; outline-offset: 1px; }
-.clip.openable:focus-visible .badge .b-rest { display: none; }
-.clip.openable:focus-visible .badge .b-hover { display: inline; }
-.clip[data-kept="main"]::after { box-shadow: inset 0 1px 0 #ffffff33, inset 0 0 0 1.5px var(--change); }
-.clip[data-kept="agent"]::after { box-shadow: inset 0 1px 0 #ffffff33, inset 0 0 0 1.5px #8f82ff; }
-.clip .badge.kept-main { background: color-mix(in srgb, var(--change) 88%, #000); color: #1a1205; }
-.clip .badge.kept-agent { background: #8f82ff; color: #0f0b2a; }
 /* the two versions, opened: each says which side it is, and the kept one says so */
 .clip .badge.side-main { background: color-mix(in srgb, var(--change) 30%, #000d); color: #f6c77a; }
 .clip .badge.side-agent { background: color-mix(in srgb, #8f82ff 35%, #000d); color: #d6d0ff; }
 .clip .badge.is-kept { background: #fff; color: #000; font-weight: 500; }
-@media (prefers-reduced-motion: reduce) { .clip.openable:hover { transform: none; } }

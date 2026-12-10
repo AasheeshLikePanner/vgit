@@ -133,6 +133,24 @@ timeline frame rate, and a redundant FPS filter discarded the last frame of
 each of the seven pieces on FFmpeg 6. The hosted workflow runs a focused
 regression test before it reads from S3 and checks both decoded frame counts.
 
+## Scrubbing in Chrome
+
+The [public browser run](https://github.com/AasheeshLikePanner/vgit/actions/runs/48645392599)
+scrubbed eight positions on a 56-second mixed-rate cut from the original S3
+files. It timed pointer movement to a decoded 960 px preview and checked that
+the source was online. The median was **28 ms** on repeat visits and **7.42 s**
+on first visits. Dragging to a new position and releasing took **4.08 s** to
+show a decoded video frame at the destination. When a test held an obsolete
+request, a cached target replaced it in **121 ms**. First visits still need
+work for interactive scrubbing.
+
+Run the same browser test from the repository with Chrome, Playwright, FFmpeg
+and a built vgit on your path:
+
+```bash
+PLAYWRIGHT_MODULE=/path/to/node_modules/playwright scripts/realmedia/cloudscrub.sh
+```
+
 ## What this proves, and what it doesn't
 
 **Proven:**
