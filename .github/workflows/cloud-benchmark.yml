@@ -3,7 +3,6 @@ on:
   workflow_dispatch:
   push:
     branches: [codex/cloud-benchmark]
-    paths: [.github/workflows/cloud-benchmark.yml]
 
 permissions:
   contents: read

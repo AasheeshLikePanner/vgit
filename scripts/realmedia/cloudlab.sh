@@ -32,10 +32,10 @@ $V switch main >/dev/null
 cut "$A:20:3" "$B:301:2.5:V1:59.94" "$A:60:3" "$B:900:3:V1:59.94" "$A:120:2"
 LABEL="editor saves" step $V save -m "editor: trim shot 2 head, add ending" >/dev/null
 
-LABEL="bring the agent's work in" step $V bring agent >merge.txt || true
+LABEL="bring the agent's work in" step $V bring agent >merge.txt
 cat merge.txt
 $V conflicts -json >conflicts.json
-id=$(python3 -c 'import json; c=json.load(open("conflicts.json")); print(c[0]["id"] if c else "")')
+id=$(python3 -c 'import json; c=json.load(open("conflicts.json")); assert len(c or []) == 1, c; print(c[0]["id"])')
 test -n "$id"
 LABEL="watch conflict: editor's take" step $V preview "$id" ours -o ours.mp4
 LABEL="watch conflict: agent's take" step $V preview "$id" theirs -o theirs.mp4
@@ -47,7 +47,7 @@ echo "merged.mp4: $(frames merged.mp4) frames"
 
 # take/undo: undo the agent's shot-4 swap on main
 agent=$($V log agent -n 1 | awk '{print $1}')
-LABEL="undo the agent's change" step $V undo "$agent" >/dev/null || echo "undo: $?"
+LABEL="undo the agent's change" step $V undo "$agent" >/dev/null
 LABEL="render after undo" step $V render -o undone.mp4
 echo "undone.mp4: $(frames undone.mp4) frames"
 $V versions | head -8
