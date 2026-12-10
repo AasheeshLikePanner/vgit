@@ -24,13 +24,19 @@ jobs:
         run: |
           go build -o "$RUNNER_TEMP/vgit" ./cmd/vgit
           workdir="$RUNNER_TEMP/cloudlab"
-          VGIT="$RUNNER_TEMP/vgit" scripts/realmedia/cloudlab.sh "$workdir"
+          VGIT_DEBUG=1 VGIT="$RUNNER_TEMP/vgit" scripts/realmedia/cloudlab.sh "$workdir"
           for output in merged undone; do
             count=$(ffprobe -v error -count_frames -select_streams v:0 \
               -show_entries stream=nb_read_frames -of csv=p=0 "$workdir/$output.mp4")
             echo "$output decoded frames: $count"
-            test "$count" = 324
+            awk -F "'" '/^file / {print $2}' "$workdir/$output.mp4.list" |
+              while IFS= read -r segment; do
+                ffprobe -v error -count_frames -select_streams v:0 \
+                  -show_entries stream=nb_read_frames -of compact=p=0 "$segment"
+              done
+            counts+=("$count")
           done
+          test "${counts[*]}" = "324 324"
           {
             echo '## 4K footage from public S3'
             echo 'GitHub-hosted Ubuntu runner. Runner location is managed by GitHub.'
