@@ -2,7 +2,8 @@ name: Cloud footage benchmark
 on:
   workflow_dispatch:
   push:
-    branches: [codex/cloud-benchmark]
+    branches: [main]
+    paths-ignore: ["demo/**", "**.md"]
 
 permissions:
   contents: read
