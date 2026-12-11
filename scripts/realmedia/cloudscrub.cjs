@@ -30,10 +30,18 @@ async function bench() {
       return image.evaluate(async (img, { target, duration }) => {
         const deadline = performance.now() + 30000;
         while (performance.now() < deadline) {
-          const time = Number(new URL(img.dataset.frame || img.src || location.href, location.href).searchParams.get("t"));
-          if (!img.hidden && Math.abs(time - target) < duration / 400 && img.naturalWidth > 0) {
-            await img.decode();
-            return { time, ms: Math.round(performance.now() - window.scrubStarted), pixels: img.naturalWidth };
+          const frame = img.dataset.frame;
+          const src = img.currentSrc;
+          const time = frame ? Number(new URL(frame, location.href).searchParams.get("t")) : NaN;
+          if (!img.hidden && img.complete && src === img.src && Math.abs(time - target) < duration / 400 && img.naturalWidth > 0) {
+            try {
+              await img.decode();
+            } catch (error) {
+              if (src === img.src) throw error;
+            }
+            if (src === img.src && frame === img.dataset.frame && !img.hidden) {
+              return { time, ms: Math.round(performance.now() - window.scrubStarted), pixels: img.naturalWidth };
+            }
           }
           await new Promise(requestAnimationFrame);
         }
