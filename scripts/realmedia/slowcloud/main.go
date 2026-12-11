@@ -17,6 +17,7 @@ var (
 	lat   = flag.Duration("lat", 300*time.Millisecond, "delay before each response")
 	conn  = flag.Float64("conn", 2e6, "bytes/s per connection")
 	total = flag.Float64("total", 12e6, "bytes/s for all connections")
+	each  = flag.Bool("v", false, "log every request: method, range, bytes sent, time taken")
 	sent  atomic.Int64
 	reqs  atomic.Int64
 	mu    sync.Mutex
@@ -75,6 +76,10 @@ func main() {
 		defer f.Close()
 		fi, _ := f.Stat()
 		w.Header().Set("ETag", `"`+fi.ModTime().UTC().Format(time.RFC3339Nano)+`"`)
-		http.ServeContent(&slow{ResponseWriter: w, start: time.Now()}, r, fi.Name(), fi.ModTime(), f)
+		sw := &slow{ResponseWriter: w, start: time.Now()}
+		http.ServeContent(sw, r, fi.Name(), fi.ModTime(), f)
+		if *each {
+			log.Printf("%s %s range=%q sent=%d in %v", r.Method, fi.Name(), r.Header.Get("Range"), int64(sw.n), time.Since(sw.start).Round(time.Millisecond))
+		}
 	})))
 }

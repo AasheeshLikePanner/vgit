@@ -716,6 +716,8 @@ async function pickCommit(h, frame, pinned = false) {
   if (apply && state.mergePreview === merge && loaded) apply.disabled = false;
 }
 
+const decidedCount = (merge) => Object.keys(merge.review?.choices || {}).length;
+
 function renderMergePreview(merge, timeline) {
   const detail = $("#detail");
   const conflicts = merge.Conflicts || [];
@@ -727,7 +729,8 @@ function renderMergePreview(merge, timeline) {
   } }, "Discard preview");
   detail.replaceChildren(el("h3", {}, "Merge preview"),
     el("p", { class: "muted" }, `${merge.from} → ${merge.into}`),
-    el("p", {}, conflicts.length ? `${conflicts.length} ${conflicts.length === 1 ? "edit needs" : "edits need"} a choice. The preview plays ${merge.into} in those spots.` : "Play the combined cut before applying it."),
+    el("p", {}, conflicts.length ? `${conflicts.length} ${conflicts.length === 1 ? "edit needs" : "edits need"} a choice. The preview plays ${merge.into} in those spots until you choose.` : "Play the combined cut before applying it."),
+    ...(decidedCount(merge) ? [el("p", { class: "muted" }, `${decidedCount(merge)} decided in this preview. Applying the merge saves ${decidedCount(merge) === 1 ? "that choice" : "those choices"} with it.`)] : []),
     el("div", { class: "acts" }, keep, back));
   if (conflicts.length) detail.append(el("ul", { class: "conflicts" }, conflicts.map((c) => conflictRow(c, timeline.timeline.items, false, true))));
   if (merge.Warnings?.length) detail.append(...syncWarnings(merge.Warnings, timeline.timeline.items));
@@ -909,6 +912,23 @@ const fmtVal = (raw) => {
   return s.length > 140 ? s.slice(0, 140) + "…" : s;
 };
 
+// In a merge preview, a choice re-runs the preview with it added: the cut
+// plays with the decision, and applying the merge saves it in the same step.
+async function choosePreview(merge, cf, choice, li) {
+  if (state.mergePreview !== merge) return;
+  const choices = { ...(merge.review?.choices || {}), [cf.id]: choice };
+  li.querySelectorAll("button").forEach((b) => (b.disabled = true));
+  try {
+    const res = await api("/api/merge/preview", { from: merge.from, into: merge.into, choices });
+    if (state.mergePreview !== merge) return;
+    state.mergePreview = { ...res, from: merge.from, into: merge.into, returnTo: merge.returnTo };
+    await pickCommit(res.Commit, undefined, true);
+  } catch (err) {
+    li.querySelectorAll("button").forEach((b) => (b.disabled = false));
+    alertIn(li, err.status === 409 ? "A branch moved. Open a fresh preview." : err.message);
+  }
+}
+
 function conflictRow(cf, items, tip, preview = false) {
   const branch = state.branch, expect = state.commit;
   const name = items[cf.item]?.name || cf.item || "timeline";
@@ -950,7 +970,10 @@ function conflictRow(cf, items, tip, preview = false) {
       el("span", {}, "before both"), el("code", {}, fmtVal(cf.base))),
     el("div", { class: "acts" },
       compare,
-      preview ? null : [act("ours", "Keep this branch's"), act("theirs", "Take merged-in"), act("base", "Use original")]));
+      preview
+        ? [["ours", "Keep this branch's"], ["theirs", "Take merged-in"], ["base", "Use original"]].map(([choice, label]) =>
+          el("button", { type: "button", onclick: (e) => choosePreview(state.mergePreview, cf, choice, e.target.closest("li")) }, label))
+        : [act("ours", "Keep this branch's"), act("theirs", "Take merged-in"), act("base", "Use original")]));
 }
 
 // Show, don't list: play the disputed moment as it is with this branch's choice,

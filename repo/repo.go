@@ -5,6 +5,7 @@
 package repo
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -249,9 +250,43 @@ func (r *Repo) readOTIO(path string, prev *tl.Timeline) (*tl.Timeline, error) {
 	if err != nil {
 		return nil, err
 	}
+	r.warmCloudMedia(t)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return t, r.Media.Save()
+}
+
+// warmCloudMedia probes new cloud footage while saving. Measured on a
+// throttled link, a first frame spent about 3 s of 5 s reading the file's
+// start and its index (the MP4 moov at the end) before reaching the picture
+// data. Saving already reads from the file to identify it; probing then
+// puts those blocks in the playback cache, so the first frame fetches only
+// its picture data. Files probe in parallel. A failed probe (no ffprobe,
+// footage offline) changes nothing: the frame probes on demand as before.
+func (r *Repo) warmCloudMedia(t *tl.Timeline) {
+	var ids []tl.MediaID
+	for id := range t.Media {
+		e := r.Media.Entry(id)
+		if e == nil || e.Probe != nil || len(e.Paths) == 0 || !media.IsURL(e.Paths[0]) {
+			continue
+		}
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		return
+	}
+	px := media.NewProxies(r.S.Path("proxies"), r.Media, len(ids))
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	var wg sync.WaitGroup
+	for _, id := range ids {
+		wg.Add(1)
+		go func(id tl.MediaID) {
+			defer wg.Done()
+			px.Probe(ctx, id) // fills the registry entry and the block cache
+		}(id)
+	}
+	wg.Wait()
 }
 
 func importTimeline(path string, b []byte, prev *tl.Timeline, registry *media.Registry) (*tl.Timeline, error) {

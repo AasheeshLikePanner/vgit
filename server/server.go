@@ -375,17 +375,56 @@ func (s *Server) preview(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusUnprocessableEntity, "%v", err)
 		return
 	}
-	span := func(rev string) *spanJSON {
+	load := func(rev string) *tl.Timeline {
 		t, _, err := s.R.Load(rev)
 		if err != nil {
 			return nil
 		}
-		if x, ok := t.Derive()[cf.Item]; ok {
-			return &spanJSON{x.Start.Float(), x.End.Float()}
-		}
+		return t
+	}
+	chosen, current := load(string(h)), load(revOr(r, "rev", "HEAD"))
+	send(w, map[string]any{"commit": h, "conflict": cf,
+		"span": momentOf(chosen, current, cf.Item), "before": momentOf(current, chosen, cf.Item)})
+}
+
+// momentOf is where item plays in t. When t doesn't have it (one side
+// removed or never added it), it is the moment the item would occupy: for a
+// storyline clip, the cut where its predecessor in other ends now; for an
+// overlay (title, sound effect), the same time it has in other, since removing
+// an overlay moves nothing. So both sides of an add or a removal play the same
+// moment, instead of the side without the clip playing from 0:00.
+func momentOf(t, other *tl.Timeline, item tl.ItemID) *spanJSON {
+	if t == nil {
 		return nil
 	}
-	send(w, map[string]any{"commit": h, "conflict": cf, "span": span(string(h)), "before": span(revOr(r, "rev", "HEAD"))})
+	spans := t.Derive()
+	if x, ok := spans[item]; ok {
+		return &spanJSON{x.Start.Float(), x.End.Float()}
+	}
+	if other == nil {
+		return nil
+	}
+	theirs, ok := other.Derive()[item]
+	if !ok {
+		return nil
+	}
+	at := theirs.Start
+	if it := other.Items[item]; it != nil && it.Anchor == nil {
+		at = tl.Rat{}
+		for i, id := range other.Storyline {
+			if id != item {
+				continue
+			}
+			for j := i - 1; j >= 0; j-- { // the nearest earlier clip both sides still have
+				if x, ok := spans[other.Storyline[j]]; ok {
+					at = x.End
+					break
+				}
+			}
+			break
+		}
+	}
+	return &spanJSON{at.Float(), at.Float()}
 }
 
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {
@@ -426,6 +465,7 @@ func (s *Server) merge(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		From, Into, Message string
 		Review              *repo.MergeReview
+		Choices             map[string]string // preview only: decisions made while reviewing
 	}
 	if !decode(w, r, &req) {
 		return
@@ -434,7 +474,7 @@ func (s *Server) merge(w http.ResponseWriter, r *http.Request) {
 	var err error
 	switch {
 	case r.URL.Path == "/api/merge/preview":
-		res, err = s.R.PreviewMerge(req.From, req.Into)
+		res, err = s.R.PreviewMerge(req.From, req.Into, req.Choices)
 	case req.Review != nil:
 		res, err = s.R.MergeReviewed(req.From, req.Into, req.Message, *req.Review)
 	default:

@@ -3,6 +3,7 @@ package repo
 import (
 	"errors"
 	"fmt"
+	"sort"
 
 	"github.com/AasheeshLikePanner/vgit/play"
 	"github.com/AasheeshLikePanner/vgit/store"
@@ -23,6 +24,11 @@ type MergeReview struct {
 	Destination store.Hash `json:"destination"`
 	Result      string     `json:"result"`
 	Playback    string     `json:"playback"`
+	// Choices are the conflicts the editor decided while reviewing (conflict
+	// id -> ours, theirs or base). They are part of what was reviewed: the
+	// result and playback fingerprints describe the cut with them applied, and
+	// applying the merge replays them and must reproduce both exactly.
+	Choices map[string]string `json:"choices,omitempty"`
 }
 
 func mergeResultKey(c *store.Commit) string {
@@ -44,6 +50,7 @@ type mergePlan struct {
 	timeline     *tl.Timeline
 	state        string
 	result       MergeResult
+	choices      map[string]string // the decisions applied, nil if none
 }
 
 // Merge combines a revision with a branch. Conflicts stay on the result, with
@@ -66,7 +73,11 @@ func (r *Repo) merge(rev, branch, msg string, review *MergeReview) (*MergeResult
 	if err != nil {
 		return nil, err
 	}
-	plan, err := r.planMerge(rev, branch, review != nil, review)
+	var choices map[string]string
+	if review != nil {
+		choices = review.Choices
+	}
+	plan, err := r.planMerge(rev, branch, review != nil, review, choices)
 	if err != nil {
 		return nil, err
 	}
@@ -100,13 +111,15 @@ func (r *Repo) merge(rev, branch, msg string, review *MergeReview) (*MergeResult
 }
 
 // PreviewMerge calculates the same result as Merge and stores a detached
-// version for playback. Neither branch is updated.
-func (r *Repo) PreviewMerge(from, into string) (*MergePreview, error) {
+// version for playback. Neither branch is updated. choices (conflict id ->
+// ours, theirs or base) are applied to the preview and carried in its review,
+// so applying that review saves them with the merge.
+func (r *Repo) PreviewMerge(from, into string, choices map[string]string) (*MergePreview, error) {
 	into, err := r.mergeTarget(into)
 	if err != nil {
 		return nil, err
 	}
-	plan, err := r.planMerge(from, into, true, nil)
+	plan, err := r.planMerge(from, into, true, nil, choices)
 	if err != nil {
 		return nil, err
 	}
@@ -143,7 +156,7 @@ func (r *Repo) PreviewMerge(from, into string) (*MergePreview, error) {
 	plan.result.Commit = version.Hash
 	return &MergePreview{MergeResult: plan.result,
 		Review: MergeReview{Source: plan.theirs.Hash, Destination: plan.ours.Hash, Result: mergeResultKey(version),
-			Playback: play.PieceFingerprint(pieces)}}, nil
+			Playback: play.PieceFingerprint(pieces), Choices: plan.choices}}, nil
 }
 
 func (r *Repo) mergeTarget(branch string) (string, error) {
@@ -154,7 +167,7 @@ func (r *Repo) mergeTarget(branch string) (string, error) {
 	return branch, err
 }
 
-func (r *Repo) planMerge(rev, branch string, namedSource bool, review *MergeReview) (*mergePlan, error) {
+func (r *Repo) planMerge(rev, branch string, namedSource bool, review *MergeReview, choices map[string]string) (*mergePlan, error) {
 	if rev == "" {
 		return nil, errors.New("merge what? name a branch, label or commit")
 	}
@@ -211,6 +224,9 @@ func (r *Repo) planMerge(rev, branch string, namedSource bool, review *MergeRevi
 	if ok, err := r.S.IsAncestor(ours, theirs); err != nil {
 		return nil, err
 	} else if ok {
+		if len(choices) > 0 {
+			return nil, errors.New("this merge is a fast-forward: there are no conflicts to choose")
+		}
 		plan.timeline = tt
 		plan.result = MergeResult{FastForward: true, Changes: tl.Diff(ot, tt)}
 		return plan, nil
@@ -236,7 +252,51 @@ func (r *Repo) planMerge(rev, branch string, namedSource bool, review *MergeRevi
 		return nil, err
 	}
 	m := tl.Merge(base, ot, tt)
+	conflicts, err := applyChoices(m.T, m.Conflicts, choices)
+	if err != nil {
+		return nil, err
+	}
+	if len(choices) > 0 {
+		plan.choices = choices
+	}
 	plan.timeline = m.T
-	plan.result = MergeResult{Conflicts: m.Conflicts, Warnings: m.Warnings, Changes: tl.Diff(ot, m.T)}
+	plan.result = MergeResult{Conflicts: conflicts, Warnings: m.Warnings, Changes: tl.Diff(ot, m.T)}
 	return plan, nil
+}
+
+// applyChoices settles the chosen conflicts on t, in id order so a preview and
+// the merge that applies it get the same timeline, and returns those left.
+// Every choice must name a conflict of this merge: a stale or mistyped id is
+// an error, never silently dropped.
+func applyChoices(t *tl.Timeline, conflicts []tl.Conflict, choices map[string]string) ([]tl.Conflict, error) {
+	if len(choices) == 0 {
+		return conflicts, nil
+	}
+	byID := map[string]tl.Conflict{}
+	for _, c := range conflicts {
+		byID[c.ID] = c
+	}
+	ids := make([]string, 0, len(choices))
+	for id, choice := range choices {
+		if _, ok := byID[id]; !ok {
+			return nil, fmt.Errorf("no conflict %q in this merge: %w", id, store.ErrStale)
+		}
+		if choice != "ours" && choice != "theirs" && choice != "base" {
+			return nil, fmt.Errorf("conflict %s: choose ours, theirs or base, not %q", id, choice)
+		}
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		if err := t.Resolve(byID[id], choices[id]); err != nil {
+			return nil, err
+		}
+	}
+	left := conflicts[:0:0]
+	for _, c := range conflicts {
+		if _, chosen := choices[c.ID]; !chosen {
+			left = append(left, c)
+		}
+	}
+	return left, nil
 }

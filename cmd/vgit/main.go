@@ -519,6 +519,7 @@ func run(cmd string, args []string) error {
 		msg := fs.String("m", "", "message")
 		preview := fs.Bool("preview", false, "prepare a playable result without changing any branch")
 		reviewPath := fs.String("review", "", "JSON file from a merge preview to apply")
+		choose := fs.String("choose", "", "with -preview: decide conflicts now, id=ours|theirs|base[,id=...]")
 		pos := parse(fs, args)
 		if len(pos) == 0 {
 			return errors.New("merge which branch?")
@@ -526,17 +527,34 @@ func run(cmd string, args []string) error {
 		if *preview && *reviewPath != "" {
 			return errors.New("choose either -preview or -review")
 		}
+		if *choose != "" && !*preview {
+			return errors.New("-choose goes with -preview: the choices become part of the review you then apply")
+		}
 		var res *repo.MergeResult
 		var err error
 		if *preview {
+			choices := map[string]string{}
+			for _, kv := range strings.Split(*choose, ",") {
+				if kv = strings.TrimSpace(kv); kv == "" {
+					continue
+				}
+				id, side, ok := strings.Cut(kv, "=")
+				if !ok {
+					return fmt.Errorf("-choose %q: write conflict-id=ours, theirs or base", kv)
+				}
+				choices[strings.TrimSpace(id)] = strings.TrimSpace(side)
+			}
 			var plan *repo.MergePreview
-			plan, err = r.PreviewMerge(pos[0], "")
+			plan, err = r.PreviewMerge(pos[0], "", choices)
 			if err == nil {
 				out(*asJSON, plan, func() {
 					fmt.Printf("preview %s: %s\n", plan.Commit, tl.Summarize(plan.Changes))
 					fmt.Printf("Open the preview with vgit render %s -o preview.mp4.\n", plan.Commit)
+					if n := len(plan.Review.Choices); n > 0 {
+						fmt.Printf("Decided in this preview: %d; applying it saves them with the merge.\n", n)
+					}
 					if n := len(plan.Conflicts); n > 0 {
-						fmt.Printf("Choices to make after applying the merge: %d\n", n)
+						fmt.Printf("Still to decide: %d (preview again with -choose id=ours|theirs|base, or resolve after applying)\n", n)
 					}
 				})
 				return nil
