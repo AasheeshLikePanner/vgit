@@ -11,7 +11,7 @@ The current release publishes the timeline comparison UI and the original *Tears
 | Process interruption | A separate local check attempted 80 CLI updates and sent SIGKILL to 60 processes still running. The 20 surviving updates formed a contiguous history with the base commit. `vgit fsck` verified all 21 commits. The interruption timing varies, so this check does not cover every write boundary. |
 | Large local media | A six-second cut referenced three distant sections of the 2.53 GB, 4096×2160 *Chimera* source. Saving took 0.08 s, three first frame requests took 0.49–0.83 s each, and a full media hash took 1.37 s on the local Mac. `vgit fsck` passed. |
 | Large timeline | A 7,000-clip stress timeline referenced the same 2.53 GB footage. On the Apple M4, the initial save took 1.18 s. Across seven runs, median branch creation was 9.5 ms, edited save 123 ms, comparison 44 ms, and conflicting merge 110 ms. The conflict preview had 36 decoded frames and took 1.02 s on the first request and 112 ms median on three repeats. The 3,500-piece playback manifest took 35 ms median over seven requests. `vgit fsck` verified all 17 commits and 10 versions. |
-| Cloud merge and undo | The hosted job used both Netflix S3 source files and FFmpeg 6.1.1. The merged cut and the cut after undo each decoded to 324 frames. Undo restored the editor’s saved timeline with zero conflicts. [Release run](https://github.com/AasheeshLikePanner/vgit/actions/runs/48739160532) |
+| Cloud merge and undo | The hosted job used both Netflix S3 source files and FFmpeg 6.1.1. The merged cut and the cut after undo each decoded to 324 frames. Undo restored the editor’s saved timeline with zero conflicts. [Release run](https://github.com/AasheeshLikePanner/vgit/actions/runs/48741284020) |
 | Incorrect cloud byte range | A test origin returned four bytes from the wrong offset in a `206 Partial Content` response. vgit rejected the response and cached the correct bytes when the origin recovered. |
 
 ```bash
@@ -24,7 +24,7 @@ The cloud and large-file benchmark scripts require an empty scratch directory. B
 
 ## Cloud review
 
-The latest public Chrome run scrubbed eight positions on a 56-second mixed-rate cut. Repeat visits took **32.5 ms median** and first visits took **8.81 s median**. Drag release took **4.89 s** to show the decoded destination frame. A cached target replaced an intentionally stalled request in **116 ms**. The test checks that scrub frames came from online media and that the video player decoded the drop point. [Browser run](https://github.com/AasheeshLikePanner/vgit/actions/runs/48739160653)
+The latest public Chrome run scrubbed eight positions on a 56-second mixed-rate cut. Repeat visits took **30 ms median** and first visits took **10.61 s median**. Drag release took **6.07 s** to show the decoded destination frame. A cached target replaced an intentionally stalled request in **121 ms**. The test checks that scrub frames came from online media and that the video player decoded the drop point. [Browser run](https://github.com/AasheeshLikePanner/vgit/actions/runs/48741284011)
 
 The interactive demo uses prepared renders. The live review server reads source footage and renders new positions on demand. The public numbers describe a GitHub runner reading public S3 footage. [Demo](https://aasheeshlikepanner.github.io/vgit/) · [Reproduction instructions](CLOUD-TEST.md)
 
