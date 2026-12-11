@@ -20,6 +20,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -570,7 +571,7 @@ func (r *Renderer) source(id tl.MediaID, video bool, at, dur float64) source {
 func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }
 
 // args builds the ffmpeg command and identifies any substituted or muted inputs.
-func (r *Renderer) args(p *Piece, out string, frameOnly bool, probes map[tl.MediaID]*media.Probe) ([]string, string) {
+func (r *Renderer) args(p *Piece, out string, frameOnly, indexedSeek bool, probes map[tl.MediaID]*media.Probe) ([]string, string) {
 	rate := fmt.Sprintf("%d/%d", p.Rate.N, p.Rate.D)
 	d := secs(p.Dur)
 	// The black ground, the silence and offline slates are made inside the
@@ -619,6 +620,12 @@ func (r *Renderer) args(p *Piece, out string, frameOnly bool, probes map[tl.Medi
 				src := need
 				if h := holdFor(l, pr); h > 0 && pr.Duration-src < 0.1 {
 					src = math.Max(0, pr.Duration-0.1) // past the last frame: start from it so there is one to hold
+				}
+				if indexedSeek && pr != nil && pr.VCodec == "h264" && media.IsURL(path) &&
+					strings.EqualFold(filepath.Ext(path), ".mp4") {
+					// The MP4 sample table already describes the stream and keyframes.
+					// Avoid reading packets at the head of a remote file before seeking.
+					a = append(a, "-nofind_stream_info")
 				}
 				a = append(a, "-ss", fmt.Sprintf("%.6f", math.Max(0, src-sc.Off)), "-t", fmt.Sprintf("%.6f", needDur), "-i", path)
 			}
@@ -819,7 +826,7 @@ func (r *Renderer) run(ctx context.Context, p *Piece, out string) (string, error
 	if err != nil {
 		return "", err
 	}
-	args, missing := r.args(p, tmp, false, probes)
+	args, missing := r.args(p, tmp, false, false, probes)
 	if missing != "" {
 		// A partial render never occupies the key for the full piece. Resolve
 		// sources again on the next request so it recovers when they return.
@@ -934,11 +941,22 @@ func (r *Renderer) FrameInWithStatus(ctx context.Context, ps []*Piece, rate tl.R
 	if err != nil {
 		return nil, false, err
 	}
-	args, missing := r.args(pc, "-", true, probes)
-	cmd := exec.CommandContext(ctx, "ffmpeg", args...)
-	debugCmd(cmd)
-	cmd.Stdout, cmd.Stderr = &out, &stderr
-	if err := cmd.Run(); err != nil {
+	args, missing := r.args(pc, "-", true, true, probes)
+	run := func(args []string) error {
+		out.Reset()
+		stderr.Reset()
+		cmd := exec.CommandContext(ctx, "ffmpeg", args...)
+		debugCmd(cmd)
+		cmd.Stdout, cmd.Stderr = &out, &stderr
+		return cmd.Run()
+	}
+	err = run(args)
+	if err != nil && ctx.Err() == nil && slices.Contains(args, "-nofind_stream_info") {
+		// A damaged or unusually authored file may still need packet probing.
+		args, missing = r.args(pc, "-", true, false, probes)
+		err = run(args)
+	}
+	if err != nil {
 		return nil, false, fmt.Errorf("frame: %v: %s", err, strings.TrimSpace(stderr.String()))
 	}
 	if missing == "" {
