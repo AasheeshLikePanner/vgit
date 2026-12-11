@@ -626,6 +626,9 @@ func (r *Renderer) args(p *Piece, out string, frameOnly, indexedSeek bool, probe
 					// The MP4 sample table already describes the stream and keyframes.
 					// Avoid reading packets at the head of a remote file before seeking.
 					a = append(a, "-nofind_stream_info")
+					if pr.Width >= 3840 && runtime.GOMAXPROCS(0) <= 4 && len(p.Layers) == 1 {
+						a = append(a, "-threads", "8")
+					}
 				}
 				a = append(a, "-ss", fmt.Sprintf("%.6f", math.Max(0, src-sc.Off)), "-t", fmt.Sprintf("%.6f", needDur), "-i", path)
 			}
