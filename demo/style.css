@@ -561,3 +561,50 @@ kbd { font: 11px var(--mono); padding: 1px 5px; border-radius: 4px; background: 
 .clip .badge.side-main { background: color-mix(in srgb, var(--change) 30%, #000d); color: #f6c77a; }
 .clip .badge.side-agent { background: color-mix(in srgb, #8f82ff 35%, #000d); color: #d6d0ff; }
 .clip .badge.is-kept { background: #fff; color: #000; font-weight: 500; }
+
+/* ---- conflict clips: meaning through depth, not text ---- */
+/* tracks are recessed channels; clips sit raised in them */
+.track { background: linear-gradient(180deg, #00000059, #0000001f 40%, #ffffff03); box-shadow: inset 0 1px 2px #000000b3, inset 0 -1px 0 #ffffff08; }
+.clip {
+  box-shadow: 0 1px 0 #ffffff0d, 0 3px 8px #000000b3, 0 0 0 .5px #000000cc;
+}
+.clip::after { box-shadow: inset 0 1px 0 #ffffff38, inset 0 -1px 0 #00000059, inset 0 0 0 1px #ffffff17; }
+
+/* undecided: a second card behind it, edged in the agent's violet */
+.clip.openable { --peek: 5px; overflow: visible; }
+.clip.openable > .label, .clip.openable > svg { position: relative; z-index: 1; }
+.clip.openable[data-state="open"] {
+  box-shadow:
+    0 3px 8px #000000b3, 0 0 0 .5px #000000cc,
+    var(--peek) var(--peek) 0 -.5px #191622,
+    var(--peek) var(--peek) 0 1px color-mix(in srgb, #8f82ff 85%, transparent),
+    calc(var(--peek) + 2px) calc(var(--peek) + 3px) 8px #0009,
+    0 0 16px color-mix(in srgb, var(--bad) 22%, transparent);
+  transition: box-shadow 200ms var(--ease-out), filter 150ms ease;
+}
+.clip.openable[data-state="open"]::after {
+  box-shadow: inset 0 1px 0 #ffffff38, inset 0 -1px 0 #00000059, inset 0 0 0 1.5px var(--bad);
+}
+.clip.openable::before { border-radius: inherit; }
+/* hover: nothing jumps; the card behind fans out and the edge brightens */
+@media (hover: hover) and (pointer: fine) {
+  .clip.openable:hover { filter: brightness(1.12); }
+  .clip.openable[data-state="open"]:hover { --peek: 8px; }
+  .clip.openable[data-state="open"]:hover::after { box-shadow: inset 0 1px 0 #ffffff4d, inset 0 -1px 0 #00000059, inset 0 0 0 2px #ff7a7a; }
+}
+.clip.openable[data-state="open"]:focus-visible { --peek: 8px; }
+
+/* decided: one clip, the kept side's colour, a check in the corner */
+.clip.openable[data-state="decided"] {
+  box-shadow: 0 3px 8px #000000b3, 0 0 0 .5px #000000cc, 0 0 12px color-mix(in srgb, var(--clip-accent) 22%, transparent);
+}
+.clip.openable[data-state="decided"]::after { box-shadow: inset 0 1px 0 #ffffff38, inset 0 -1px 0 #00000059, inset 0 0 0 1.5px var(--clip-accent); }
+.kept-check {
+  position: absolute; right: 5px; top: 5px; z-index: 2; width: 14px; height: 14px; border-radius: 50%;
+  background: var(--clip-accent); box-shadow: 0 1px 3px #000c, inset 0 1px 0 #ffffff66;
+}
+.kept-check::after {
+  content: ""; position: absolute; left: 4.5px; top: 2.5px; width: 3px; height: 6px;
+  border: solid #111; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg);
+}
+@media (prefers-reduced-motion: reduce) { .clip.openable[data-state="open"] { transition: none; } }
