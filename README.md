@@ -4,6 +4,8 @@ A video merge conflict should be something you can play. vgit saves versions of 
 
 **Try it:** [the prepared demo](https://aasheeshlikepanner.github.io/vgit/) is one real merge between an editor and an agent with four conflicts (a trim that clips a spoken word, a title, the music, the grade). Decide each one by sight and sound and the whole cut plays with your choices. Every frame is a vgit render; [`scripts/realmedia/conflictdemo.py`](scripts/realmedia/conflictdemo.py) rebuilds it from Blender's *Tears of Steel*.
 
+[Watch the 61-second walkthrough](https://aasheeshlikepanner.github.io/vgit/media/walkthrough.mp4) to see the live review app preview a merge, play both dialogue edits, and save the chosen cut.
+
 From a checkout with Go, Python 3 and FFmpeg installed:
 
 ```bash

@@ -1,6 +1,6 @@
 # vgit verification
 
-The current release publishes the timeline comparison UI and the original *Tears of Steel* credits. The CLI can merge the tested concurrent edits without losing either one. Repeated cloud scrubs are fast. First visits to uncached cloud frames and editable effects across editors still need work.
+The current release publishes the timeline comparison UI, a live-app walkthrough, and the original *Tears of Steel* credits. The CLI can merge the tested concurrent edits without losing either one. Repeated cloud scrubs are fast. First visits to uncached cloud frames and editable effects across editors still need work.
 
 ## CLI reliability
 
@@ -11,7 +11,7 @@ The current release publishes the timeline comparison UI and the original *Tears
 | Process interruption | A separate local check attempted 80 CLI updates and sent SIGKILL to 60 processes still running. The 20 surviving updates formed a contiguous history with the base commit. `vgit fsck` verified all 21 commits. The interruption timing varies, so this check does not cover every write boundary. |
 | Large local media | A six-second cut referenced three distant sections of the 2.53 GB, 4096×2160 *Chimera* source. Saving took 0.08 s, three first frame requests took 0.49–0.83 s each, and a full media hash took 1.37 s on the local Mac. `vgit fsck` passed. |
 | Large timeline | A 7,000-clip stress timeline referenced the same 2.53 GB footage. On the Apple M4, the initial save took 1.18 s. Across seven runs, median branch creation was 9.5 ms, edited save 123 ms, comparison 44 ms, and conflicting merge 110 ms. The conflict preview had 36 decoded frames and took 1.02 s on the first request and 112 ms median on three repeats. The 3,500-piece playback manifest took 35 ms median over seven requests. `vgit fsck` verified all 17 commits and 10 versions. |
-| Cloud merge and undo | The hosted job used both Netflix S3 source files and FFmpeg 6.1.1. The merged cut and the cut after undo each decoded to 324 frames. Undo restored the editor’s saved timeline with zero conflicts. [Release run](https://github.com/AasheeshLikePanner/vgit/actions/runs/48805222256) |
+| Cloud merge and undo | The hosted job used both Netflix S3 source files and FFmpeg 6.1.1. The merged cut and the cut after undo each decoded to 324 frames. Undo restored the editor’s saved timeline with zero conflicts. [Release run](https://github.com/AasheeshLikePanner/vgit/actions/runs/48812164454) |
 | Incorrect cloud byte range | A test origin returned four bytes from the wrong offset in a `206 Partial Content` response. vgit rejected the response and cached the correct bytes when the origin recovered. |
 | Replaced cloud footage | I swapped two playable *Tears of Steel* files behind one HTTP URL at the same byte length. The replacement acquired its own media ID and cache. The running review server kept the cached old frame byte-identical, decoded the replacement on the new version, and marked an uncached old frame unavailable. `vgit fsck` verified both versions. |
 
@@ -25,7 +25,9 @@ The cloud and large-file benchmark scripts require an empty scratch directory. B
 
 ## Cloud review
 
-The latest public Chrome run scrubbed eight positions on a 56-second mixed-rate cut. Repeat visits took **17 ms median** and first visits took **7.81 s median** (11.41 s maximum). Drag release took **3.15 s** to show the decoded destination frame. A cached target replaced an intentionally stalled request in **100 ms**. The test checks that scrub frames came from online media and that the video player decoded the drop point. [Browser run](https://github.com/AasheeshLikePanner/vgit/actions/runs/48805222463)
+The latest public Chrome run scrubbed eight positions on a 56-second mixed-rate cut. With no explicit preparation, first visits took **2.48 s median**, repeats took **20 ms median**, and drag release took **3.09 s** to show the decoded destination frame. [Unprepared run](https://github.com/AasheeshLikePanner/vgit/actions/runs/48812165201)
+
+Preparing 28 playback pieces from public Netflix S3 footage took **90.32 s**. In a fresh Chrome session, first visits then took **68.5 ms median** (101 ms maximum), repeats took **19 ms median**, and drag release took **48 ms**. Every measured first visit retrieved a frame from a prepared playback piece. A local end-to-end check also decoded prepared frames on both sides of a piece boundary after the original footage was removed from its registered path. [Prepared run](https://github.com/AasheeshLikePanner/vgit/actions/runs/48812164667)
 
 Before the proxy change, the previous hosted run measured an 8.26 s cold median and a 4.58 s drag release. The first hosted run after disabling automatic cloud proxies measured 5.49 s cold and 2.60 s on release. These runs used the same footage and browser journey. The runner and connection can vary between runs. [Before disabling automatic proxies](https://github.com/AasheeshLikePanner/vgit/actions/runs/48743831696) · [After disabling automatic proxies](https://github.com/AasheeshLikePanner/vgit/actions/runs/48745046069)
 
@@ -82,9 +84,12 @@ vgit merge proposal -review merge-preview.json   # lands with that conflict deci
 
 A choice for a conflict the merge doesn't have is refused. Comparing a conflict where one side added or removed a clip now plays the same moment on both sides: the side without the clip plays the cut where its neighbours meet, and an overlay keeps its own time.
 
+## Walkthrough
+
+The 61-second screen recording shows the live review app opening a shared cut, previewing a merge, playing both dialogue trims, choosing the editor’s trim before publication, and playing the saved cut. It uses the original scene audio and includes the Blender Foundation credit. The recorded repository passed `vgit fsck` and had zero unresolved conflicts. [Walkthrough](https://aasheeshlikepanner.github.io/vgit/media/walkthrough.mp4)
+
 ## Remaining release work
 
-- **Cloud first frames.** Profiled on the throttled test server (`scripts/realmedia/slowcloud -v`: 0.3 s per request, 2 MB/s per connection, 12 MB/s in total) with both 4K *Chimera* files. A cold frame took 5.0 s, about 3 s of it reading the file's start and its MP4 index before any picture data. Saving now probes new cloud footage through the block cache, so those blocks are ready. The same frame then took **2.21 s**, and saving went from 9.0 s to 11.7 s. Frames from the 23.976 fps master still took 5.0–5.2 s: its keyframes are far apart, so one frame means reading about 26 MB from the previous keyframe. On a 12 MB/s link that is over 2 s of transfer however the requests are arranged. Long-GOP masters need proxies built next to the footage (a cloud worker) for fast first frames. On commit `416bfa4` both hosted runs passed: merge and undo each decoded **324 frames** (cold frame 1.61 s, merged render 9.79 s), and Chrome measured a **9.23 s cold median**, **17 ms repeats** and a **4.05 s drag release**, slower than the previous run's 5.49 s and 2.60 s on the same journey, so hosted numbers vary with the runner. [Chrome run](https://github.com/AasheeshLikePanner/vgit/actions/runs/48747158272) · [Merge run](https://github.com/AasheeshLikePanner/vgit/actions/runs/48747158219)
+- **Unprepared cloud playback.** Prepared reviews now open quickly in fresh browsers. Newly imported long-GOP 4K originals can still take seconds on first access. Some frames in the Netflix 23.976 fps source need about 26 MB of input from the preceding keyframe. Use the prepared playback measurements when describing the review workflow.
 - **Native effects.** Kdenlive’s OTIO exporter drops six editable fades from the KDE project before vgit reads the file. Native Premiere fidelity needs a licensed Premiere. The separate audible mix check covers rendering through a native attachment.
-- **Walkthrough.** The live demo and original film credit scroll have shipped. Capture the standalone walkthrough before treating the public delivery as complete.
 - **Integration and collaboration.** Editors currently use file interchange and browser review. A Caddy configuration supports one review repository per vgit instance with separate editor and viewer credentials. In a local test, an anonymous request returned 401, a viewer played the dialogue cut in Chrome and could not create a branch, and an editor created a branch that the viewer could then see. A public deployment, hosted CLI transfer, and in-editor integration remain open. [Deployment instructions](README.md#host-one-review-repository) · [Product status](PRODUCT.md)
