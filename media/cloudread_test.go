@@ -13,6 +13,36 @@ import (
 	"testing"
 )
 
+func TestCloudCacheRejectsMisdirectedRange(t *testing.T) {
+	var misdirect atomic.Bool
+	misdirect.Store(true)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Header.Get("Range") != "bytes=0-3" {
+			http.Error(w, "unexpected range", http.StatusBadRequest)
+			return
+		}
+		if misdirect.Load() {
+			w.Header().Set("Content-Range", "bytes 4-7/8")
+			w.WriteHeader(http.StatusPartialContent)
+			io.WriteString(w, "bad!")
+			return
+		}
+		w.Header().Set("Content-Range", "bytes 0-3/4")
+		w.WriteHeader(http.StatusPartialContent)
+		io.WriteString(w, "good")
+	}))
+	defer srv.Close()
+	reader := &cloudReader{dir: t.TempDir(), inflight: map[string]chan struct{}{}, slots: make(chan struct{}, 1)}
+	file := &cloudFile{url: srv.URL, key: "media", size: 4}
+	if got, err := reader.block(file, 0); err == nil {
+		t.Fatalf("misdirected response accepted: %q", got)
+	}
+	misdirect.Store(false)
+	if got, err := reader.block(file, 0); err != nil || string(got) != "good" {
+		t.Fatalf("corrected response after failure: %q, %v", got, err)
+	}
+}
+
 // ffmpeg reads cloud footage through the local block cache: every range it
 // can ask for returns exactly the source's bytes, a second reader downloads
 // nothing, and ffmpeg decodes the same frame through it as from the file.

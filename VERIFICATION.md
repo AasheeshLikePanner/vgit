@@ -11,6 +11,7 @@ The current release publishes the timeline comparison UI and the original *Tears
 | Process interruption | A separate local check attempted 80 CLI updates and sent SIGKILL to 60 processes still running. The 20 surviving updates formed a contiguous history with the base commit. `vgit fsck` verified all 21 commits. The interruption timing varies, so this check does not cover every write boundary. |
 | Large local media | A six-second cut referenced three distant sections of the 2.53 GB, 4096×2160 *Chimera* source. Saving took 0.08 s, three first frame requests took 0.49–0.83 s each, and a full media hash took 1.37 s on the local Mac. `vgit fsck` passed. |
 | Cloud merge and undo | The hosted job used both Netflix S3 source files and FFmpeg 6.1.1. The merged cut and the cut after undo each decoded to 324 frames. Undo restored the editor’s saved timeline with zero conflicts. [Release run](https://github.com/AasheeshLikePanner/vgit/actions/runs/48648686169) |
+| Incorrect cloud byte range | A test origin returned four bytes from the wrong offset in a `206 Partial Content` response. vgit rejected the response and cached the correct bytes when the origin recovered. |
 
 ```bash
 go test -race -count=1 ./...

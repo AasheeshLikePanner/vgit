@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -54,10 +55,12 @@ func headURL(u string) (remoteInfo, error) {
 
 // rangeGet reads n bytes at off, retrying a few times (clouds drop connections).
 func rangeGet(u string, off, n int64) ([]byte, error) {
+	end := off + n - 1
+	wanted := fmt.Sprintf("%d-%d", off, end)
 	var last error
 	for try := 0; try < 4; try++ {
 		req, _ := http.NewRequest("GET", u, nil)
-		req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", off, off+n-1))
+		req.Header.Set("Range", "bytes="+wanted)
 		resp, err := httpc.Do(req)
 		if err != nil {
 			last = err
@@ -67,6 +70,17 @@ func rangeGet(u string, off, n int64) ([]byte, error) {
 		if resp.StatusCode != http.StatusPartialContent && !(resp.StatusCode == http.StatusOK && off == 0) {
 			resp.Body.Close()
 			return nil, fmt.Errorf("%s: byte ranges not served (%s)", u, resp.Status)
+		}
+		if resp.StatusCode == http.StatusPartialContent {
+			value := resp.Header.Get("Content-Range")
+			unit, span, _ := strings.Cut(value, " ")
+			actual, total, hasTotal := strings.Cut(span, "/")
+			size, parseErr := strconv.ParseInt(total, 10, 64)
+			if !strings.EqualFold(unit, "bytes") || actual != wanted || !hasTotal ||
+				(total != "*" && (parseErr != nil || size <= end)) {
+				resp.Body.Close()
+				return nil, fmt.Errorf("%s: requested bytes %s, received Content-Range %q", u, wanted, value)
+			}
 		}
 		b := make([]byte, n)
 		_, err = io.ReadFull(resp.Body, b)
