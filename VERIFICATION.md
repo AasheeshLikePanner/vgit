@@ -75,6 +75,7 @@ Conflict choices are saved after applying the merge. Added and removed clips cur
 
 ## Remaining release work
 
-- Improve first-visit cloud scrubbing and repeat the browser benchmark on fresh media. The present cold timings are too slow for interactive review.
-- Verify editable native effects and an audible mix in an editor. A licensed Premiere project is needed for Premiere-specific fidelity.
-- Publish the standalone walkthrough. The live demo and original film credit scroll have shipped.
+- **Cloud playback.** The last completed Chrome run measured a 5.49 s cold median and a 2.60 s drag release. Profile the remaining transfer, decoding and filmstrip work before making a speed claim. On the source replacement commit `416bfa4`, the full race-detector suite and `go vet` passed locally. The two hosted runs were still in progress when this was recorded. Check their logs for the completed Chrome measurements and the exact 324-frame merge and undo checks. [Chrome run](https://github.com/AasheeshLikePanner/vgit/actions/runs/48747158272) · [Merger run](https://github.com/AasheeshLikePanner/vgit/actions/runs/48747158219)
+- **Native effects.** The published KDE project still loses six editable fades on OTIO export. Verify an audible mix with a dialogue project and native render. Native Premiere fidelity still needs access to licensed Premiere.
+- **Review workflow.** The pre-merge cut and both alternatives play before publication. Conflict choices still save after applying the merge, and additions and removals have playback on one side only.
+- **Walkthrough.** The live demo and original film credit scroll have shipped. Capture the standalone walkthrough before treating the public delivery as complete.
