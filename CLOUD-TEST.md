@@ -154,6 +154,18 @@ The controlled run compared `241da4d` with `104a8d7`. Both versions read the ori
 
 vgit defers speculative playback and filmstrip work while the user scrubs, starts distinct byte-range reads concurrently, and overlaps reads of an MP4’s header and tail index. The eight JPEGs matched byte for byte in both versions and both trials. Fresh seeks on long-GOP originals still take seconds. The source for the first position contains about 27 MiB of encoded video packets between the preceding keyframe and the target.
 
+### Long-GOP follow-up
+
+Three follow-up A/B runs used the same raw S3 footage, fresh caches, and baseline `61f3f21`. Each comparison ran on one worker and compared eight JPEGs byte for byte across both trials of each build.
+
+| Experiment | First visits, median before → after | Slowest seek before → after |
+| --- | ---: | ---: |
+| [Stream partial blocks into FFmpeg](https://github.com/AasheeshLikePanner/vgit/actions/runs/48859340213) | 2.366 s → 2.362 s | 4.184 s → 4.167 s |
+| [Also cancel abandoned reads](https://github.com/AasheeshLikePanner/vgit/actions/runs/48860034250) | 2.634 s → 2.601 s | 4.317 s → 4.284 s |
+| [Also try eight H.264 decoder threads](https://github.com/AasheeshLikePanner/vgit/actions/runs/48861101896) | 2.034 s → 2.076 s | 3.767 s → 3.917 s |
+
+At the 48.2-second position, the profiled FFmpeg process spent **3.92 s wall time** and **14.07 s of user CPU time**. It occupied most of the four-core worker while decoding from the preceding keyframe. The changes above stayed on their experiment branches. The exact seek still needs a faster way to decode the reference frames in that GOP. [Profiled raw S3 run](https://github.com/AasheeshLikePanner/vgit/actions/runs/48861616743)
+
 ### Earlier browser measurements
 
 Chrome scrubbed eight positions on a 56-second mixed-rate cut from the original S3 files. It timed pointer movement to a decoded 960 px preview. It also released a drag at a new position and timed the first exact picture and the decoded playback frame separately.
