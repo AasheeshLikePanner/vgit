@@ -103,14 +103,15 @@ class Player {
       if (firstLoad) {
         // A single exact frame can arrive while the first playable segment encodes.
         const frame = new Image();
+        this.poster = frame;
         frame.onload = () => {
-          if (gen !== this.gen || this.v.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) return;
+          if (this.poster !== frame || gen !== this.gen || this.v.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) return;
           this.hold.width = frame.naturalWidth;
           this.hold.height = frame.naturalHeight;
           this.hold.getContext("2d").drawImage(frame, 0, 0);
           this.hold.hidden = false;
         };
-        frame.src = `/api/frame/${commit}?t=${Math.max(0, at)}&review=1`;
+        if (!this.scrubbing) frame.src = `/api/frame/${commit}?t=${Math.max(0, at)}&review=1`;
       }
       const ms = new MediaSource();
       const url = URL.createObjectURL(ms);
@@ -156,15 +157,20 @@ class Player {
     if (this.pieceRequest && this.pieceRequest.index !== destination && !this.have.has(destination)) {
       this.pieceRequest.controller.abort();
     }
-    if (moving) this.v.currentTime = at;
+    if (moving) {
+      this.scrubbing = false;
+      this.v.currentTime = at;
+    }
     this.pump();
     return moving || this.v.seeking;
   }
 
   prioritizeScrub(active) {
     this.scrubbing = active;
-    if (active && this.pieceRequest && this.pieceRequest.index !== this.index(this.v.currentTime)) {
-      this.pieceRequest.controller.abort();
+    if (active) {
+      this.poster?.removeAttribute("src");
+      this.poster = null;
+      this.pieceRequest?.controller.abort();
     }
     if (!active) this.pump();
   }
@@ -181,7 +187,7 @@ class Player {
 
   // keep the piece under the playhead and the next two appended
   async pump() {
-    if (!this.sb) return;
+    if (!this.sb || this.scrubbing) return;
     if (this.busy) { this.again = true; return; }
     this.busy = true;
     const gen = this.gen;
@@ -190,7 +196,7 @@ class Player {
       do {
         this.again = false;
         const i0 = this.index(this.v.currentTime);
-        for (let i = i0; i < Math.min(i0 + (this.scrubbing ? 1 : 3), this.pieces.length); i++) {
+        for (let i = i0; !this.scrubbing && i < Math.min(i0 + 3, this.pieces.length); i++) {
           if (this.have.has(i)) continue;
           const controller = new AbortController();
           const request = { controller, index: i };
@@ -219,8 +225,8 @@ class Player {
           this.have.add(i);
           if (this.again) break; // the playhead jumped: start again from there
         }
-      } while (this.again && gen === this.gen);
-      if (gen === this.gen) {
+      } while (this.again && gen === this.gen && !this.scrubbing);
+      if (gen === this.gen && !this.scrubbing) {
         const last = this.pieces.length - 1;
         if (this.index(this.v.currentTime) >= last - 2 && this.have.has(last) && this.ms.readyState === "open") {
           this.ms.endOfStream();
