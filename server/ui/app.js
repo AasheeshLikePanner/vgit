@@ -342,7 +342,7 @@ function layout() {
 
 // thumbnails and waveforms load through one small queue; caches are bounded
 const cache = new Map(), jobs = [];
-let running = 0;
+const runningJobs = new Set();
 function fetchJob(key, load) {
   if (cache.has(key)) return cache.get(key);
   cache.set(key, null);
@@ -352,18 +352,23 @@ function fetchJob(key, load) {
   return null;
 }
 function runJobs() {
-  while (running < 3 && jobs.length) {
+  if (scrubRequest || dragging || scrubSeek) return;
+  while (runningJobs.size < 3 && jobs.length) {
     const { key, load } = jobs.shift();
-    running++;
-    load().then((v) => cache.set(key, v), () => cache.set(key, false)).finally(() => { running--; redraw(); runJobs(); });
+    const request = new AbortController();
+    runningJobs.add(request);
+    load(request.signal).then((v) => cache.set(key, v), () => {
+      if (request.signal.aborted) cache.delete(key);
+      else cache.set(key, false);
+    }).finally(() => { runningJobs.delete(request); redraw(); runJobs(); });
   }
 }
 const thumb = (t) => {
   const commit = state.tl.commit;
   const frameTime = t.toFixed(2);
   const key = `t:${commit}:${frameTime}`;
-  return fetchJob(key, async () => {
-    const response = await fetch(`/api/frame/${commit}?t=${frameTime}`);
+  return fetchJob(key, async (signal) => {
+    const response = await fetch(`/api/frame/${commit}?t=${frameTime}`, { signal });
     if (!response.ok) throw new Error("Frame unavailable");
     const url = URL.createObjectURL(await response.blob());
     const img = new Image();
@@ -381,8 +386,8 @@ const thumb = (t) => {
 };
 const peaks = (id, n) => {
   const commit = state.tl.commit;
-  return fetchJob(`p:${commit}:${id}:${n}`, async () => {
-    const r = await fetch(`/api/waveform/${commit}?item=${encodeURIComponent(id)}&n=${n}`);
+  return fetchJob(`p:${commit}:${id}:${n}`, async (signal) => {
+    const r = await fetch(`/api/waveform/${commit}?item=${encodeURIComponent(id)}&n=${n}`, { signal });
     if (!r.ok) throw new Error("no audio");
     return new Uint8Array(await r.arrayBuffer());
   });
@@ -509,6 +514,7 @@ async function fetchScrub() {
   if (!target || scrubRequest) return;
   const request = new AbortController();
   scrubRequest = request;
+  for (const job of runningJobs) job.abort();
   let url;
   try {
     const response = await fetch(target.frame, { signal: request.signal });
@@ -531,6 +537,7 @@ async function fetchScrub() {
     clearTimeout(scrubTimer);
     scrubRequest = null;
     if (scrubTarget && scrubTarget !== target) fetchScrub();
+    else runJobs();
   }
 }
 function preview(t) {
@@ -577,29 +584,33 @@ strip.addEventListener("pointerleave", () => {
   }
 });
 let scrubSeek;
+function finishScrubSeek() {
+  scrubSeek?.abort();
+  scrubSeek = null;
+  scrubImage.hidden = true;
+  runJobs();
+}
 strip.addEventListener("pointerup", (e) => {
   dragging = false;
   stopScrub();
   scrubSeek?.abort();
   if (player.seek(timeAt(e))) {
     scrubSeek = new AbortController();
-    const hide = () => { scrubSeek.abort(); $("#scrub").hidden = true; };
     for (const event of ["seeked", "emptied", "error", "pieceerror"]) {
-      video.addEventListener(event, hide, { signal: scrubSeek.signal });
+      video.addEventListener(event, finishScrubSeek, { signal: scrubSeek.signal });
     }
   } else {
-    $("#scrub").hidden = true;
+    finishScrubSeek();
   }
 });
 strip.addEventListener("pointercancel", () => {
   dragging = false;
   stopScrub();
-  scrubSeek?.abort();
-  $("#scrub").hidden = true;
+  finishScrubSeek();
 });
 video.addEventListener("play", () => {
   stopScrub();
-  scrubImage.hidden = true;
+  finishScrubSeek();
 });
 
 // keys (instant: no animation on keyboard actions). J/K/L shuttle, I/O mark a range, \ plays it.
