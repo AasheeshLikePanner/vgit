@@ -66,6 +66,13 @@ func remoteTag(headers http.Header) string {
 
 // rangeGet reads n bytes at off, retrying a few times (clouds drop connections).
 func rangeGet(u string, off, n int64, expected remoteInfo) ([]byte, error) {
+	return rangeGetProgress(u, off, n, expected, nil)
+}
+
+// progress sees immutable prefixes only after the origin's range and version
+// headers have been checked. Once a reader has seen bytes, a failed response
+// must end the read instead of mixing bytes from a new HTTP response into it.
+func rangeGetProgress(u string, off, n int64, expected remoteInfo, progress func([]byte)) ([]byte, error) {
 	end := off + n - 1
 	wanted := fmt.Sprintf("%d-%d", off, end)
 	var last error
@@ -108,10 +115,27 @@ func rangeGet(u string, off, n int64, expected remoteInfo) ([]byte, error) {
 			}
 		}
 		b := make([]byte, n)
-		_, err = io.ReadFull(resp.Body, b)
+		published := false
+		if progress == nil {
+			_, err = io.ReadFull(resp.Body, b)
+		} else {
+			const quantum = 64 << 10
+			for lo := 0; lo < len(b); {
+				hi := min(lo+quantum, len(b))
+				if _, err = io.ReadFull(resp.Body, b[lo:hi]); err != nil {
+					break
+				}
+				progress(b[:hi])
+				published = true
+				lo = hi
+			}
+		}
 		resp.Body.Close()
 		if err == nil {
 			return b, nil
+		}
+		if published {
+			return nil, err
 		}
 		last = err
 	}
