@@ -16,6 +16,13 @@ python3 "$files/mkotio.py" cut.otio 'Cloud scrub' 23.976 \
 if [[ ${VGIT_PREPARE_REVIEW:-0} == 1 ]]; then
   time "$vgit" prepare-review
 fi
+if [[ ${VGIT_REQUIRE_RAW:-0} == 1 ]]; then
+  [[ ${VGIT_PREPARE_REVIEW:-0} == 0 ]]
+  if [[ -d .vgit/cache && -n $(find .vgit/cache -type f -print -quit) ]]; then
+    echo "Expected an empty playback and byte-range cache" >&2
+    exit 1
+  fi
+fi
 "$vgit" serve -addr "$address" > server.log 2>&1 &
 server=$!
 trap 'kill "$server" 2>/dev/null || true' EXIT

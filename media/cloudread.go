@@ -122,7 +122,12 @@ func (c *cloudReader) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 	last := to / blockSize
 	ahead := 1 // avoid an eager fetch at the head when the demuxer is only opening the file
-	if from >= blockSize && to-from >= 2*blockSize {
+	if from == 0 && last > 1 && to == f.size-1 && strings.EqualFold(filepath.Ext(req.URL.Path), ".mp4") {
+		// A non-faststart MP4 can need its tail index before it can seek. Start
+		// that read alongside the header instead of speculating on more media.
+		c.prefetch(f, last)
+		ahead = 0
+	} else if from >= blockSize && to-from >= 2*blockSize {
 		ahead = readAhead // an open-ended seek into the file can start all reads at once
 	}
 	for b, off := from/blockSize, from; off <= to; b++ {
@@ -145,7 +150,7 @@ func (c *cloudReader) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			return // ffmpeg seeked away
 		}
 		off = b*blockSize + hi
-		ahead = min(ahead*2, readAhead)
+		ahead = min(max(1, ahead*2), readAhead)
 	}
 }
 

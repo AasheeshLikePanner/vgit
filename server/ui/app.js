@@ -161,6 +161,14 @@ class Player {
     return moving || this.v.seeking;
   }
 
+  prioritizeScrub(active) {
+    this.scrubbing = active;
+    if (active && this.pieceRequest && this.pieceRequest.index !== this.index(this.v.currentTime)) {
+      this.pieceRequest.controller.abort();
+    }
+    if (!active) this.pump();
+  }
+
   index(t) {
     let lo = 0, hi = this.pieces.length;
     while (lo < hi) {
@@ -182,7 +190,7 @@ class Player {
       do {
         this.again = false;
         const i0 = this.index(this.v.currentTime);
-        for (let i = i0; i < Math.min(i0 + 3, this.pieces.length); i++) {
+        for (let i = i0; i < Math.min(i0 + (this.scrubbing ? 1 : 3), this.pieces.length); i++) {
           if (this.have.has(i)) continue;
           const controller = new AbortController();
           const request = { controller, index: i };
@@ -370,7 +378,7 @@ function fetchJob(key, load) {
   return null;
 }
 function runJobs() {
-  if (scrubRequest || dragging || scrubSeek) return;
+  if (scrubRequest || dragging || scrubSeek || scrubIdle) return;
   while (runningJobs.size < 3 && jobs.length) {
     const { key, load } = jobs.shift();
     const request = new AbortController();
@@ -519,7 +527,13 @@ $("#zoom").addEventListener("input", (e) => {
 // Hover requests one exact frame. A paused pointer takes priority over an older
 // request, while continuous dragging keeps at most one fetch in flight.
 const scrubImage = $("#scrub");
-let dragging = false, scrubTarget, scrubRequest, scrubTimer, scrubURL;
+let dragging = false, scrubTarget, scrubRequest, scrubTimer, scrubURL, scrubIdle;
+function wakeBackground() {
+  clearTimeout(scrubIdle);
+  scrubIdle = null;
+  player.prioritizeScrub(false);
+  runJobs();
+}
 const timeAt = (e) => {
   const r = strip.getBoundingClientRect();
   const f = Math.max(0, Math.min(1, (e.clientX - r.left + scroller.scrollLeft) / fullW()));
@@ -555,7 +569,10 @@ async function fetchScrub() {
     clearTimeout(scrubTimer);
     scrubRequest = null;
     if (scrubTarget && scrubTarget !== target) fetchScrub();
-    else runJobs();
+    else if (!dragging && !scrubSeek) {
+      clearTimeout(scrubIdle);
+      scrubIdle = setTimeout(wakeBackground, 350);
+    }
   }
 }
 function preview(t) {
@@ -567,7 +584,10 @@ function preview(t) {
   const sec = (Math.floor(t * rate) + 0.5) / rate;
   const frame = `/api/frame/${commit}?t=${sec.toFixed(6)}&review=1`;
   if (scrubTarget?.frame === frame) return;
+  clearTimeout(scrubIdle);
+  scrubIdle = null;
   scrubTarget = { commit, frame };
+  if (!player.scrubbing) player.prioritizeScrub(true);
   if (!scrubRequest) {
     fetchScrub();
   } else {
@@ -599,6 +619,7 @@ strip.addEventListener("pointerleave", () => {
   if (!dragging) {
     stopScrub();
     scrubImage.hidden = true;
+    if (!scrubSeek) wakeBackground();
   }
 });
 let scrubSeek;
@@ -607,7 +628,7 @@ function finishScrubSeek() {
   scrubSeek = null;
   stopScrub();
   scrubImage.hidden = true;
-  runJobs();
+  wakeBackground();
 }
 strip.addEventListener("pointerup", (e) => {
   dragging = false;
@@ -894,8 +915,7 @@ function changeSection(commit, previous) {
 }
 
 function showTimeline(timeline, item = null) {
-  stopScrub();
-  scrubImage.hidden = true;
+  finishScrubSeek();
   state.tl = timeline;
   state.rate = rat(timeline.timeline.rate) || 24;
   state.focus = item;
