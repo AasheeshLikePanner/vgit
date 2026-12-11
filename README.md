@@ -144,6 +144,8 @@ The server is localhost-only by default. It rejects foreign `Host` headers and n
 
 Run `vgit serve -addr 127.0.0.1:7878` from the project directory on the host. Give the process access to the source media and leave `VGIT_TOKEN` unset when Caddy handles authentication. Use Caddy 2.8 or newer with the supplied configuration. The editor account can change branches and resolve merges. The viewer account can open versions and play them.
 
+Run `vgit prepare-review <version>` on the host before sending a link to a cut. This renders the browser playback pieces into the repository cache. The viewer can scrub those pieces without waiting for a new read from the original footage. Cache eviction or a new edit can require rendering again.
+
 Set `VGIT_REVIEW_ADDRESS` to the project’s DNS hostname for automatic HTTPS. Set `VGIT_EDITOR_USER` and `VGIT_VIEWER_USER` to distinct usernames. Run `caddy hash-password` for each account and export the two hashes as `VGIT_EDITOR_PASSWORD_HASH` and `VGIT_VIEWER_PASSWORD_HASH`. Keep the loopback vgit port private. Each hosted project needs its own vgit process and repository directory. The CLI’s clone, push, and pull workflows use shared folders. [Caddy config](deploy/Caddyfile) · [Caddy authentication](https://caddyserver.com/docs/caddyfile/directives/basic_auth)
 
 ```bash

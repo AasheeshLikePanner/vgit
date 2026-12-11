@@ -110,7 +110,7 @@ class Player {
           this.hold.getContext("2d").drawImage(frame, 0, 0);
           this.hold.hidden = false;
         };
-        frame.src = `/api/frame/${commit}?t=${Math.max(0, at)}`;
+        frame.src = `/api/frame/${commit}?t=${Math.max(0, at)}&review=1`;
       }
       const ms = new MediaSource();
       const url = URL.createObjectURL(ms);
@@ -368,7 +368,7 @@ const thumb = (t) => {
   const frameTime = t.toFixed(2);
   const key = `t:${commit}:${frameTime}`;
   return fetchJob(key, async (signal) => {
-    const response = await fetch(`/api/frame/${commit}?t=${frameTime}`, { signal });
+    const response = await fetch(`/api/frame/${commit}?t=${frameTime}&review=1`, { signal });
     if (!response.ok) throw new Error("Frame unavailable");
     const url = URL.createObjectURL(await response.blob());
     const img = new Image();
@@ -547,7 +547,7 @@ function preview(t) {
   // Address the same frame for every pixel that lands within it. Use the
   // frame midpoint so decimal formatting cannot round onto the prior frame.
   const sec = (Math.floor(t * rate) + 0.5) / rate;
-  const frame = `/api/frame/${commit}?t=${sec.toFixed(6)}`;
+  const frame = `/api/frame/${commit}?t=${sec.toFixed(6)}&review=1`;
   if (scrubTarget?.frame === frame) return;
   scrubTarget = { commit, frame };
   if (!scrubRequest) {

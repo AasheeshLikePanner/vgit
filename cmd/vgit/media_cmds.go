@@ -98,6 +98,40 @@ func cmdFrame(r *repo.Repo, fs *flag.FlagSet, args []string) error {
 	return nil
 }
 
+func cmdPrepareReview(r *repo.Repo, fs *flag.FlagSet, args []string) error {
+	rev := "HEAD"
+	pos := parse(fs, args)
+	if len(pos) > 1 {
+		return errors.New("prepare-review accepts one version")
+	}
+	if len(pos) == 1 {
+		rev = pos[0]
+	}
+	t, c, err := r.Load(rev)
+	if err != nil {
+		return err
+	}
+	pieces, err := r.PlayPieces(t, c)
+	if err != nil {
+		return err
+	}
+	if len(pieces) == 0 {
+		return errors.New("version has no playback pieces")
+	}
+	renderer := newRenderer(r)
+	for i, piece := range pieces {
+		file, err := renderer.Render(context.Background(), piece, "mp4")
+		if err != nil {
+			return fmt.Errorf("prepare piece %d: %w", i+1, err)
+		}
+		if file != renderer.Path(piece, "mp4") {
+			return fmt.Errorf("piece %d has offline footage", i+1)
+		}
+	}
+	fmt.Printf("Prepared %d playback pieces for %s\n", len(pieces), short(c.Hash))
+	return nil
+}
+
 func cmdRender(r *repo.Repo, fs *flag.FlagSet, args []string) error {
 	o := fs.String("o", "", "output .mp4 (default <rev>.mp4)")
 	from := fs.String("from", "", "start (seconds or timecode)")

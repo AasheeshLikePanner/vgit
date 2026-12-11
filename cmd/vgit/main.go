@@ -71,6 +71,7 @@ Everything:
   vgit verify [rev] [-json]         check that a version's footage is online and readable
   vgit frame [rev] -t 12.5 -o f.jpg one exact frame as a JPEG
   vgit render [rev] -o out.mp4 [-from t -to t]   the whole version (or a range) as one video
+  vgit prepare-review [rev]         render playback pieces before opening the browser review
   vgit doctor                       check ffmpeg and disk before something fails halfway
   vgit changed [rev] [-json]        what the editing app still has to render (its grades, effects)
   vgit attach [rev] app.mov [-from t]   the app's own render of a stretch: plays instead of vgit's
@@ -234,6 +235,8 @@ func run(cmd string, args []string) error {
 		return cmdFrame(r, fs, args)
 	case "render":
 		return cmdRender(r, fs, args)
+	case "prepare-review":
+		return cmdPrepareReview(r, fs, args)
 	case "media":
 		return cmdMedia(r, fs, asJSON, args)
 	case "verify":

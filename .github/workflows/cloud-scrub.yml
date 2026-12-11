@@ -1,6 +1,11 @@
 name: Cloud browser scrubbing
 on:
   workflow_dispatch:
+    inputs:
+      prepared:
+        type: boolean
+        default: false
+        description: Prepare the cut before opening a fresh browser
   push:
     branches: [main, codex/cloud-scrub]
     paths:
@@ -42,6 +47,8 @@ jobs:
           ffmpeg -version | sed -n '1p'
       - name: Scrub real 4K S3 footage in Chrome
         shell: bash
+        env:
+          VGIT_PREPARE_REVIEW: ${{ inputs.prepared && '1' || '0' }}
         run: |
           go build -o "$RUNNER_TEMP/vgit" ./cmd/vgit
           PLAYWRIGHT_MODULE="$RUNNER_TEMP/browser/node_modules/playwright" \

@@ -13,6 +13,9 @@ python3 "$files/mkotio.py" cut.otio 'Cloud scrub' 23.976 \
   "$a:120:7" "$b:1200:7:V1:59.94" "$a:180:7" "$b:1500:7:V1:59.94"
 "$vgit" init cut.otio >&2
 "$vgit" save -m '4K mixed-rate cloud scrub fixture' >&2
+if [[ ${VGIT_PREPARE_REVIEW:-0} == 1 ]]; then
+  time "$vgit" prepare-review
+fi
 "$vgit" serve -addr "$address" > server.log 2>&1 &
 server=$!
 trap 'kill "$server" 2>/dev/null || true' EXIT

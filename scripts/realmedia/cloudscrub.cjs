@@ -64,6 +64,9 @@ async function bench() {
           const r = await response;
           assert.equal(r.status(), 200);
           assert.equal(r.headers()["x-vgit-playback-incomplete"], undefined, "offline slate");
+          if (process.env.VGIT_PREPARE_REVIEW === "1") {
+            assert.equal(r.headers()["x-vgit-frame-source"], "playback", "expected a prepared frame");
+          }
         }
         results.push({ phase, ...sample });
         console.log(`${phase} ${sample.time.toFixed(3)}s → ${sample.ms} ms (${sample.pixels}px)`);

@@ -329,7 +329,17 @@ func (s *Server) frame(w http.ResponseWriter, r *http.Request) {
 		s.failErr(w, err)
 		return
 	}
-	b, complete, err := s.Play.FrameInWithStatus(r.Context(), pieces, t.Rate, at)
+	var b []byte
+	complete := true
+	if r.URL.Query().Get("review") == "1" {
+		b = s.Play.PreparedFrame(r.Context(), pieces, at)
+		if len(b) > 0 {
+			w.Header().Set("X-Vgit-Frame-Source", "playback")
+		}
+	}
+	if len(b) == 0 {
+		b, complete, err = s.Play.FrameInWithStatus(r.Context(), pieces, t.Rate, at)
+	}
 	if err != nil {
 		fail(w, http.StatusNotFound, "%v", err)
 		return

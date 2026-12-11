@@ -859,15 +859,49 @@ func (r *Renderer) FrameIn(ctx context.Context, ps []*Piece, rate tl.Rat, at tl.
 	return img, err
 }
 
+// PreparedFrame reads the displayed frame from a complete browser piece
+// when that piece is already cached. It never opens the source footage.
+func (r *Renderer) PreparedFrame(ctx context.Context, ps []*Piece, at tl.Rat) []byte {
+	p := pieceAt(ps, at)
+	if p == nil {
+		return nil
+	}
+	path := r.Path(p, "mp4")
+	if !fileExists(path) {
+		return nil
+	}
+	frame := at.Sub(p.Start).Frame(p.Rate)
+	cache := filepath.Join(r.Dir, fmt.Sprintf("%s.review-%d.jpg", p.Hash(), frame))
+	if data, err := os.ReadFile(cache); err == nil {
+		touch(cache)
+		return data
+	}
+	data, err := exec.CommandContext(ctx, "ffmpeg", "-hide_banner", "-loglevel", "error", "-i", path,
+		"-an", "-vf", fmt.Sprintf("select=eq(n\\,%d)", frame), "-frames:v", "1", "-q:v", "4", "-f", "mjpeg", "-").Output()
+	if err != nil || len(data) == 0 {
+		return nil
+	}
+	touch(path)
+	cacheFrame(cache, data)
+	return data
+}
+
+func pieceAt(ps []*Piece, at tl.Rat) *Piece {
+	index := sort.Search(len(ps), func(i int) bool { return at.Less(ps[i].Start.Add(ps[i].Dur)) })
+	if index == len(ps) || at.Less(ps[index].Start) {
+		return nil
+	}
+	return ps[index]
+}
+
 // FrameInWithStatus reports whether the frame used all required picture inputs.
 func (r *Renderer) FrameInWithStatus(ctx context.Context, ps []*Piece, rate tl.Rat, at tl.Rat) ([]byte, bool, error) {
 	// a one-frame piece starting at t
 	one := tl.I(1).Div(rate)
-	index := sort.Search(len(ps), func(i int) bool { return at.Less(ps[i].Start.Add(ps[i].Dur)) })
-	if index == len(ps) || at.Less(ps[index].Start) {
+	p := pieceAt(ps, at)
+	if p == nil {
 		return nil, false, fmt.Errorf("time %s is outside the timeline", at)
 	}
-	p := ps[index]
 	pc := &Piece{V: 1, Start: at, Dur: one, Rate: p.Rate}
 	off := at.Sub(p.Start)
 	for _, l := range p.Layers {
