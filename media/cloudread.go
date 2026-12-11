@@ -22,7 +22,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	tl "github.com/AasheeshLikePanner/vgit/timeline"
 )
@@ -381,20 +380,9 @@ func (c *cloudReader) fetchRange(f *cloudFile, off, size int64, p string, flight
 		flight.update(b, true, nil)
 		return
 	}
-	started := time.Now()
-	var first time.Time
-	var received int
 	b, err := rangeGetProgress(flight.ctx, f.url, off, size, remoteInfo{Size: f.size, Tag: f.tag}, func(prefix []byte) {
-		if first.IsZero() {
-			first = time.Now()
-		}
-		received = len(prefix)
 		flight.update(prefix, false, nil)
 	})
-	if os.Getenv("VGIT_PROFILE_SCRUB") != "" {
-		fmt.Fprintf(os.Stderr, "[DEBUG-r4k] %s range off=%d size=%d received=%d first=%s wall=%s canceled=%t\n",
-			started.UTC().Format(time.RFC3339Nano), off, size, received, first.Sub(started), time.Since(started), flight.ctx.Err() != nil)
-	}
 	if err == nil {
 		_ = writeFileAtomic(p, b) // valid source bytes can be served even when the cache disk is full
 	}

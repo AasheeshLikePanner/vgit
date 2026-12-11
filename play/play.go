@@ -951,13 +951,7 @@ func (r *Renderer) FrameInWithStatus(ctx context.Context, ps []*Piece, rate tl.R
 		cmd := exec.CommandContext(ctx, "ffmpeg", args...)
 		debugCmd(cmd)
 		cmd.Stdout, cmd.Stderr = &out, &stderr
-		started := time.Now()
-		err := cmd.Run()
-		if os.Getenv("VGIT_PROFILE_SCRUB") != "" && cmd.ProcessState != nil {
-			fmt.Fprintf(os.Stderr, "[DEBUG-r4k] %s frame t=%.3f wall=%s user=%s sys=%s err=%t\n", started.UTC().Format(time.RFC3339Nano),
-				at.Float(), time.Since(started), cmd.ProcessState.UserTime(), cmd.ProcessState.SystemTime(), err != nil)
-		}
-		return err
+		return cmd.Run()
 	}
 	err = run(args)
 	if err != nil && ctx.Err() == nil && slices.Contains(args, "-nofind_stream_info") {
