@@ -140,6 +140,17 @@ Built into the binary, no install step. It is a review surface, not an editor: p
 
 The server is localhost-only by default. It rejects foreign `Host` headers and non-JSON POSTs, and accepts an optional `VGIT_TOKEN` bearer token.
 
+### Host one review repository
+
+Run `vgit serve -addr 127.0.0.1:7878` from the project directory on the host. Give the process access to the source media and leave `VGIT_TOKEN` unset when Caddy handles authentication. Use Caddy 2.8 or newer with the supplied configuration. The editor account can change branches and resolve merges. The viewer account can open versions and play them.
+
+Set `VGIT_REVIEW_ADDRESS` to the project’s DNS hostname for automatic HTTPS. Set `VGIT_EDITOR_USER` and `VGIT_VIEWER_USER` to distinct usernames. Run `caddy hash-password` for each account and export the two hashes as `VGIT_EDITOR_PASSWORD_HASH` and `VGIT_VIEWER_PASSWORD_HASH`. Keep the loopback vgit port private. Each hosted project needs its own vgit process and repository directory. The CLI’s clone, push, and pull workflows use shared folders. [Caddy config](deploy/Caddyfile) · [Caddy authentication](https://caddyserver.com/docs/caddyfile/directives/basic_auth)
+
+```bash
+caddy validate --config deploy/Caddyfile
+caddy run --config deploy/Caddyfile
+```
+
 `GET /api/status`, `/api/branches`, `/api/log?rev=&n=`, `/api/timeline?rev=`, `/api/diff?a=&b=` (changes plus before/after time regions for "play the change"), `/api/play/{rev}/index.m3u8`, `/api/play/{commit}/{i}.ts`, `/api/frame/{rev}?t=seconds`
 `POST /api/apply {branch, expect, edits, message}`, `/api/merge {from, into}`, `/api/resolve {branch, id, choice}`, `/api/branch {name, from}`
 
