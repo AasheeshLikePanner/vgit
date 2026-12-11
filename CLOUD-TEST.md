@@ -140,6 +140,7 @@ Chrome scrubbed eight positions on a 56-second mixed-rate cut from the original 
 | Setup | First frame visit, median | Exact picture after release | Playable frame after release |
 | --- | ---: | ---: | ---: |
 | [Fresh cache](https://github.com/AasheeshlikePanner/vgit/actions/runs/48851640383) | 2.62 s | 1.00 s | 3.72 s |
+| [Fresh cache rerun on main](https://github.com/AasheeshlikePanner/vgit/actions/runs/48853835643) | 3.11 s | 1.01 s | 4.10 s |
 | [Prepared playback](https://github.com/AasheeshlikePanner/vgit/actions/runs/48815624103) | 77 ms | 69 ms | 69 ms |
 
 Preparing all 28 playback pieces took 92.92 s on the runner. The raw-source run measured 18.5 ms median on repeat visits. Long-GOP originals still require reading and decoding the frames on which the target depends.
