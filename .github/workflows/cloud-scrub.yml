@@ -2,6 +2,9 @@ name: Cloud browser scrubbing
 on:
   workflow_dispatch:
     inputs:
+      baseline:
+        type: string
+        description: Optional full commit hash to compare on the same runner, using raw footage only
       prepared:
         type: boolean
         default: false
@@ -32,6 +35,8 @@ jobs:
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -49,7 +54,29 @@ jobs:
         shell: bash
         env:
           VGIT_PREPARE_REVIEW: ${{ inputs.prepared && '1' || '0' }}
+          CLOUD_SCRUB_BASELINE: ${{ inputs.baseline }}
         run: |
           go build -o "$RUNNER_TEMP/vgit" ./cmd/vgit
-          PLAYWRIGHT_MODULE="$RUNNER_TEMP/browser/node_modules/playwright" \
+          export PLAYWRIGHT_MODULE="$RUNNER_TEMP/browser/node_modules/playwright"
+          if [[ -z "$CLOUD_SCRUB_BASELINE" ]]; then
             VGIT="$RUNNER_TEMP/vgit" scripts/realmedia/cloudscrub.sh | tee -a "$GITHUB_STEP_SUMMARY"
+            exit
+          fi
+          [[ "$CLOUD_SCRUB_BASELINE" =~ ^[0-9a-f]{40}$ && "$VGIT_PREPARE_REVIEW" == 0 ]]
+          git worktree add --detach "$RUNNER_TEMP/vgit-baseline" "$CLOUD_SCRUB_BASELINE"
+          (cd "$RUNNER_TEMP/vgit-baseline" && go build -o "$RUNNER_TEMP/baseline" ./cmd/vgit)
+          export VGIT_REQUIRE_RAW=1
+          run_scrub() {
+            printf '\n### %s\n\n' "$1" | tee -a "$GITHUB_STEP_SUMMARY"
+            VGIT="$RUNNER_TEMP/$2" scripts/realmedia/cloudscrub.sh | tee "$RUNNER_TEMP/$1.txt" -a "$GITHUB_STEP_SUMMARY"
+            grep '^frame-sha256 ' "$RUNNER_TEMP/$1.txt" > "$RUNNER_TEMP/$1.sha256"
+            [[ $(wc -l < "$RUNNER_TEMP/$1.sha256") == 8 ]]
+          }
+          run_scrub before-1 baseline
+          run_scrub after-1 vgit
+          run_scrub after-2 vgit
+          run_scrub before-2 baseline
+          for run in after-1 after-2 before-2; do
+            diff -u "$RUNNER_TEMP/before-1.sha256" "$RUNNER_TEMP/$run.sha256"
+          done
+          echo 'All eight requested JPEG frames were byte-identical on all four fresh-cache runs.' | tee -a "$GITHUB_STEP_SUMMARY"

@@ -1,4 +1,5 @@
 const assert = require("node:assert/strict");
+const { createHash } = require("node:crypto");
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
 
 async function bench() {
@@ -48,7 +49,8 @@ async function bench() {
         throw new Error(`No decoded scrub frame near ${target}s`);
       }, { target, duration: timeline.duration });
     }
-    const targets = [0.10, 0.22, 0.36, 0.48, 0.61, 0.73, 0.86, 0.96];
+    // Start beyond the first three playback pieces loaded on page open.
+    const targets = [0.12, 0.22, 0.36, 0.48, 0.61, 0.73, 0.86, 0.96];
     for (const phase of ["cold", "repeat"]) {
       for (const fraction of targets) {
         // Same canvas pixel in both passes so the repeat requests the same frame.
@@ -64,6 +66,11 @@ async function bench() {
           assert.equal(r.headers()["x-vgit-playback-incomplete"], undefined, "offline slate");
           if (process.env.VGIT_PREPARE_REVIEW === "1") {
             assert.equal(r.headers()["x-vgit-frame-source"], "playback", "expected a prepared frame");
+          }
+          if (process.env.VGIT_REQUIRE_RAW === "1") {
+            assert.equal(r.headers()["x-vgit-frame-source"], undefined, "cold scrub came from a playback piece");
+            const digest = createHash("sha256").update(await r.body()).digest("hex");
+            console.log(`frame-sha256 ${sample.time.toFixed(6)} ${digest}`);
           }
         }
         results.push({ phase, ...sample });

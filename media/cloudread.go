@@ -121,7 +121,10 @@ func (c *cloudReader) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	last := to / blockSize
-	ahead := 1 // grows while the reader keeps reading: a probe that reads 4 KB fetches one block
+	ahead := 1 // avoid an eager fetch at the head when the demuxer is only opening the file
+	if from >= blockSize && to-from >= 2*blockSize {
+		ahead = readAhead // an open-ended seek into the file can start all reads at once
+	}
 	for b, off := from/blockSize, from; off <= to; b++ {
 		for k := b + 1; k <= min(b+int64(ahead), last); k++ {
 			c.prefetch(f, k)
@@ -179,13 +182,22 @@ func (c *cloudReader) prefetch(f *cloudFile, i int64) {
 	if _, err := os.Stat(p); err == nil {
 		return
 	}
+	c.mu.Lock()
+	if c.inflight[p] != nil {
+		c.mu.Unlock()
+		return
+	}
 	select {
 	case c.ahead <- struct{}{}:
+		done := make(chan struct{})
+		c.inflight[p] = done
+		c.mu.Unlock()
 		go func() {
 			defer func() { <-c.ahead }()
-			_, _ = c.readBlock(nil, f, i, p, nil)
+			_, _ = c.fetchBlock(f, i, p, done)
 		}()
 	default:
+		c.mu.Unlock()
 		// Skip speculative reads under load. A later iteration can try again.
 	}
 }
@@ -197,10 +209,7 @@ func (c *cloudReader) blockPath(f *cloudFile, i int64) string {
 // block returns block i of the file from the cache, fetching it once however
 // many readers want it.
 func (c *cloudReader) block(cancel <-chan struct{}, f *cloudFile, i int64) ([]byte, error) {
-	return c.readBlock(cancel, f, i, c.blockPath(f, i), c.demand)
-}
-
-func (c *cloudReader) readBlock(cancel <-chan struct{}, f *cloudFile, i int64, p string, slots chan struct{}) ([]byte, error) {
+	p := c.blockPath(f, i)
 	for {
 		if b, err := os.ReadFile(p); err == nil {
 			return b, nil
@@ -221,24 +230,29 @@ func (c *cloudReader) readBlock(cancel <-chan struct{}, f *cloudFile, i int64, p
 		done := make(chan struct{})
 		c.inflight[p] = done
 		c.mu.Unlock()
-		if slots != nil {
-			// The owning read finishes the fetch for other waiters once admitted.
-			slots <- struct{}{}
-		}
-		n := min(int64(blockSize), f.size-i*blockSize)
-		b, err := rangeGet(f.url, i*blockSize, n, remoteInfo{Size: f.size, Tag: f.tag})
-		if slots != nil {
-			<-slots
-		}
-		if err == nil {
-			err = writeFileAtomic(p, b)
-		}
+		// The owner finishes the fetch for other waiters once admitted.
+		c.demand <- struct{}{}
+		defer func() { <-c.demand }()
+		return c.fetchBlock(f, i, p, done)
+	}
+}
+
+func (c *cloudReader) fetchBlock(f *cloudFile, i int64, p string, done chan struct{}) ([]byte, error) {
+	defer func() {
 		c.mu.Lock()
 		delete(c.inflight, p)
-		c.mu.Unlock()
 		close(done)
-		return b, err
+		c.mu.Unlock()
+	}()
+	if b, err := os.ReadFile(p); err == nil {
+		return b, nil
 	}
+	n := min(int64(blockSize), f.size-i*blockSize)
+	b, err := rangeGet(f.url, i*blockSize, n, remoteInfo{Size: f.size, Tag: f.tag})
+	if err == nil {
+		err = writeFileAtomic(p, b)
+	}
+	return b, err
 }
 
 func writeFileAtomic(p string, b []byte) error {
