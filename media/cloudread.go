@@ -32,6 +32,7 @@ const (
 type cloudFile struct {
 	url, key string
 	size     int64
+	tag      string
 }
 
 type cloudReader struct {
@@ -50,33 +51,16 @@ var cloudReaders sync.Map // cache dir -> *cloudReader
 // Readable is Locate for handing footage to ffmpeg: cloud footage comes back
 // as a local URL that reads through the block cache.
 func (r *Registry) Readable(id tl.MediaID) (string, error) {
-	p, err := r.Locate(id)
+	p, info, err := r.locate(id)
 	if err != nil || !IsURL(p) || r.path == "" {
 		return p, err
 	}
-	info, err := remote(p)
-	if err != nil {
-		return p, nil // let ffmpeg try (and report) it directly
-	}
 	dir := filepath.Join(filepath.Dir(r.path), "cache")
 	v, _ := cloudReaders.LoadOrStore(dir, &cloudReader{dir: dir, inflight: map[string]chan struct{}{}, slots: make(chan struct{}, readAhead)})
-	return v.(*cloudReader).serve(p, info)
+	return v.(*cloudReader).serve(p, id, info)
 }
 
-var remoteInfos sync.Map // url -> remoteInfo, for this process
-
-func remote(u string) (remoteInfo, error) {
-	if v, ok := remoteInfos.Load(u); ok {
-		return v.(remoteInfo), nil
-	}
-	info, err := headURL(u)
-	if err == nil {
-		remoteInfos.Store(u, info)
-	}
-	return info, err
-}
-
-func (c *cloudReader) serve(u string, info remoteInfo) (string, error) {
+func (c *cloudReader) serve(u string, id tl.MediaID, info remoteInfo) (string, error) {
 	c.once.Do(func() {
 		l, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
@@ -87,11 +71,13 @@ func (c *cloudReader) serve(u string, info remoteInfo) (string, error) {
 		go http.Serve(l, c)
 	})
 	if c.err != nil {
-		return u, nil
+		return "", c.err
 	}
-	h := sha256.Sum256([]byte(u + "|" + strconv.FormatInt(info.Size, 10) + "|" + info.Tag))
+	// Include the media ID to separate known versions even without a validator.
+	// The new namespace also avoids blocks cached before conditional reads.
+	h := sha256.Sum256([]byte(string(id) + "|" + u + "|" + strconv.FormatInt(info.Size, 10) + "|" + info.Tag))
 	key := hex.EncodeToString(h[:12]) // a changed file (new ETag) gets new blocks
-	c.files.Store(key, &cloudFile{url: u, key: key, size: info.Size})
+	c.files.Store(key, &cloudFile{url: u, key: key, size: info.Size, tag: info.Tag})
 	name := u[strings.LastIndex(u, "/")+1:]
 	if i := strings.IndexAny(name, "?#"); i >= 0 {
 		name = name[:i]
@@ -114,12 +100,15 @@ func (c *cloudReader) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	w.Header().Set("Accept-Ranges", "bytes")
-	w.Header().Set("Content-Length", strconv.FormatInt(to-from+1, 10))
-	if partial {
-		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", from, to, f.size))
-		w.WriteHeader(http.StatusPartialContent)
+	writeRangeHeaders := func() {
+		w.Header().Set("Content-Length", strconv.FormatInt(to-from+1, 10))
+		if partial {
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", from, to, f.size))
+			w.WriteHeader(http.StatusPartialContent)
+		}
 	}
 	if req.Method == http.MethodHead {
+		writeRangeHeaders()
 		return
 	}
 	last := to / blockSize
@@ -130,7 +119,13 @@ func (c *cloudReader) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		}
 		data, err := c.block(f, b)
 		if err != nil {
+			if off == from {
+				http.Error(w, "source byte range unavailable", http.StatusBadGateway)
+			}
 			return // the connection drops; ffmpeg reports the read error
+		}
+		if off == from {
+			writeRangeHeaders()
 		}
 		lo := off - b*blockSize
 		hi := min(int64(len(data)), to-b*blockSize+1)
@@ -202,7 +197,7 @@ func (c *cloudReader) block(f *cloudFile, i int64) ([]byte, error) {
 		c.mu.Unlock()
 		c.slots <- struct{}{}
 		n := min(int64(blockSize), f.size-i*blockSize)
-		b, err := rangeGet(f.url, i*blockSize, n)
+		b, err := rangeGet(f.url, i*blockSize, n, remoteInfo{Size: f.size, Tag: f.tag})
 		<-c.slots
 		if err == nil {
 			err = writeFileAtomic(p, b)

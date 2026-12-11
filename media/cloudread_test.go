@@ -2,6 +2,7 @@ package media
 
 import (
 	"bytes"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,6 +12,8 @@ import (
 	"path/filepath"
 	"sync/atomic"
 	"testing"
+
+	tl "github.com/AasheeshLikePanner/vgit/timeline"
 )
 
 func TestCloudCacheRejectsMisdirectedRange(t *testing.T) {
@@ -112,5 +115,89 @@ func TestCloudFootageReadThroughCache(t *testing.T) {
 	}
 	if got := upstream.Load() - before; got != 0 {
 		t.Fatalf("every block was cached, yet ffmpeg's read went to the cloud %d times", got)
+	}
+}
+
+func TestCloudCacheTracksReplacementAtSameURL(t *testing.T) {
+	root := t.TempDir()
+	originalFile := "../demo/media/credits.mp4"
+	replacementFile := filepath.Join(root, "replacement.mp4")
+	originalSize, err := os.Stat(originalFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := os.ReadFile("../demo/media/base.mp4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An MP4 free box keeps the replacement playable and the file size fixed.
+	if originalSize.Size()-int64(len(want)) < 8 {
+		t.Fatal("the replacement must leave room for a padding box")
+	}
+	padding := make([]byte, originalSize.Size()-int64(len(want)))
+	binary.BigEndian.PutUint32(padding, uint32(len(padding)))
+	copy(padding[4:], "free")
+	if err := os.WriteFile(replacementFile, append(want, padding...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	media := []string{originalFile, replacementFile}
+	var current atomic.Int32
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		index := current.Load()
+		w.Header().Set("ETag", fmt.Sprintf("\"version-%d\"", index))
+		http.ServeFile(w, req, media[index])
+	}))
+	defer origin.Close()
+	reg, err := OpenRegistry(filepath.Join(root, "media.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	url := origin.URL + "/video.mp4"
+	original := reg.ID(url)
+	open := func(id tl.MediaID) string {
+		t.Helper()
+		path, err := reg.Readable(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	read := func(path, span string) (int, []byte, error) {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodGet, path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Range", span)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		data, err := io.ReadAll(resp.Body)
+		return resp.StatusCode, data, err
+	}
+
+	oldPath := open(original)
+	if status, _, err := read(oldPath, "bytes=0-15"); status != http.StatusPartialContent || err != nil {
+		t.Fatalf("initial read: HTTP %d, %v", status, err)
+	}
+	current.Store(1)
+	if status, _, err := read(oldPath, "bytes=2097152-2097167"); status != http.StatusBadGateway || err != nil {
+		t.Errorf("a cold block of the old media must fail: HTTP %d, %v", status, err)
+	}
+	replacement := reg.ID(url)
+	if replacement == original {
+		t.Fatal("replacement footage reused the original ID")
+	}
+	if _, err := reg.Locate(original); err == nil {
+		t.Error("the old media ID still locates the replacement")
+	}
+	newPath := open(replacement)
+	if newPath == oldPath {
+		t.Error("replacement footage reused the original cache namespace")
+	}
+	if status, got, err := read(newPath, "bytes=0-255"); status != http.StatusPartialContent || err != nil || !bytes.Equal(got, want[:256]) {
+		t.Errorf("replacement returned stale bytes: HTTP %d, %v", status, err)
 	}
 }

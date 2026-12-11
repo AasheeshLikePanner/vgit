@@ -46,26 +46,44 @@ func headURL(u string) (remoteInfo, error) {
 	if resp.ContentLength <= 0 {
 		return remoteInfo{}, fmt.Errorf("%s: the server does not say how big the file is", u)
 	}
-	tag := resp.Header.Get("ETag")
+	return remoteInfo{Size: resp.ContentLength, Tag: remoteTag(resp.Header)}, nil
+}
+
+func remoteTag(headers http.Header) string {
+	tag := headers.Get("ETag")
 	if tag == "" {
-		tag = resp.Header.Get("Last-Modified")
+		tag = headers.Get("Last-Modified")
 	}
-	return remoteInfo{Size: resp.ContentLength, Tag: tag}, nil
+	return tag
 }
 
 // rangeGet reads n bytes at off, retrying a few times (clouds drop connections).
-func rangeGet(u string, off, n int64) ([]byte, error) {
+func rangeGet(u string, off, n int64, expected remoteInfo) ([]byte, error) {
 	end := off + n - 1
 	wanted := fmt.Sprintf("%d-%d", off, end)
 	var last error
 	for try := 0; try < 4; try++ {
-		req, _ := http.NewRequest("GET", u, nil)
+		req, err := http.NewRequest("GET", u, nil)
+		if err != nil {
+			return nil, err
+		}
 		req.Header.Set("Range", "bytes="+wanted)
+		req.Header.Set("Accept-Encoding", "identity")
+		if strings.HasPrefix(expected.Tag, "\"") {
+			req.Header.Set("If-Match", expected.Tag)
+		} else if _, err := http.ParseTime(expected.Tag); err == nil {
+			req.Header.Set("If-Unmodified-Since", expected.Tag)
+		}
 		resp, err := httpc.Do(req)
 		if err != nil {
 			last = err
 			time.Sleep(time.Duration(try+1) * 300 * time.Millisecond)
 			continue
+		}
+		if tag := remoteTag(resp.Header); resp.StatusCode == http.StatusPreconditionFailed ||
+			(expected.Tag != "" && tag != "" && tag != expected.Tag) {
+			resp.Body.Close()
+			return nil, fmt.Errorf("%s: source changed before the range could be read", u)
 		}
 		if resp.StatusCode != http.StatusPartialContent && !(resp.StatusCode == http.StatusOK && off == 0) {
 			resp.Body.Close()
@@ -77,7 +95,7 @@ func rangeGet(u string, off, n int64) ([]byte, error) {
 			actual, total, hasTotal := strings.Cut(span, "/")
 			size, parseErr := strconv.ParseInt(total, 10, 64)
 			if !strings.EqualFold(unit, "bytes") || actual != wanted || !hasTotal ||
-				(total != "*" && (parseErr != nil || size <= end)) {
+				(total != "*" && (parseErr != nil || size <= end || expected.Size > 0 && size != expected.Size)) {
 				resp.Body.Close()
 				return nil, fmt.Errorf("%s: requested bytes %s, received Content-Range %q", u, wanted, value)
 			}
@@ -96,11 +114,16 @@ func rangeGet(u string, off, n int64) ([]byte, error) {
 // SampleIDURL gives a URL's footage the id SampleID gives the same bytes on
 // disk, and its quick hash (as QuickHash), from range requests alone.
 func SampleIDURL(u string, size int64) (tl.MediaID, string, error) {
+	return sampleIDURL(u, remoteInfo{Size: size})
+}
+
+func sampleIDURL(u string, info remoteInfo) (tl.MediaID, string, error) {
+	size := info.Size
 	h := sha256.New()
 	fmt.Fprintf(h, "vgit-s1|%d|", size)
 	var first, last []byte
 	if size <= sampleBlocks*sampleBlock {
-		all, err := rangeGet(u, 0, size)
+		all, err := rangeGet(u, 0, size, info)
 		if err != nil {
 			return "", "", err
 		}
@@ -120,7 +143,7 @@ func SampleIDURL(u string, size int64) (tl.MediaID, string, error) {
 			gate <- struct{}{}
 			go func() {
 				defer func() { <-gate; wg.Done() }()
-				blocks[i], errs[i] = rangeGet(u, int64(i)*step, sampleBlock)
+				blocks[i], errs[i] = rangeGet(u, int64(i)*step, sampleBlock, info)
 			}()
 		}
 		wg.Wait()
@@ -154,12 +177,15 @@ func (r *Registry) remoteID(u string) tl.MediaID {
 		}
 		return tl.MediaID("path:" + u)
 	}
-	if known && s.Size == info.Size && s.Tag == info.Tag {
-		r.markReachable(u)
+	if known && info.Tag != "" && s.Size == info.Size && s.Tag == info.Tag {
+		markReachable(u, s.ID, info)
 		return s.ID
 	}
-	id, q, err := SampleIDURL(u, info.Size)
+	id, q, err := sampleIDURL(u, info)
 	if err != nil {
+		if known {
+			return s.ID
+		}
 		return tl.MediaID("path:" + u)
 	}
 	r.mu.Lock()
@@ -172,40 +198,51 @@ func (r *Registry) remoteID(u string) tl.MediaID {
 	r.Seen[u] = seen{Size: info.Size, ID: id, Tag: info.Tag}
 	r.mark(id, u)
 	r.mu.Unlock()
-	r.markReachable(u)
+	markReachable(u, id, info)
 	return id
 }
 
 // A URL that answered recently is not asked again for a minute: rendering a
 // timeline locates its footage once per piece.
-var reachable sync.Map // url -> time.Time
+var reachable sync.Map // url -> remoteLocation
 
-func (r *Registry) markReachable(u string) { reachable.Store(u, time.Now()) }
+type remoteLocation struct {
+	id      tl.MediaID
+	info    remoteInfo
+	checked time.Time
+}
+
+func markReachable(u string, id tl.MediaID, info remoteInfo) {
+	reachable.Store(u, remoteLocation{id, info, time.Now()})
+}
 
 // locateURL says whether a URL still holds footage of this size and tag.
-func (r *Registry) locateURL(u string, e *Entry) bool {
-	if t, ok := reachable.Load(u); ok && time.Since(t.(time.Time)) < time.Minute {
-		return true
+func (r *Registry) locateURL(u string, e *Entry) (remoteInfo, bool) {
+	if v, ok := reachable.Load(u); ok {
+		loc := v.(remoteLocation)
+		if loc.id == e.ID && time.Since(loc.checked) < time.Minute {
+			return loc.info, true
+		}
 	}
 	info, err := headURL(u)
 	if err != nil || info.Size != e.Size {
-		return false
+		return remoteInfo{}, false
 	}
 	r.mu.Lock()
 	s, ok := r.Seen[u]
 	r.mu.Unlock()
-	if !ok || s.Tag != info.Tag { // changed in place: same bytes?
-		id, _, err := SampleIDURL(u, info.Size)
+	if !ok || s.ID != e.ID || s.Size != info.Size || info.Tag == "" || s.Tag != info.Tag {
+		id, _, err := sampleIDURL(u, info)
 		if err != nil || id != e.ID {
-			return false
+			return remoteInfo{}, false
 		}
 		r.mu.Lock()
 		r.Seen[u] = seen{Size: info.Size, ID: e.ID, Tag: info.Tag}
 		r.mark("", u)
 		r.mu.Unlock()
 	}
-	r.markReachable(u)
-	return true
+	markReachable(u, e.ID, info)
+	return info, true
 }
 
 // Windowed reports footage proxied in windows rather than whole: long sources,

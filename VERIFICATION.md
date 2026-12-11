@@ -13,6 +13,7 @@ The current release publishes the timeline comparison UI and the original *Tears
 | Large timeline | A 7,000-clip stress timeline referenced the same 2.53 GB footage. On the Apple M4, the initial save took 1.18 s. Across seven runs, median branch creation was 9.5 ms, edited save 123 ms, comparison 44 ms, and conflicting merge 110 ms. The conflict preview had 36 decoded frames and took 1.02 s on the first request and 112 ms median on three repeats. The 3,500-piece playback manifest took 35 ms median over seven requests. `vgit fsck` verified all 17 commits and 10 versions. |
 | Cloud merge and undo | The hosted job used both Netflix S3 source files and FFmpeg 6.1.1. The merged cut and the cut after undo each decoded to 324 frames. Undo restored the editor’s saved timeline with zero conflicts. [Release run](https://github.com/AasheeshLikePanner/vgit/actions/runs/48745046079) |
 | Incorrect cloud byte range | A test origin returned four bytes from the wrong offset in a `206 Partial Content` response. vgit rejected the response and cached the correct bytes when the origin recovered. |
+| Replaced cloud footage | I swapped two playable *Tears of Steel* files behind one HTTP URL at the same byte length. The replacement acquired its own media ID and cache. The running review server kept the cached old frame byte-identical, decoded the replacement on the new version, and marked an uncached old frame unavailable. `vgit fsck` verified both versions. |
 
 ```bash
 go test -race -count=1 ./...
@@ -33,6 +34,8 @@ An earlier browser run stopped when an image changed during decode. The workflow
 A single cloud scrub could start multiple 180-second proxy conversions as the timeline drew its thumbnails. On the local Mac the baseline timed out at the third target after the playback cache reached 878 MiB. With automatic cloud proxy creation disabled, all eight targets completed at a **3.74 s cold median** and **4.5 ms repeat median**. The first target still took **19.48 s**. All eight frame requests against local copies of the same footage completed in 0.42–1.45 s. Local network timings vary. Cloud proxies can be prepared with `vgit proxies` and are still used when present.
 
 The interactive demo uses prepared renders. The live review server reads source footage and renders new positions on demand. The public numbers describe a GitHub runner reading public S3 footage. [Demo](https://aasheeshlikepanner.github.io/vgit/) · [Reproduction instructions](CLOUD-TEST.md)
+
+Cloud byte reads use the version checked during media lookup. Strong ETags let the origin reject requests after replacement. Servers that only provide a modification date or no validator offer weaker guarantees. Existing repositories will refill the byte cache under the new keys on demand.
 
 In Chrome, I clicked the dialogue edit from *Tears of Steel*, played both alternatives one at a time, checked that the playhead followed each active video, and changed the selection after keeping it. Only the clicked edit expanded into two choices. After selecting the other three edits, the resolved sequence decoded and played.
 

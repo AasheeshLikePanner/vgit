@@ -402,21 +402,27 @@ func without(ps []string, x string) []string {
 
 // Locate returns a readable path whose content still matches id.
 func (r *Registry) Locate(id tl.MediaID) (string, error) {
+	path, _, err := r.locate(id)
+	return path, err
+}
+
+func (r *Registry) locate(id tl.MediaID) (string, remoteInfo, error) {
 	if IsRenderAsset(id) {
-		return r.locateRenderAsset(id)
+		path, err := r.locateRenderAsset(id)
+		return path, remoteInfo{}, err
 	}
 	if strings.HasPrefix(string(id), "path:") {
 		p := PathOf(strings.TrimPrefix(string(id), "path:"))
 		if IsURL(p) {
-			if _, err := headURL(p); err == nil {
-				return p, nil
+			if info, err := headURL(p); err == nil {
+				return p, info, nil
 			}
-			return "", fmt.Errorf("media %s is offline", id)
+			return "", remoteInfo{}, fmt.Errorf("media %s is offline", id)
 		}
 		if _, err := os.Stat(p); err == nil {
-			return p, nil
+			return p, remoteInfo{}, nil
 		}
-		return "", fmt.Errorf("media %s is offline", id)
+		return "", remoteInfo{}, fmt.Errorf("media %s is offline", id)
 	}
 	e := r.Entry(id)
 	r.mu.Lock()
@@ -427,8 +433,8 @@ func (r *Registry) Locate(id tl.MediaID) (string, error) {
 	r.mu.Unlock()
 	for _, p := range paths {
 		if IsURL(p) {
-			if r.locateURL(p, e) {
-				return p, nil
+			if info, ok := r.locateURL(p, e); ok {
+				return p, info, nil
 			}
 			continue
 		}
@@ -440,17 +446,17 @@ func (r *Registry) Locate(id tl.MediaID) (string, error) {
 		s, ok := r.Seen[p]
 		r.mu.Unlock()
 		if ok && s.ID == id && s.Mtime == fi.ModTime().UnixNano() {
-			return p, nil
+			return p, remoteInfo{}, nil
 		}
 		if got, err := idLike(p, id); err == nil && got == id { // touched but same bytes
 			r.mu.Lock()
 			r.Seen[p] = seen{Size: fi.Size(), Mtime: fi.ModTime().UnixNano(), ID: id}
 			r.mark("", p)
 			r.mu.Unlock()
-			return p, nil
+			return p, remoteInfo{}, nil
 		}
 	}
-	return "", fmt.Errorf("media %s is offline (run vgit relink <folder>)", short(id))
+	return "", remoteInfo{}, fmt.Errorf("media %s is offline (run vgit relink <folder>)", short(id))
 }
 
 func short(id tl.MediaID) string {
