@@ -273,8 +273,10 @@ func secs(r Rat) string {
 // Describe renders a change the way an editor would say it.
 func (c Change) Describe() string {
 	rip := ""
-	if !c.Ripple.IsZero() {
-		rip = fmt.Sprintf(", everything after rippled %s", secs(c.Ripple))
+	if delta := c.Ripple.Float(); delta < 0 {
+		rip = fmt.Sprintf(", later clips moved %.2f s earlier", -delta)
+	} else if delta > 0 {
+		rip = fmt.Sprintf(", later clips moved %.2f s later", delta)
 	}
 	switch c.Kind {
 	case "app_state":

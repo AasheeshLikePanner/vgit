@@ -4,7 +4,7 @@
 const $ = (s) => document.querySelector(s);
 const state = {
   branches: {}, labels: {}, branch: null, log: [], commit: null,
-  tl: null, rate: 24, diff: null, changed: new Set(), sig: "",
+  tl: null, rate: 24, changed: new Set(), sig: "",
 };
 
 // ---------- helpers ----------
@@ -699,7 +699,6 @@ async function pickCommit(h, frame, pinned = false) {
   if (state.commit !== h) return;
   state.reviewTimeline = state.tl = tlj;
   state.rate = rat(tlj.timeline.rate) || 24;
-  state.diff = diff;
   state.changed = new Set((diff?.changes || []).map((x) => x.item));
   $("#title").textContent = `${tlj.timeline.name || "Untitled"} — ${state.branch}`;
   $("#subtitle").textContent = `${c.message} · ${short(h)}`;
@@ -745,51 +744,111 @@ function renderDetail(c, tlj, diff) {
         el("button", { type: "button", onclick: () => player.seek(rat(w.at)) }, "Go")))));
   }
 
-  if (!diff) {
-    kids.push(el("p", { class: "muted" }, "First version."));
-  } else {
-    kids.push(el("div", { class: "section" }, `What changed · ${diff.summary || "nothing"}`));
-    const regions = diff.regions || [];
-    if (regions.length) {
-      kids.push(el("ul", { class: "changes" }, regions.slice(0, 300).map((r) =>
-        el("li", {},
-          el("span", { class: "what", title: r.what }, el("span", { class: "kind" }, r.kind), r.what),
-          el("button", { type: "button", class: "ghost", onclick: () => playChange(diff, r) }, "▶ Play change")))));
-      if (regions.length > 300) kids.push(el("p", { class: "muted" }, `and ${regions.length - 300} more`));
-    }
-  }
+  kids.push(changeSection(c, diff));
   d.replaceChildren(...kids);
+}
+
+function changeSection(commit, previous) {
+  const content = el("div");
+  const branches = Object.keys(state.branches).filter((b) => b !== state.branch).sort();
+  const select = el("select", { id: "changeBaseline" },
+    el("option", { value: "" }, "Previous save"),
+    branches.map((b) => el("option", { value: b }, `Shared cut with ${b}`)));
+  let request;
+
+  function render(diff, message) {
+    const regions = diff?.regions || [];
+    content.replaceChildren(el("p", { class: "muted", role: "status" },
+      message || (diff ? diff.summary || "No changes" : "First version.")));
+    if (!regions.length) return;
+    const list = el("ul", { class: "changes change-list" });
+    const more = el("button", { type: "button", class: "ghost more-changes" });
+    let shown = 0;
+    function appendChanges() {
+      const batch = regions.slice(shown, shown + 100);
+      list.append(...batch.map((r) => el("li", {},
+        el("span", { class: "what" }, r.what),
+        r.before || r.after ? el("button", { type: "button", class: "ghost", onclick: () => playChange(diff, r) }, "▶ Play change") : null)));
+      shown += batch.length;
+      more.hidden = shown === regions.length;
+      more.textContent = `Show more changes (${regions.length - shown} left)`;
+    }
+    more.addEventListener("click", appendChanges);
+    appendChanges();
+    content.append(list, more);
+  }
+
+  select.addEventListener("change", async () => {
+    if (state.commit !== commit.hash) return;
+    request?.abort();
+    request = new AbortController();
+    const { signal } = request;
+    const target = state.branches[select.value];
+    comparison++;
+    video.pause();
+    tag("");
+    if (state.tl !== state.reviewTimeline) {
+      showTimeline(state.reviewTimeline);
+      player.load(commit.hash).catch((err) => showMsg(`Playback: ${err.message}`));
+    } else {
+      state.focus = null;
+    }
+    state.changed = new Set();
+    redraw();
+    if (select.value) render(null, "Comparing versions…");
+    try {
+      if (select.value && !target) throw new Error("That branch is no longer available.");
+      const diff = select.value ? await api(`/api/diff?a=${target}&b=${commit.hash}&shared=1`, undefined, signal) : previous;
+      if (signal.aborted || !content.isConnected || state.commit !== commit.hash) return;
+      state.changed = new Set((diff?.changes || []).map((x) => x.item));
+      render(diff);
+      redraw();
+    } catch (err) {
+      if (!signal.aborted && content.isConnected && state.commit === commit.hash) render(null, err.message);
+    }
+  });
+
+  render(previous);
+  return el("section", {}, el("h4", { class: "section" }, "What changed"),
+    branches.length ? el("label", { class: "change-baseline", for: "changeBaseline" }, "Compare with", select) : null,
+    content);
+}
+
+function showTimeline(timeline, item = null) {
+  stopScrub();
+  scrubImage.hidden = true;
+  state.tl = timeline;
+  state.rate = rat(timeline.timeline.rate) || 24;
+  state.focus = item;
+  $("#dur").textContent = `/ ${tc(timeline.duration)}`;
+  layout();
+  redraw();
 }
 
 // before, then after: the same moment in both versions, with a little context
 let comparison = 0;
 async function playChange(diff, r) {
   const run = ++comparison;
-  if (state.tl !== state.reviewTimeline) {
-    state.tl = state.reviewTimeline;
-    state.focus = null;
-    $("#dur").textContent = `/ ${tc(state.tl.duration)}`;
-    layout();
-    redraw();
-  }
+  const own = state.reviewTimeline, returnAt = player.commit === own.commit ? video.currentTime : 0;
+  video.pause();
   const pad = 1.5, cap = 8; // a long clip plays its first 8 s, not all of it
   try {
-    if (r.before) {
-      tag("BEFORE");
-      if (!await player.range(diff.a, r.before.start - pad, Math.min(r.before.end + pad, r.before.start + cap))) return;
-    }
-    if (r.after && run === comparison) {
-      tag("AFTER");
-      await player.range(diff.b, r.after.start - pad, Math.min(r.after.end + pad, r.after.start + cap));
+    for (const [revision, span, label] of [[diff.a, r.before, "BEFORE"], [diff.b, r.after, "AFTER"]]) {
+      if (!span) continue;
+      const timeline = revision === own.commit ? own : await api(`/api/timeline?rev=${revision}`);
+      if (run !== comparison) return;
+      showTimeline(timeline, r.item);
+      tag(label);
+      const start = Math.max(0, span.start - pad);
+      if (!await player.range(revision, start, Math.min(span.end + pad, start + cap))) break;
     }
   } catch (err) {
     if (run === comparison) showMsg(`Playback: ${err.message}`);
   } finally {
     if (run === comparison) {
       tag("");
-      if (player.commit !== state.commit) {
-        await player.load(state.commit, r.after?.start ?? 0).catch((err) => showMsg(`Playback: ${err.message}`));
-      }
+      showTimeline(own);
+      if (player.commit !== own.commit) await player.load(own.commit, returnAt).catch((err) => showMsg(`Playback: ${err.message}`));
     }
   }
 }
@@ -866,11 +925,7 @@ async function compareConflict(cf, btn) {
       if (run !== comparison) break;
       if (p.error) { alertIn(li, `${label === "YOURS" ? "Yours" : "Theirs"} cannot be shown: ${p.error}`); continue; }
       const sp = p.span || p.before || { start: 0, end: 3 };
-      state.focus = cf.item;
-      state.tl = p.timeline;
-      $("#dur").textContent = `/ ${tc(state.tl.duration)}`;
-      layout();
-      redraw();
+      showTimeline(p.timeline, cf.item);
       tag(label);
       const start = Math.max(0, Math.min(sp.start, p.timeline.duration) - 1.5);
       if (!await player.range(p.commit, start, Math.min(sp.end + 1.5, start + 8))) break;
@@ -880,10 +935,7 @@ async function compareConflict(cf, btn) {
   } finally {
     btn.disabled = false;
     if (run === comparison) {
-      state.tl = own;
-      state.focus = null;
-      $("#dur").textContent = `/ ${tc(own.duration)}`;
-      layout();
+      showTimeline(own);
       tag("");
       if (player.commit !== commit) await player.load(commit, returnAt).catch((e) => showMsg(`Playback: ${e.message}`));
       redraw();
@@ -967,13 +1019,7 @@ async function openReview(c) {
   comparison++;
   video.pause();
   tag("");
-  if (state.tl !== state.reviewTimeline) {
-    state.tl = state.reviewTimeline;
-    state.focus = null;
-    $("#dur").textContent = `/ ${tc(state.tl.duration)}`;
-    layout();
-    redraw();
-  }
+  if (state.tl !== state.reviewTimeline) showTimeline(state.reviewTimeline);
   const time = player.commit === c.hash && player.sb ? Math.min(video.currentTime, player.duration) : 0;
   const rate = state.rate;
   const end = player.commit === c.hash && player.sb ? player.duration : state.reviewTimeline.duration;

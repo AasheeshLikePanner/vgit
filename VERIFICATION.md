@@ -42,6 +42,14 @@ OpenTimelineIO supplies the interchange model. Kdenlive and Shotcut supply editi
 
 The repository documents prior work in [RESEARCH.md](RESEARCH.md). OpenTimelineIO-derived test samples have [their own attribution](otio/testdata/otio-samples/README.md). The repository currently lacks a root license, so its public source should be described as publicly viewable until the owner chooses reuse terms.
 
+## Hard Problem #10 workflow
+
+In `vgit serve`, open a proposal branch and use **What changed → Compare with → Shared cut with …**. The comparison starts from the versions’ common ancestor. It shows changes across all the proposal’s saves and excludes independent edits on the other branch. **Play change** plays each side with its own timeline and duration. Comparing leaves the branches unchanged.
+
+I verified this in Chrome on *Tears of Steel*. A proposal trimmed the dialogue and shortened the outgoing shot in separate saves. The editor independently renamed the opening. The previous-save view showed one trim, and the shared-cut view showed both trims and no rename. Chrome decoded both the 12-second original cut and the 7.54-second proposal. Branch tips matched before and after review. [Cardboard Hard Problem #10](https://www.cardboard.ai/hard-problems#version-control)
+
+A branch comparison shows what the proposal changed since the shared cut. The merge itself still determines which edits combine and which need a decision. Added and removed clips currently play on the side where they exist.
+
 ## Remaining release work
 
 - Improve first-visit cloud scrubbing and repeat the browser benchmark on fresh media. The present cold timings are too slow for interactive review.

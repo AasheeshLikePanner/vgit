@@ -197,6 +197,24 @@ func (s *Server) diff(w http.ResponseWriter, r *http.Request) {
 		s.failErr(w, err)
 		return
 	}
+	if r.URL.Query().Get("shared") == "1" {
+		base, err := s.R.S.MergeBase(ac.Hash, bc.Hash)
+		if err != nil {
+			s.failErr(w, err)
+			return
+		}
+		if base == "" {
+			fail(w, http.StatusUnprocessableEntity, "These versions have no saved cut in common.")
+			return
+		}
+		if base != ac.Hash {
+			a, ac, err = s.R.Load(string(base))
+			if err != nil {
+				s.failErr(w, err)
+				return
+			}
+		}
+	}
 	ch := repo.VersionDiff(a, b, ac, bc)
 	regions := play.Changes(a, b)
 	if ac.RenderState() != bc.RenderState() {

@@ -128,14 +128,19 @@ input[type=range] { height: 4px; padding: 0; width: 110px; accent-color: #fff; b
 #commits .refs { flex: 0 1 auto; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; color: #000; background: #d9d9d9; border-radius: 999px; padding: 0 7px; font-size: 11px; }
 @media (hover: hover) and (pointer: fine) { #commits li:hover { background: var(--hover); } }
 #detail { overflow-y: auto; padding: 4px 16px 20px; }
+#detail select { max-width: 100%; text-overflow: ellipsis; }
 #detail h3 { overflow-wrap: anywhere; margin: 16px 0 4px; font: 400 20px/1.2 var(--serif); color: #fff; }
 #detail h3 + p { margin: 0 0 8px; font-size: 12px; }
 .section { margin: 18px 0 8px; font-size: 12px; color: var(--muted); font-weight: 500; }
+.change-baseline { display: flex; align-items: center; gap: 8px; color: var(--muted); }
+.change-baseline select { flex: 1; min-width: 0; }
+.more-changes[hidden] { display: none; }
 .changes, .conflicts { background: var(--panel); border-radius: var(--r); overflow: hidden; }
 .changes li, .conflicts li { display: flex; gap: 10px; align-items: center; justify-content: space-between; padding: 8px 8px 8px 12px; border-bottom: 1px solid var(--line); }
 .changes li:last-child, .conflicts li:last-child { border-bottom: 0; }
 @media (hover: hover) and (pointer: fine) { .changes li:hover { background: var(--raise); } }
 .changes .what { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.change-list .what { white-space: normal; overflow-wrap: anywhere; }
 .kind { display: inline-block; white-space: nowrap; flex-shrink: 0; font-size: 11px; color: var(--change); background: color-mix(in srgb, var(--change) 15%, transparent); border-radius: 999px; padding: 1px 8px; margin-right: 8px; text-transform: lowercase; }
 .conflicts .kind { color: #ff8589; background: color-mix(in srgb, var(--bad) 16%, transparent); }
 .conflicts li { flex-direction: column; align-items: stretch; gap: 10px; padding: 12px; }
