@@ -26,6 +26,7 @@ import (
 
 const (
 	blockSize   = 2 << 20
+	mp4Header   = 64 << 10
 	readAhead   = 8
 	demandReads = 4 // keep capacity for seeks even when another reader is reading ahead
 )
@@ -122,15 +123,29 @@ func (c *cloudReader) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 	last := to / blockSize
 	ahead := 1 // avoid an eager fetch at the head when the demuxer is only opening the file
+	off := from
 	if from == 0 && last > 1 && to == f.size-1 && strings.EqualFold(filepath.Ext(req.URL.Path), ".mp4") {
 		// A non-faststart MP4 can need its tail index before it can seek. Start
 		// that read alongside the header instead of speculating on more media.
 		c.prefetch(f, last)
 		ahead = 0
+		if _, err := os.Stat(c.blockPath(f, 0)); err != nil {
+			prefix, err := c.cachedRange(req.Context().Done(), f, 0, mp4Header, filepath.Join(c.dir, "cloud-"+f.key+"-header.blk"))
+			if err == nil {
+				writeRangeHeaders()
+				if _, err := w.Write(prefix); err != nil {
+					return
+				}
+				// Let FFmpeg read the atom headers and issue its seek while the
+				// full leading block is still in flight.
+				_ = http.NewResponseController(w).Flush()
+				off = int64(len(prefix))
+			}
+		}
 	} else if from >= blockSize && to-from >= 2*blockSize {
 		ahead = readAhead // an open-ended seek into the file can start all reads at once
 	}
-	for b, off := from/blockSize, from; off <= to; b++ {
+	for b := off / blockSize; off <= to && req.Context().Err() == nil; b++ {
 		for k := b + 1; k <= min(b+int64(ahead), last); k++ {
 			c.prefetch(f, k)
 		}
@@ -199,7 +214,7 @@ func (c *cloudReader) prefetch(f *cloudFile, i int64) {
 		c.mu.Unlock()
 		go func() {
 			defer func() { <-c.ahead }()
-			_, _ = c.fetchBlock(f, i, p, done)
+			_, _ = c.fetchRange(f, i*blockSize, min(int64(blockSize), f.size-i*blockSize), p, done)
 		}()
 	default:
 		c.mu.Unlock()
@@ -214,7 +229,11 @@ func (c *cloudReader) blockPath(f *cloudFile, i int64) string {
 // block returns block i of the file from the cache, fetching it once however
 // many readers want it.
 func (c *cloudReader) block(cancel <-chan struct{}, f *cloudFile, i int64) ([]byte, error) {
-	p := c.blockPath(f, i)
+	off := i * blockSize
+	return c.cachedRange(cancel, f, off, min(int64(blockSize), f.size-off), c.blockPath(f, i))
+}
+
+func (c *cloudReader) cachedRange(cancel <-chan struct{}, f *cloudFile, off, size int64, p string) ([]byte, error) {
 	for {
 		if b, err := os.ReadFile(p); err == nil {
 			return b, nil
@@ -228,7 +247,7 @@ func (c *cloudReader) block(cancel <-chan struct{}, f *cloudFile, i int64) ([]by
 				return nil, fmt.Errorf("source read canceled")
 			}
 			if _, err := os.Stat(p); err != nil {
-				return nil, fmt.Errorf("fetching %s block %d failed", f.url, i)
+				return nil, fmt.Errorf("fetching %s at byte %d failed", f.url, off)
 			}
 			continue
 		}
@@ -238,11 +257,11 @@ func (c *cloudReader) block(cancel <-chan struct{}, f *cloudFile, i int64) ([]by
 		// The owner finishes the fetch for other waiters once admitted.
 		c.demand <- struct{}{}
 		defer func() { <-c.demand }()
-		return c.fetchBlock(f, i, p, done)
+		return c.fetchRange(f, off, size, p, done)
 	}
 }
 
-func (c *cloudReader) fetchBlock(f *cloudFile, i int64, p string, done chan struct{}) ([]byte, error) {
+func (c *cloudReader) fetchRange(f *cloudFile, off, size int64, p string, done chan struct{}) ([]byte, error) {
 	defer func() {
 		c.mu.Lock()
 		delete(c.inflight, p)
@@ -252,8 +271,7 @@ func (c *cloudReader) fetchBlock(f *cloudFile, i int64, p string, done chan stru
 	if b, err := os.ReadFile(p); err == nil {
 		return b, nil
 	}
-	n := min(int64(blockSize), f.size-i*blockSize)
-	b, err := rangeGet(f.url, i*blockSize, n, remoteInfo{Size: f.size, Tag: f.tag})
+	b, err := rangeGet(f.url, off, size, remoteInfo{Size: f.size, Tag: f.tag})
 	if err == nil {
 		err = writeFileAtomic(p, b)
 	}

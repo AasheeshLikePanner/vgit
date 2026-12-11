@@ -18,10 +18,12 @@ if [[ ${VGIT_PREPARE_REVIEW:-0} == 1 ]]; then
 fi
 if [[ ${VGIT_REQUIRE_RAW:-0} == 1 ]]; then
   [[ ${VGIT_PREPARE_REVIEW:-0} == 0 ]]
-  if [[ -d .vgit/cache && -n $(find .vgit/cache -type f -print -quit) ]]; then
-    echo "Expected an empty playback and byte-range cache" >&2
-    exit 1
-  fi
+  # Import can read MP4 indexes into the read-through cache. Start each raw
+  # trial with the saved timeline and source identities, but no cached bytes.
+  for dir in cache proxies; do
+    if [[ -d .vgit/$dir ]]; then mv ".vgit/$dir" "import-$dir"; fi
+  done
+  echo 'Starting with empty media, frame and playback caches'
 fi
 "$vgit" serve -addr "$address" > server.log 2>&1 &
 server=$!
