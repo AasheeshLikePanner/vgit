@@ -64,9 +64,9 @@ Everything:
   vgit resolve <id|all> <ours|theirs|base>
   vgit label name [rev] [-move]     name a version ("v2-client")
   vgit relink dir...                find moved footage by content
-  vgit clone <folder> <new-folder>  copy a repository's history and app renders
-  vgit push <folder> [branch]       send a branch to a shared repository
-  vgit pull <folder> [branch] [-into branch]   receive a branch without overwriting divergent history
+  vgit clone <folder-or-HTTPS-URL> <new-folder>  copy history and app renders
+  vgit push <folder-or-HTTPS-URL> [branch]       send a branch to a shared repository
+  vgit pull <folder-or-HTTPS-URL> [branch] [-into branch]   receive a branch without overwriting divergent history
   vgit media [-verify]              footage this version uses: online?, codecs, size, proxies
   vgit verify [rev] [-json]         check that a version's footage is online and readable
   vgit frame [rev] -t 12.5 -o f.jpg one exact frame as a JPEG

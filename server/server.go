@@ -29,15 +29,20 @@ import (
 var uiFiles embed.FS
 
 type Server struct {
-	R     *repo.Repo
-	Play  *play.Renderer
-	Token string // optional bearer token
+	R           *repo.Repo
+	Play        *play.Renderer
+	Token       string // optional bearer token
+	SyncEnabled bool
+	syncSlots   chan struct{}
 }
 
 func New(r *repo.Repo, parallel int) *Server {
 	px := media.NewProxies(r.S.Path("proxies"), r.Media, parallel)
 	px.Nice = true // proxies build in the background here; requests come first
-	return &Server{R: r, Play: play.NewRenderer(r.S.Path("cache"), r.Media, px), Token: os.Getenv("VGIT_TOKEN")}
+	return &Server{
+		R: r, Play: play.NewRenderer(r.S.Path("cache"), r.Media, px), Token: os.Getenv("VGIT_TOKEN"),
+		SyncEnabled: os.Getenv("VGIT_HOSTED_SYNC") == "true", syncSlots: make(chan struct{}, 4),
+	}
 }
 
 func (s *Server) Handler() http.Handler {
@@ -62,6 +67,8 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("POST /api/undo", s.take)
 	m.HandleFunc("GET /api/preview", s.preview)
 	m.HandleFunc("POST /api/branch", s.branch)
+	m.Handle("GET /api/sync/v1/bundle", s.syncAccess(s.getBundle))
+	m.Handle("POST /api/sync/v1/push", s.syncAccess(s.pushBundle))
 	return s.guard(m)
 }
 
@@ -79,11 +86,15 @@ func (s *Server) guard(next http.Handler) http.Handler {
 			fail(w, http.StatusUnauthorized, "missing or wrong token")
 			return
 		}
-		if r.Method == http.MethodPost && !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
-			fail(w, http.StatusUnsupportedMediaType, "send JSON (Content-Type: application/json)")
-			return
+		if r.Method == http.MethodPost && r.URL.Path == "/api/sync/v1/push" {
+			r.Body = http.MaxBytesReader(w, r.Body, repo.BundleLimit)
+		} else {
+			if r.Method == http.MethodPost && !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+				fail(w, http.StatusUnsupportedMediaType, "send JSON (Content-Type: application/json)")
+				return
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, 32<<20)
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, 32<<20)
 		if err := tl.Safe(func() error { next.ServeHTTP(w, r); return nil }); err != nil {
 			fail(w, http.StatusInternalServerError, "%v", err) // ponytail: no-op if headers already went out
 		}

@@ -3,6 +3,16 @@
 	@write not method GET HEAD
 
 	route {
+		handle /api/sync/v1/* {
+			basic_auth {
+				{$VGIT_EDITOR_USER} {$VGIT_EDITOR_PASSWORD_HASH}
+			}
+			reverse_proxy {$VGIT_REVIEW_UPSTREAM:127.0.0.1:7878} {
+				header_up Host 127.0.0.1
+				header_up -Authorization
+				header_up X-Vgit-Hosted-Sync 1
+			}
+		}
 		basic_auth @read {
 			{$VGIT_EDITOR_USER} {$VGIT_EDITOR_PASSWORD_HASH}
 			{$VGIT_VIEWER_USER} {$VGIT_VIEWER_PASSWORD_HASH}
@@ -13,6 +23,7 @@
 		reverse_proxy {$VGIT_REVIEW_UPSTREAM:127.0.0.1:7878} {
 			header_up Host 127.0.0.1
 			header_up -Authorization
+			header_up -X-Vgit-Hosted-Sync
 		}
 	}
 }
