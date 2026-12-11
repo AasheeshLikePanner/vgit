@@ -525,16 +525,15 @@ function renderTimeline() {
     box.dataset.conflict = what;
     box.dataset.state = kept ? "decided" : "open";
     if (kept) box.dataset.kept = kept;
+    box.removeAttribute("title");
     box.setAttribute("aria-expanded", "false");
     box.setAttribute("aria-label", kept ? `${CLIP[what]}. ${EDITOR[kept]}’s edit kept. Change choice` : `${CLIP[what]}. Compare edits`);
-    // no words on the clip: an undecided clip is drawn as a stack of two (its
-    // shadow is the other version); a decided one carries a check in its side's colour
-    if (kept) {
-      const check = el("span", "kept-check");
-      check.setAttribute("aria-hidden", "true");
-      box.append(check);
-    }
-    box.title = kept ? `${EDITOR[kept]}’s edit kept · click to change` : "Two versions · click to compare";
+    const mark = el("span", "clip-mark");
+    const caption = el("span", "clip-mark-caption", kept ? `✓ ${EDITOR[kept]}` : "Compare");
+    if (!kept) caption.append(el("span", "clip-mark-detail", " edits"));
+    mark.append(caption);
+    mark.setAttribute("aria-hidden", "true");
+    box.append(mark);
     activate(box, () => compareBoth(conflict));
   };
   const removedClip = c => {
