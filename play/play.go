@@ -117,7 +117,7 @@ type Piece struct {
 
 // renderVer is part of every cache key: bump it whenever the output of a
 // render changes for the same piece, so stale cached pieces are never served.
-const renderVer = "15"
+const renderVer = "16"
 
 func (p *Piece) Hash() string {
 	b, _ := json.Marshal(p)
@@ -676,7 +676,12 @@ func (r *Renderer) args(p *Piece, out string, frameOnly bool, probes map[tl.Medi
 			if sc.OK {
 				path := sc.Path
 				ms := int64(l.At.Float()*1000 + 0.5)
-				a = append(a, "-ss", fmt.Sprintf("%.6f", math.Max(0, aneed-sc.Off)), "-t", fmt.Sprintf("%.6f", aneedDur), "-i", path)
+				start := fmt.Sprintf("%.6f", math.Max(0, aneed-sc.Off))
+				// An explicit seek to zero can bypass AAC priming metadata.
+				if start != "0.000000" {
+					a = append(a, "-ss", start)
+				}
+				a = append(a, "-t", fmt.Sprintf("%.6f", aneedDur), "-i", path)
 				mix := fmt.Sprintf("[%d:a]", in)
 				if routed {
 					inputChannel := l.AudioIn - 1
@@ -708,7 +713,12 @@ func (r *Renderer) args(p *Piece, out string, frameOnly bool, probes map[tl.Medi
 	}
 	a = append(a, "-map", "[aout]", "-t", d,
 		"-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-crf", "26", "-g", "250",
-		"-profile:v", "high", "-level", "4.1", "-c:a", "aac", "-b:a", "128k", "-ar", "48000")
+		"-profile:v", "high", "-level", "4.1", "-ar", "48000")
+	if strings.Contains(filepath.Base(out), ".mov") {
+		// The export joins PCM before encoding AAC once for the whole cut.
+		return append(a, "-c:a", "pcm_s16le", "-f", "mov", out), missing.String()
+	}
+	a = append(a, "-c:a", "aac", "-b:a", "128k")
 	if strings.Contains(filepath.Base(out), ".mp4") {
 		// fragmented MP4 for browsers (Media Source Extensions); times start at
 		// 0 and the player places each piece at its start
@@ -740,10 +750,9 @@ func (r *Renderer) probes(ctx context.Context, p *Piece) (map[tl.MediaID]*media.
 	return m, nil
 }
 
-// Path returns where a piece is cached.
-// Path returns where a piece is cached; ext is "ts" (HLS) or "mp4" (browsers).
+// Path returns where a piece is cached for HLS, browsers or file export.
 func (r *Renderer) Path(p *Piece, ext string) string {
-	if ext != "mp4" {
+	if ext != "mp4" && ext != "mov" {
 		ext = "ts"
 	}
 	return filepath.Join(r.Dir, p.Hash()+"."+ext)

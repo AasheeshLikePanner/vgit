@@ -155,7 +155,7 @@ func cmdRender(r *repo.Repo, fs *flag.FlagSet, args []string) error {
 		gate <- struct{}{}
 		go func() {
 			defer func() { <-gate; wg.Done() }()
-			files[i], errs[i] = rd.Render(context.Background(), p, "ts")
+			files[i], errs[i] = rd.Render(context.Background(), p, "mov")
 			mu.Lock()
 			done++
 			if done%max(1, len(ps)/10) == 0 || done == len(ps) {
@@ -176,8 +176,7 @@ func cmdRender(r *repo.Repo, fs *flag.FlagSet, args []string) error {
 	}
 	defer os.Remove(list.Name())
 	for i, f := range files {
-		// each piece contributes exactly its own length: AAC padding at the end of a piece
-		// would otherwise stack up (about 27 ms a piece, minutes over a long cut)
+		// Each piece contributes its timeline duration, including at fractional rates.
 		fmt.Fprintf(list, "file '%s'\nduration %.6f\n", strings.ReplaceAll(f, "'", `'\''`), ps[i].Dur.Float())
 	}
 	list.Close()
@@ -188,16 +187,14 @@ func cmdRender(r *repo.Repo, fs *flag.FlagSet, args []string) error {
 	args2 := []string{"-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i", list.Name()}
 	if *from != "" || *to != "" {
 		// pieces are whole; cut to the exact range inside the filters (an output -ss would
-		// apply after them). Inside a piece the video starts a little after the audio (AAC
-		// priming), so each stream is put on its own clock first, then cut: the picture by
-		// frame count, the sound by duration.
+		// apply after them). Trim the picture by frame count and the sound by duration.
 		st := lo - ps[0].Start.Float()
 		args2 = append(args2,
 			"-vf", fmt.Sprintf("setpts=PTS-STARTPTS,trim=start=%.6f,setpts=PTS-STARTPTS,trim=end_frame=%d", st-0.5/t.Rate.Float(), int((hi-lo)*t.Rate.Float()+0.5)),
 			"-af", fmt.Sprintf("asetpts=PTS-STARTPTS,atrim=start=%.6f:duration=%.6f,asetpts=PTS-STARTPTS", st, hi-lo),
 			"-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-c:a", "aac", "-b:a", "192k")
 	} else {
-		args2 = append(args2, "-c", "copy", "-bsf:a", "aac_adtstoasc")
+		args2 = append(args2, "-c:v", "copy", "-c:a", "aac", "-b:a", "192k")
 	}
 	args2 = append(args2, "-movflags", "+faststart", out+".part.mp4")
 	var stderr bytes.Buffer
