@@ -144,16 +144,33 @@ The server is localhost-only by default. It rejects foreign `Host` headers and n
 
 ### Host one review repository
 
-Run `vgit serve -addr 127.0.0.1:7878` from the project directory on the host. Give the process access to the source media and leave `VGIT_TOKEN` unset when Caddy handles authentication. Use Caddy 2.8 or newer with the supplied configuration. The editor account can change branches and resolve merges. The viewer account can open versions and play them.
+Run `VGIT_HOSTED_SYNC=true vgit serve -addr 127.0.0.1:7878` from the project directory on the host. Give the process access to the source media and leave `VGIT_TOKEN` unset when Caddy handles authentication. Use Caddy 2.8 or newer with the supplied configuration. The editor account can change branches, resolve merges, and sync repositories from the CLI. The viewer account can open versions and play them.
 
 Run `vgit prepare-review <version>` on the host before sending a link to a cut. This renders the browser playback pieces into the repository cache. The viewer can scrub those pieces without waiting for a new read from the original footage. Cache eviction or a new edit can require rendering again.
 
-Set `VGIT_REVIEW_ADDRESS` to the project’s DNS hostname for automatic HTTPS. Set `VGIT_EDITOR_USER` and `VGIT_VIEWER_USER` to distinct usernames. Run `caddy hash-password` for each account and export the two hashes as `VGIT_EDITOR_PASSWORD_HASH` and `VGIT_VIEWER_PASSWORD_HASH`. Keep the loopback vgit port private. Each hosted project needs its own vgit process and repository directory. The CLI’s clone, push, and pull workflows use shared folders. [Caddy config](deploy/Caddyfile) · [Caddy authentication](https://caddyserver.com/docs/caddyfile/directives/basic_auth)
+Set `VGIT_REVIEW_ADDRESS` to the project’s DNS hostname for automatic HTTPS. Set `VGIT_EDITOR_USER` and `VGIT_VIEWER_USER` to distinct usernames. Run `caddy hash-password` for each account and export the two hashes as `VGIT_EDITOR_PASSWORD_HASH` and `VGIT_VIEWER_PASSWORD_HASH`. Keep the loopback vgit port private. Each hosted project has its own vgit process and repository directory. [Caddy config](deploy/Caddyfile) · [Caddy authentication](https://caddyserver.com/docs/caddyfile/directives/basic_auth)
 
 ```bash
 caddy validate --config deploy/Caddyfile
 caddy run --config deploy/Caddyfile
 ```
+
+For Docker, set `VGIT_PROJECT` to the absolute path of the initialized project. Set `VGIT_UID` and `VGIT_GID` to the IDs with write access to that directory. The Compose setup exposes HTTPS through Caddy and keeps vgit on the shared loopback interface. Use a directory on persistent storage so versions survive container replacement. The project should reference cloud URLs or files reachable from its mount. [Compose configuration](deploy/compose.yml)
+
+```bash
+docker compose -f deploy/compose.yml up -d --build
+```
+
+From the client, set `VGIT_REMOTE_USER` and `VGIT_REMOTE_PASSWORD` to the editor account. Use a branch for each proposal, then preview and apply the merge on the shared cut.
+
+```bash
+vgit clone https://review.example.com cut
+cd cut
+vgit push https://review.example.com proposal
+vgit pull https://review.example.com main
+```
+
+HTTPS sync sends reachable timeline history, review events, and saved render attachments. Camera originals and disposable caches stay separate. Each transfer currently sends a complete reachable bundle for the requested refs, so large attachment histories take longer to transfer. If a branch has advanced independently, vgit rejects the push. Push the divergent edit to its own branch and review the merge there.
 
 `GET /api/status`, `/api/branches`, `/api/log?rev=&n=`, `/api/timeline?rev=`, `/api/diff?a=&b=` (changes plus before/after time regions for "play the change"), `/api/play/{rev}/index.m3u8`, `/api/play/{commit}/{i}.ts`, `/api/frame/{rev}?t=seconds`
 `POST /api/apply {branch, expect, edits, message}`, `/api/merge {from, into}`, `/api/resolve {branch, id, choice}`, `/api/branch {name, from}`

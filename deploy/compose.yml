@@ -1,0 +1,32 @@
+services:
+  vgit:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    user: "${VGIT_UID:-1000}:${VGIT_GID:-1000}"
+    environment:
+      VGIT_HOSTED_SYNC: "true"
+    volumes:
+      - "${VGIT_PROJECT:?Set VGIT_PROJECT to an existing vgit project}:/project"
+    ports:
+      - "${VGIT_HTTP_PORT:-80}:80"
+      - "${VGIT_HTTPS_PORT:-443}:443"
+    restart: unless-stopped
+  caddy:
+    image: caddy:2.11-alpine
+    network_mode: service:vgit
+    environment:
+      VGIT_REVIEW_ADDRESS: "${VGIT_REVIEW_ADDRESS:?Set the public DNS hostname}"
+      VGIT_EDITOR_USER: "${VGIT_EDITOR_USER:?Set the editor username}"
+      VGIT_EDITOR_PASSWORD_HASH: "${VGIT_EDITOR_PASSWORD_HASH:?Set the editor password hash}"
+      VGIT_VIEWER_USER: "${VGIT_VIEWER_USER:?Set the viewer username}"
+      VGIT_VIEWER_PASSWORD_HASH: "${VGIT_VIEWER_PASSWORD_HASH:?Set the viewer password hash}"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    restart: unless-stopped
+
+volumes:
+  caddy-data:
+  caddy-config:

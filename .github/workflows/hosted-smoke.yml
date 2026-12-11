@@ -1,0 +1,82 @@
+name: Hosted review smoke test
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, codex/hosted-smoke]
+    paths:
+      - .github/workflows/hosted-smoke.yml
+      - deploy/**
+      - cmd/vgit/**
+      - server/**
+      - repo/**
+      - store/**
+
+permissions:
+  contents: read
+
+jobs:
+  hosted:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Start, sync and restart a real review repository over TLS
+        shell: bash
+        run: |
+          set -euo pipefail
+          root=$PWD
+          work=$(mktemp -d)
+          vgit="$work/vgit"
+          go build -o "$vgit" ./cmd/vgit
+          export VGIT_PROJECT="$work/project" VGIT_UID=$(id -u) VGIT_GID=$(id -g)
+          export VGIT_HTTP_PORT=8080 VGIT_HTTPS_PORT=8443 VGIT_REVIEW_ADDRESS=localhost
+          export VGIT_EDITOR_USER=editor VGIT_VIEWER_USER=viewer
+          editor=$(openssl rand -hex 24)
+          viewer=$(openssl rand -hex 24)
+          export VGIT_EDITOR_PASSWORD_HASH=$(docker run --rm caddy:2.11-alpine caddy hash-password --plaintext "$editor")
+          export VGIT_VIEWER_PASSWORD_HASH=$(docker run --rm caddy:2.11-alpine caddy hash-password --plaintext "$viewer")
+          compose() { docker compose --project-name vgit-test -f "$root/deploy/compose.yml" "$@"; }
+          trap 'compose down -v' EXIT
+          mkdir "$VGIT_PROJECT"
+          cd "$VGIT_PROJECT"
+          source=https://s3.amazonaws.com/download.opencontent.netflix.com/Chimera/Chimera_DCI4k2398p_HDR_P3PQ.mp4
+          python3 "$root/scripts/realmedia/mkotio.py" cut.otio 'Hosted cloud cut' 23.976 "$source:20:4"
+          "$vgit" init cut.otio
+          "$vgit" save -m 'Imported real 4K footage'
+          compose up -d --build
+          url=https://localhost:8443
+          for i in {1..60}; do
+            code=$(curl -ksS -o /dev/null -w '%{http_code}' "$url/api/status" 2>/dev/null) || true
+            if [[ $code == 401 ]]; then break; fi
+            sleep 1
+          done
+          [[ $code == 401 ]]
+          export VGIT_REMOTE_CA_CERT="$work/caddy-ca.crt"
+          compose exec -T caddy cat /data/caddy/pki/authorities/local/root.crt > "$VGIT_REMOTE_CA_CERT"
+          status() { curl --cacert "$VGIT_REMOTE_CA_CERT" -sS -o /dev/null -w '%{http_code}' "$@"; }
+          [[ $(status "$url/api/status") == 401 ]]
+          [[ $(status -u "viewer:$viewer" "$url/api/status") == 200 ]]
+          [[ $(status -u "viewer:$viewer" "$url/api/sync/v1/bundle") == 401 ]]
+          [[ $(status -u "viewer:$viewer" -X POST "$url/api/branch") == 401 ]]
+          curl --cacert "$VGIT_REMOTE_CA_CERT" -fsS -u "viewer:$viewer" "$url/api/frame/HEAD?t=2" > "$work/frame.jpg"
+          [[ $(file -b "$work/frame.jpg") == JPEG* ]]
+          export VGIT_REMOTE_USER=editor VGIT_REMOTE_PASSWORD="$editor"
+          "$vgit" clone "$url" "$work/editor"
+          cd "$work/editor"
+          "$vgit" branch reviewed
+          "$vgit" push "$url" reviewed
+          compose down
+          compose up -d --no-build
+          for i in {1..60}; do
+            code=$(status -u "viewer:$viewer" "$url/api/status" 2>/dev/null) || true
+            if [[ $code == 200 ]]; then break; fi
+            sleep 1
+          done
+          [[ $code == 200 ]]
+          "$vgit" clone "$url" "$work/after-restart"
+          cd "$work/after-restart"
+          "$vgit" branch | grep -F reviewed
+          "$vgit" fsck
