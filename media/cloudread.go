@@ -10,9 +10,11 @@ package media
 // so the next piece, preview or frame that needs those bytes reads them locally.
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -52,11 +54,19 @@ type cloudReader struct {
 // cloudRange publishes an append-only prefix of one origin response. FFmpeg
 // can decode those bytes while the rest of the block is still arriving.
 type cloudRange struct {
+	ctx     context.Context
+	cancel  context.CancelFunc
+	users   int // guarded by cloudReader.mu
 	mu      sync.Mutex
 	changed chan struct{}
 	data    []byte
 	err     error
 	done    bool
+}
+
+func newCloudRange() *cloudRange {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &cloudRange{ctx: ctx, cancel: cancel, users: 1, changed: make(chan struct{})}
 }
 
 func (s *cloudRange) update(data []byte, done bool, err error) {
@@ -70,7 +80,7 @@ func (s *cloudRange) update(data []byte, done bool, err error) {
 	s.mu.Unlock()
 }
 
-func (s *cloudRange) read(cancel <-chan struct{}, at, waitFor int64) ([]byte, error) {
+func (s *cloudRange) read(cancel <-chan struct{}, at, waitFor int64, complete bool) ([]byte, error) {
 	for {
 		s.mu.Lock()
 		if s.err != nil {
@@ -78,10 +88,14 @@ func (s *cloudRange) read(cancel <-chan struct{}, at, waitFor int64) ([]byte, er
 			s.mu.Unlock()
 			return nil, err
 		}
-		if int64(len(s.data)) >= waitFor || s.done {
+		if int64(len(s.data)) >= waitFor && (!complete || s.done) {
 			data := s.data[at:]
 			s.mu.Unlock()
 			return data, nil
+		}
+		if s.done {
+			s.mu.Unlock()
+			return nil, io.ErrUnexpectedEOF
 		}
 		changed := s.changed
 		s.mu.Unlock()
@@ -154,7 +168,9 @@ func (c *cloudReader) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	w.Header().Set("Accept-Ranges", "bytes")
+	sent := false
 	writeRangeHeaders := func() {
+		sent = true
 		w.Header().Set("Content-Length", strconv.FormatInt(to-from+1, 10))
 		if partial {
 			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", from, to, f.size))
@@ -171,7 +187,7 @@ func (c *cloudReader) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	if from == 0 && last > 1 && to == f.size-1 && strings.EqualFold(filepath.Ext(req.URL.Path), ".mp4") {
 		// A non-faststart MP4 can need its tail index before it can seek. Start
 		// that read alongside the header instead of speculating on more media.
-		c.prefetch(f, last)
+		c.prefetch(context.Background(), f, last)
 		ahead = 0
 		if _, err := os.Stat(c.blockPath(f, 0)); err != nil {
 			prefix, err := c.cachedRange(req.Context().Done(), f, 0, mp4Header, filepath.Join(c.dir, "cloud-"+f.key+"-header.blk"))
@@ -190,34 +206,53 @@ func (c *cloudReader) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		ahead = readAhead // an open-ended seek into the file can start all reads at once
 	}
 	for b := off / blockSize; off <= to && req.Context().Err() == nil; b++ {
-		for k := b + 1; k <= min(b+int64(ahead), last); k++ {
-			c.prefetch(f, k)
-		}
 		base := b * blockSize
+		path := c.blockPath(f, b)
+		data, flight := c.openRange(f, base, min(int64(blockSize), f.size-base), path)
+		for k := b + 1; k <= min(b+int64(ahead), last); k++ {
+			c.prefetch(req.Context(), f, k)
+		}
 		end := min(base+blockSize, to+1)
-		for off < end {
-			lo := off - base
-			data, err := c.readRange(req.Context().Done(), f, base, min(int64(blockSize), f.size-base), c.blockPath(f, b), lo, lo+1)
-			if err != nil {
-				if off == from {
-					http.Error(w, "source byte range unavailable", http.StatusBadGateway)
-				}
-				return // a short response makes ffmpeg report the read failure
-			}
-			if off == from {
+		err := writeCloudBlock(w, req.Context().Done(), data, flight, off-base, end-base, func() {
+			if !sent {
 				writeRangeHeaders()
 			}
-			n := min(int64(len(data)), end-off)
-			if n == 0 {
-				return
-			}
-			if _, err := w.Write(data[:n]); err != nil {
-				return // ffmpeg seeked away
-			}
-			off += n
+		})
+		if flight != nil {
+			c.release(path, flight)
 		}
+		if err != nil {
+			if !sent {
+				http.Error(w, "source byte range unavailable", http.StatusBadGateway)
+			}
+			return // a short response makes ffmpeg report the read failure
+		}
+		off = end
 		ahead = min(max(1, ahead*2), readAhead)
 	}
+}
+
+func writeCloudBlock(w http.ResponseWriter, cancel <-chan struct{}, cached []byte, flight *cloudRange, at, end int64, headers func()) error {
+	if flight == nil {
+		headers()
+		_, err := w.Write(cached[at:end])
+		return err
+	}
+	for pos := at; pos < end; {
+		data, err := flight.read(cancel, pos, pos+1, false)
+		if err != nil {
+			return err
+		}
+		if pos == at {
+			headers()
+		}
+		n := min(int64(len(data)), end-pos)
+		if _, err := w.Write(data[:n]); err != nil {
+			return err
+		}
+		pos += n
+	}
+	return nil
 }
 
 // byteRange parses "bytes=a-b", "bytes=a-" and "bytes=-n" (one range).
@@ -248,7 +283,7 @@ func byteRange(h string, size int64) (from, to int64, partial, ok bool) {
 	return from, to, true, err == nil && from >= 0 && from <= to && from < size
 }
 
-func (c *cloudReader) prefetch(f *cloudFile, i int64) {
+func (c *cloudReader) prefetch(ctx context.Context, f *cloudFile, i int64) {
 	p := c.blockPath(f, i)
 	if _, err := os.Stat(p); err == nil {
 		return
@@ -260,11 +295,13 @@ func (c *cloudReader) prefetch(f *cloudFile, i int64) {
 	}
 	select {
 	case c.ahead <- struct{}{}:
-		flight := &cloudRange{changed: make(chan struct{})}
+		flight := newCloudRange()
 		c.inflight[p] = flight
 		c.mu.Unlock()
+		stop := context.AfterFunc(ctx, func() { c.release(p, flight) })
 		go func() {
 			defer func() { <-c.ahead }()
+			defer stop()
 			c.fetchRange(f, i*blockSize, min(int64(blockSize), f.size-i*blockSize), p, flight)
 		}()
 	default:
@@ -285,41 +322,65 @@ func (c *cloudReader) block(cancel <-chan struct{}, f *cloudFile, i int64) ([]by
 }
 
 func (c *cloudReader) cachedRange(cancel <-chan struct{}, f *cloudFile, off, size int64, p string) ([]byte, error) {
-	return c.readRange(cancel, f, off, size, p, 0, size)
+	b, flight := c.openRange(f, off, size, p)
+	if flight == nil {
+		return b, nil
+	}
+	defer c.release(p, flight)
+	return flight.read(cancel, 0, size, true)
 }
 
-func (c *cloudReader) readRange(cancel <-chan struct{}, f *cloudFile, off, size int64, p string, at, waitFor int64) ([]byte, error) {
+func (c *cloudReader) openRange(f *cloudFile, off, size int64, p string) ([]byte, *cloudRange) {
 	if b, err := os.ReadFile(p); err == nil && int64(len(b)) == size {
-		return b[at:], nil
+		return b, nil
 	}
 	c.mu.Lock()
 	flight := c.inflight[p]
 	if flight != nil {
+		flight.users++
 		c.mu.Unlock()
-		return flight.read(cancel, at, waitFor)
+		return nil, flight
 	}
-	flight = &cloudRange{changed: make(chan struct{})}
+	flight = newCloudRange()
 	c.inflight[p] = flight
 	c.mu.Unlock()
 	go func() {
-		c.demand <- struct{}{}
+		select {
+		case c.demand <- struct{}{}:
+		case <-flight.ctx.Done():
+			flight.update(nil, true, flight.ctx.Err())
+			return
+		}
 		defer func() { <-c.demand }()
 		c.fetchRange(f, off, size, p, flight)
 	}()
-	return flight.read(cancel, at, waitFor)
+	return nil, flight
+}
+
+func (c *cloudReader) release(path string, flight *cloudRange) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	flight.users--
+	if flight.users == 0 && c.inflight[path] == flight {
+		delete(c.inflight, path)
+		flight.cancel()
+	}
 }
 
 func (c *cloudReader) fetchRange(f *cloudFile, off, size int64, p string, flight *cloudRange) {
 	defer func() {
 		c.mu.Lock()
-		delete(c.inflight, p)
+		if c.inflight[p] == flight {
+			delete(c.inflight, p)
+		}
 		c.mu.Unlock()
+		flight.cancel()
 	}()
 	if b, err := os.ReadFile(p); err == nil && int64(len(b)) == size {
 		flight.update(b, true, nil)
 		return
 	}
-	b, err := rangeGetProgress(f.url, off, size, remoteInfo{Size: f.size, Tag: f.tag}, func(prefix []byte) {
+	b, err := rangeGetProgress(flight.ctx, f.url, off, size, remoteInfo{Size: f.size, Tag: f.tag}, func(prefix []byte) {
 		flight.update(prefix, false, nil)
 	})
 	if err == nil {
@@ -332,9 +393,17 @@ func writeFileAtomic(p string, b []byte) error {
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return err
 	}
-	tmp := fmt.Sprintf("%s.%d.part", p, os.Getpid())
-	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+	f, err := os.CreateTemp(filepath.Dir(p), filepath.Base(p)+".*.part")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, p)
+	defer os.Remove(f.Name())
+	_, err = f.Write(b)
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), p)
 }

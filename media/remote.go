@@ -8,6 +8,7 @@ package media
 // itself, so probing, frames, renders and proxy windows need nothing more.
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -66,18 +67,18 @@ func remoteTag(headers http.Header) string {
 
 // rangeGet reads n bytes at off, retrying a few times (clouds drop connections).
 func rangeGet(u string, off, n int64, expected remoteInfo) ([]byte, error) {
-	return rangeGetProgress(u, off, n, expected, nil)
+	return rangeGetProgress(context.Background(), u, off, n, expected, nil)
 }
 
 // progress sees immutable prefixes only after the origin's range and version
 // headers have been checked. Once a reader has seen bytes, a failed response
 // must end the read instead of mixing bytes from a new HTTP response into it.
-func rangeGetProgress(u string, off, n int64, expected remoteInfo, progress func([]byte)) ([]byte, error) {
+func rangeGetProgress(ctx context.Context, u string, off, n int64, expected remoteInfo, progress func([]byte)) ([]byte, error) {
 	end := off + n - 1
 	wanted := fmt.Sprintf("%d-%d", off, end)
 	var last error
 	for try := 0; try < 4; try++ {
-		req, err := http.NewRequest("GET", u, nil)
+		req, err := http.NewRequestWithContext(ctx, "GET", u, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -91,7 +92,13 @@ func rangeGetProgress(u string, off, n int64, expected remoteInfo, progress func
 		resp, err := httpc.Do(req)
 		if err != nil {
 			last = err
-			time.Sleep(time.Duration(try+1) * 300 * time.Millisecond)
+			timer := time.NewTimer(time.Duration(try+1) * 300 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return nil, ctx.Err()
+			case <-timer.C:
+			}
 			continue
 		}
 		if tag := remoteTag(resp.Header); resp.StatusCode == http.StatusPreconditionFailed ||

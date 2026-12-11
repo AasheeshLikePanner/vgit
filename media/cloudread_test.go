@@ -12,9 +12,69 @@ import (
 	"path/filepath"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	tl "github.com/AasheeshLikePanner/vgit/timeline"
 )
+
+func TestCloudReadSharesAnIncompleteRangeAndCancelsTheOrigin(t *testing.T) {
+	prefix := bytes.Repeat([]byte{0x7c}, 64<<10)
+	const size = 1 << 20
+	var starts atomic.Int32
+	canceled := make(chan struct{}, 1)
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		starts.Add(1)
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-%d/%d", size-1, size))
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write(prefix)
+		_ = http.NewResponseController(w).Flush()
+		select {
+		case <-req.Context().Done():
+			canceled <- struct{}{}
+		case <-time.After(5 * time.Second):
+		}
+	}))
+	defer origin.Close()
+	reader := newCloudReader(t.TempDir())
+	reader.files.Store("test", &cloudFile{url: origin.URL, key: "test", size: size})
+	proxy := httptest.NewServer(reader)
+	defer proxy.Close()
+	client := &http.Client{Timeout: 3 * time.Second}
+	start := func() io.ReadCloser {
+		t.Helper()
+		resp, err := client.Get(proxy.URL + "/test/clip.mkv")
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := make([]byte, len(prefix))
+		if _, err := io.ReadFull(resp.Body, got); err != nil || !bytes.Equal(got, prefix) {
+			resp.Body.Close()
+			t.Fatalf("prefix should be readable before the rest of the block: %v", err)
+		}
+		return resp.Body
+	}
+	a, b := start(), start()
+	defer a.Close()
+	defer b.Close()
+	a.Close()
+	if starts.Load() != 1 {
+		t.Fatalf("expected both readers to share one request, got %d", starts.Load())
+	}
+	select {
+	case <-canceled:
+		t.Fatal("one reader canceled the shared request")
+	default:
+	}
+	b.Close()
+	select {
+	case <-canceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the fetch outlived its last reader")
+	}
+	if _, err := os.Stat(reader.blockPath(&cloudFile{key: "test"}, 0)); !os.IsNotExist(err) {
+		t.Fatalf("partial data was cached: %v", err)
+	}
+}
 
 func TestCloudCacheRejectsMisdirectedRange(t *testing.T) {
 	var misdirect atomic.Bool
