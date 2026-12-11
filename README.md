@@ -6,6 +6,8 @@ A video merge conflict should be something you can play. vgit saves versions of 
 
 [Watch the 61-second walkthrough](https://aasheeshlikepanner.github.io/vgit/media/walkthrough.mp4) to see the live review app preview a merge, play both dialogue edits, and save the chosen cut.
 
+The engineering note covers how timeline storage, merge previews, branch updates, and playback work. [Read the engineering note](BLOG.md)
+
 From a checkout with Go, Python 3 and FFmpeg installed:
 
 ```bash
@@ -34,6 +36,19 @@ vgit doctor                   # ffmpeg, encoders and disk space, before anything
 ```
 
 For Premiere's Final Cut Pro 7 XML interchange, use `vgit init cut.xml` and `vgit checkout HEAD merged.xml`. The XML adapter supports cuts, disabled clips and tracks, and stereo split-channel routing. Unsupported constructs such as native filters and transitions raise an import error.
+
+### Kdenlive native playback
+
+Save the current Kdenlive project, then export that same active sequence to OpenTimelineIO from the File menu. Run the companion with the `melt` executable from your Kdenlive installation. The version stores the editable timeline from OTIO. Kdenlive’s native MLT renderer supplies the missing playback ranges, including the editor’s visual effects and audio mix.
+
+```bash
+go install ./cmd/vgit ./cmd/vgit-kdenlive
+vgit init cut.otio
+vgit-kdenlive -melt /path/to/melt -m 'Review cut' project.kdenlive cut.otio
+vgit serve
+```
+
+On macOS, use `kdenlive.app/Contents/MacOS/melt`. Keep the native project and its relative media paths accessible while rendering. The companion checks that the two files agree on frame rate and duration, so export the latest save even when an edit leaves the sequence the same length. If rendering stops after the version is saved, run the companion again with `-resume` and the full hash it printed. Resume requires the same project and export files. Keep the `.kdenlive` file for editable native effects. [Native project format](https://docs.kdenlive.org/en/project_and_asset_management/file_management/project_files.html) · [Verification](VERIFICATION.md#editor-fidelity)
 
 ## What makes it different
 

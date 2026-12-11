@@ -125,7 +125,7 @@ Each problem is something real people hit, why the usual tools fail at it, and w
 ### The CLI (what we focus on now)
 Built: `init status commit log show diff branch switch checkout merge conflicts resolve label relink proxies serve fsck gc apply` and, new: **`media`**, **`frame`**, **`render`**, **`doctor`**.
 
-`vgit verify` checks footage and archived app renders. `vgit clone`, `push`, and `pull` transfer timeline objects, refs, and archived app renders through shared repository folders. Push and pull only advance branches when the destination history is already part of the source. To merge diverged work, receive it into a separate branch. Original footage stays local and can be relinked by content.
+`vgit verify` checks footage and archived app renders. `vgit clone`, `push`, and `pull` transfer timeline objects, refs, and archived app renders through shared folders or authenticated HTTPS. Push and pull only advance branches when the destination history is already part of the source. To merge diverged work, receive it into a separate branch. Each hosted instance serves one repository and has editor and viewer accounts. Original footage stays in its source storage and can be relinked by content.
 
 The CLI also has `vgit blame <id>`, `vgit log --item <id>`, and `--stat` for status and diff.
 

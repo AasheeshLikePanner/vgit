@@ -135,20 +135,21 @@ regression test before it reads from S3 and checks both decoded frame counts.
 
 ## Scrubbing in Chrome
 
-The [public browser run](https://github.com/AasheeshLikePanner/vgit/actions/runs/48645392599)
-scrubbed eight positions on a 56-second mixed-rate cut from the original S3
-files. It timed pointer movement to a decoded 960 px preview and checked that
-the source was online. The median was **28 ms** on repeat visits and **7.42 s**
-on first visits. Dragging to a new position and releasing took **4.08 s** to
-show a decoded video frame at the destination. When a test held an obsolete
-request, a cached target replaced it in **121 ms**. First visits still need
-work for interactive scrubbing.
+Chrome scrubbed eight positions on a 56-second mixed-rate cut from the original S3 files. It timed pointer movement to a decoded 960 px preview. It also released a drag at a new position and timed the first exact picture and the decoded playback frame separately.
+
+| Setup | First frame visit, median | Exact picture after release | Playable frame after release |
+| --- | ---: | ---: | ---: |
+| [Fresh cache](https://github.com/AasheeshlikePanner/vgit/actions/runs/48851640383) | 2.62 s | 1.00 s | 3.72 s |
+| [Prepared playback](https://github.com/AasheeshlikePanner/vgit/actions/runs/48815624103) | 77 ms | 69 ms | 69 ms |
+
+Preparing all 28 playback pieces took 92.92 s on the runner. The raw-source run measured 18.5 ms median on repeat visits. Long-GOP originals still require reading and decoding the frames on which the target depends.
 
 Run the same browser test from the repository with Chrome, Playwright, FFmpeg
 and a built vgit on your path:
 
 ```bash
 PLAYWRIGHT_MODULE=/path/to/node_modules/playwright scripts/realmedia/cloudscrub.sh
+VGIT_PREPARE_REVIEW=1 PLAYWRIGHT_MODULE=/path/to/node_modules/playwright scripts/realmedia/cloudscrub.sh
 ```
 
 ## What this proves, and what it doesn't
