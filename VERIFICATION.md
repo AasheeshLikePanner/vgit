@@ -49,7 +49,7 @@ Attaching Kdenlive’s reference render kept its appearance much closer in the v
 
 OpenTimelineIO supplies the interchange model. Kdenlive and Shotcut supply editing and rendering. vgit’s Go packages implement timeline-aware merging and recorded conflict choices, immutable history, guarded branch updates, and playable versions. The [repository’s first four commits](https://github.com/AasheeshLikePanner/vgit/commits/main/) trace that implementation through the timeline, store, adapter, repository and renderer. [OpenTimelineIO documentation](https://opentimelineio.readthedocs.io/en/latest/index.html)
 
-The repository documents prior work in [RESEARCH.md](RESEARCH.md). OpenTimelineIO-derived test samples have [their own attribution](otio/testdata/otio-samples/README.md). The repository currently lacks a root license, so its public source should be described as publicly viewable until the owner chooses reuse terms.
+The repository documents prior work in [RESEARCH.md](RESEARCH.md). OpenTimelineIO-derived test samples have [their own attribution](otio/testdata/otio-samples/README.md). The code is released under the [Apache License 2.0](LICENSE). The demo footage keeps its own terms: *Tears of Steel* is © Blender Foundation under CC BY 3.0, credited on the demo page.
 
 ## Hard Problem #10 workflow
 

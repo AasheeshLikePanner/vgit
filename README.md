@@ -150,3 +150,7 @@ go build -o vgit ./cmd/vgit    # needs Go 1.25.4+, and ffmpeg/ffprobe for proxie
 ```
 
 `RESEARCH.md` holds the design notes and prior art.
+
+## License
+
+[Apache License 2.0](LICENSE). Demo footage: *Tears of Steel* © Blender Foundation, CC BY 3.0. Benchmark footage: Netflix Open Content.
