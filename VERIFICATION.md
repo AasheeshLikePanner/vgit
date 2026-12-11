@@ -1,0 +1,45 @@
+# vgit verification
+
+The current release publishes the timeline comparison UI and the original *Tears of Steel* credits. The CLI can merge the tested concurrent edits without losing either one. Repeated cloud scrubs are fast. First visits to uncached cloud frames and editable effects across editors still need work.
+
+## CLI reliability
+
+| Check | Evidence |
+| --- | --- |
+| Out-of-order delivery and concurrent writes | Ten runs of the CLI test started two pushes from the same base. One push won each time. The second edit came in on a separate branch, both edits survived the merge, and replaying the first push after that merge could not move the shared branch backward. The test checks the final tip and runs `vgit fsck`. |
+| Merge behavior | 100,000 generated three-way merges passed. The tests cover ordered insertions, competing moves, deletion versus modification, ripple and sync, and validity after conflict resolution. |
+| Process interruption | A separate local check attempted 80 CLI updates and sent SIGKILL to 60 processes still running. The 20 surviving updates formed a contiguous history with the base commit. `vgit fsck` verified all 21 commits. The interruption timing varies, so this check does not cover every write boundary. |
+| Large local media | A six-second cut referenced three distant sections of the 2.53 GB, 4096×2160 *Chimera* source. Saving took 0.08 s, three first frame requests took 0.49–0.83 s each, and a full media hash took 1.37 s on the local Mac. `vgit fsck` passed. |
+| Cloud merge and undo | The hosted job used both Netflix S3 source files and FFmpeg 6.1.1. The merged cut and the cut after undo each decoded to 324 frames. Undo restored the editor’s saved timeline with zero conflicts. [Release run](https://github.com/AasheeshLikePanner/vgit/actions/runs/48648686169) |
+
+```bash
+go test -race -count=1 ./...
+VGIT_FUZZ=100000 go test -count=1 ./timeline
+go test -count=10 -run '^TestConcurrentPushAndDelayedUpdate$' ./e2e
+```
+
+The cloud and large-file benchmark scripts require an empty scratch directory. Both refuse a nonempty directory and preserve its files.
+
+## Cloud review
+
+The latest public Chrome run scrubbed eight positions on a 56-second mixed-rate cut. Repeat visits took **31.5 ms median** and first visits took **10.11 s median**. Drag release took **5.83 s** to show the decoded destination frame. A cached target replaced an intentionally stalled request in **130 ms**. The test checks that scrub frames came from online media and that the video player decoded the drop point. [Browser run](https://github.com/AasheeshLikePanner/vgit/actions/runs/48648686444)
+
+The interactive demo uses prepared renders. The live review server reads source footage and renders new positions on demand. The public numbers describe a GitHub runner reading public S3 footage. [Demo](https://aasheeshlikepanner.github.io/vgit/) · [Reproduction instructions](CLOUD-TEST.md)
+
+## Editor fidelity
+
+I downloaded KDE’s published 4K project and its five media files. I opened the native project in Kdenlive, exported OTIO, saved and checked it out through vgit, reopened it in Kdenlive, and rendered the same 10-second range. The native and reopened renders both decoded to 300 frames. Six fades disappeared in Kdenlive’s OTIO export. The Shotcut render engine also decoded 300 frames from the same native project. Kdenlive and Shotcut share MLT, so this comparison covers those two builds of the same rendering framework. [KDE project archive](https://origin.files.kde.org/kdenlive/media-samples/performance-1.zip)
+
+Attaching Kdenlive’s reference render kept its appearance much closer in the vgit preview. On the selected range, at the same 960×540 comparison resolution, structural similarity to the reference was 0.936 after the interchange round trip and 0.981 using the attached render. A rendered attachment preserves the preview. Editable fades still require the original native project. The source audio was silent, so the sample cannot verify an audible mix. The Premiere XML tests cover interchange, clip enable flags, links and audio routing. Native Premiere fidelity still requires a licensed Premiere run.
+
+## What vgit contributes
+
+OpenTimelineIO supplies the interchange model. Kdenlive and Shotcut supply editing and rendering. vgit’s Go packages implement timeline-aware merging and recorded conflict choices, immutable history, guarded branch updates, and playable versions. The [repository’s first four commits](https://github.com/AasheeshLikePanner/vgit/commits/main/) trace that implementation through the timeline, store, adapter, repository and renderer. [OpenTimelineIO documentation](https://opentimelineio.readthedocs.io/en/latest/index.html)
+
+The repository documents prior work in [RESEARCH.md](RESEARCH.md). OpenTimelineIO-derived test samples have [their own attribution](otio/testdata/otio-samples/README.md). The repository currently lacks a root license, so its public source should be described as publicly viewable until the owner chooses reuse terms.
+
+## Remaining release work
+
+- Improve first-visit cloud scrubbing and repeat the browser benchmark on fresh media. The present cold timings are too slow for interactive review.
+- Verify editable native effects and an audible mix in an editor. A licensed Premiere project is needed for Premiere-specific fidelity.
+- Publish the standalone walkthrough. The live demo and original film credit scroll have shipped.

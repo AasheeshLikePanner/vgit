@@ -112,6 +112,8 @@ These numbers are from real runs of the `vgit` binary on an Apple-silicon laptop
 
 ## Tested
 
+See [verification results](VERIFICATION.md) for the current CLI race, large-media, cloud, and editor checks.
+
 - **Merge fuzzer:** 100,000 random three-way merges, checked for identity, idempotence, validity, determinism, no lost edits, preserved order, anchored sync, sync warnings against brute force, order-independence, and "every resolution leaves a valid timeline". (`VGIT_FUZZ=100000 go test ./timeline`)
 - **Crash safety:** 200 commits started and 129 killed with SIGKILL mid-write. Afterwards `vgit fsck` is clean, the history is intact, and stale temp files get swept.
 - **Races:** 20 agent processes apply from the same commit at once. Exactly 1 wins and 19 get exit 3 with "stale: main moved to … re-read it and retry". Nothing is lost. 20 processes registering new footage at once keep all 20 entries (before the fix, only 5 survived). `gc` looping during 40 commits loses nothing.

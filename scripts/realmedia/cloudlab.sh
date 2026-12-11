@@ -9,7 +9,11 @@ V=${VGIT:-vgit}; MK=$(cd "$(dirname "$0")" && pwd)/mkotio.py
 A=$BASE/Chimera_DCI4k2398p_HDR_P3PQ.mp4      # 2.5 GB, 23.976 fps
 B=$BASE/Chimera_DCI4k5994p_HDR_P3PQ.mp4      # 10.9 GB, 59.94 fps on a 23.976 timeline
 R=23.976
-rm -rf "$W"; mkdir -p "$W"; cd "$W"
+mkdir -p "$W"; cd "$W"
+if [[ -n "$(ls -A)" ]]; then
+  printf 'Use an empty work directory: %s\n' "$PWD" >&2
+  exit 1
+fi
 now() { python3 -c 'import time; print(time.time())'; }
 step() { local t0; t0=$(now); "$@"; printf '%-34s %6.2fs\n' "$LABEL" "$(python3 -c "print($(now)-$t0)")" | tee -a times.txt >&2; }
 frames() { ffprobe -v error -count_packets -select_streams v:0 -show_entries stream=nb_read_packets -of csv=p=0 "$1"; }
