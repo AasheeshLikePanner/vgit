@@ -9,6 +9,14 @@ on:
       - server/**
       - play/**
       - media/**
+      - timeline/**
+      - repo/**
+      - store/**
+      - otio/**
+      - xmeml/**
+      - cmd/vgit/**
+      - go.mod
+      - go.sum
 
 permissions:
   contents: read

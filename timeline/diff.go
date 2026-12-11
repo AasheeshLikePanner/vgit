@@ -10,7 +10,7 @@ import (
 
 // Change is one editorial operation between two timelines.
 type Change struct {
-	Kind  string          `json:"kind"` // insert delete trim_in trim_out move set anchor rename media_swap
+	Kind  string          `json:"kind"` // insert delete trim_in trim_out move set anchor rename media_swap meta
 	Item  ItemID          `json:"item"`
 	Name  string          `json:"name,omitempty"`
 	Field string          `json:"field,omitempty"`
@@ -184,6 +184,12 @@ func StorylineMoves(before, after []ItemID) map[ItemID]bool {
 // Diff lists the editorial operations that turn a into b, in timeline order.
 func Diff(a, b *Timeline) []Change {
 	var out []Change
+	before, after := metaCells(a), metaCells(b)
+	for _, field := range metaFields(before, after) {
+		if !bytes.Equal(before[field], after[field]) {
+			out = append(out, Change{Kind: "meta", Field: field, Old: before[field], New: after[field]})
+		}
+	}
 	sa, sb := a.Derive(), b.Derive()
 	moved := StorylineMoves(a.Storyline, b.Storyline)
 	for id, nb := range b.Items {
@@ -281,6 +287,31 @@ func (c Change) Describe() string {
 	switch c.Kind {
 	case "app_state":
 		return "changed editing app render settings"
+	case "meta":
+		switch c.Field {
+		case "name":
+			return "renamed the timeline"
+		case "rate":
+			return "changed the timeline frame rate"
+		}
+		if lane, ok := strings.CutPrefix(c.Field, "lane."); ok {
+			var old, new Lane
+			_ = json.Unmarshal(c.Old, &old)
+			_ = json.Unmarshal(c.New, &new)
+			switch {
+			case len(c.Old) == 0:
+				return fmt.Sprintf("added track %s", new.Name)
+			case len(c.New) == 0:
+				return fmt.Sprintf("removed track %s", old.Name)
+			case old.Name != new.Name:
+				return fmt.Sprintf("renamed track %s to %s", old.Name, new.Name)
+			case new.Name != "":
+				return fmt.Sprintf("changed settings on track %s", new.Name)
+			default:
+				return fmt.Sprintf("changed settings on track %s", lane)
+			}
+		}
+		return "changed timeline metadata"
 	case "insert":
 		return fmt.Sprintf("added %s at %.2fs", c.Name, c.At.Float())
 	case "delete":
@@ -346,8 +377,12 @@ func Summarize(cs []Change) string {
 	label := map[string]string{"insert": "added", "delete": "removed", "trim_in": "trimmed in", "trim_out": "trimmed out",
 		"move": "moved", "set": "changed", "rename": "renamed", "anchor": "re-anchored", "media_swap": "swapped media", "app_state": "changed app render state"}
 	var parts []string
-	for _, k := range []string{"insert", "delete", "trim_in", "trim_out", "move", "set", "rename", "anchor", "media_swap", "app_state"} {
+	for _, k := range []string{"insert", "delete", "trim_in", "trim_out", "move", "set", "rename", "anchor", "media_swap", "meta", "app_state"} {
 		if n := stats.Kinds[k]; n > 0 {
+			if k == "meta" {
+				parts = append(parts, fmt.Sprintf("changed %d timeline or track settings", n))
+				continue
+			}
 			parts = append(parts, fmt.Sprintf("%s %d", label[k], n))
 		}
 	}

@@ -488,9 +488,22 @@ func TestEditorAndAgentEndToEnd(t *testing.T) {
 	// 6. checkout writes the version for the app, and refuses to clobber
 	// unsaved work
 	s.vgit("checkout", "HEAD")
-	f, _ := os.OpenFile(cut, os.O_APPEND|os.O_WRONLY, 0)
-	f.WriteString(" ")
-	f.Close()
+	exported, err := os.ReadFile(cut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var unsaved map[string]json.RawMessage
+	if err := json.Unmarshal(exported, &unsaved); err != nil {
+		t.Fatal(err)
+	}
+	unsaved["name"] = json.RawMessage(`"Unsaved editorial title"`)
+	updated, err := json.Marshal(unsaved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cut, updated, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if out, err := s.try("checkout", "HEAD~3"); err == nil {
 		t.Fatal("clobbered unsaved work:", out)
 	}

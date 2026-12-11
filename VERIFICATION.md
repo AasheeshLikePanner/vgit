@@ -48,6 +48,8 @@ In `vgit serve`, open a proposal branch and use **What changed → Compare with 
 
 I verified this in Chrome on *Tears of Steel*. A proposal trimmed the dialogue and shortened the outgoing shot in separate saves. The editor independently renamed the opening. The previous-save view showed one trim, and the shared-cut view showed both trims and no rename. Chrome decoded both the 12-second original cut and the 7.54-second proposal. Branch tips matched before and after review. [Cardboard Hard Problem #10](https://www.cardboard.ai/hard-problems#version-control)
 
+Diff, merge, and conflict resolution now use the same timeline and track settings. A real OTIO save that changed only the sequence and picture track names previously produced an empty diff. The CLI now reports both changes, records the competing track rename as one conflict, and exports the chosen track name and incoming sequence name. The resulting repository passed `vgit fsck`. OTIO round trips preserve blank track names and keep unchanged tracks generated for interchange from becoming saved edits.
+
 A branch comparison shows what the proposal changed since the shared cut. The merge itself still determines which edits combine and which need a decision. Added and removed clips currently play on the side where they exist.
 
 ## Remaining release work

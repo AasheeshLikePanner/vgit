@@ -7,8 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
-	"strconv"
-	"strings"
 )
 
 // Conflict is stored as data inside the merge commit. The merged timeline
@@ -231,53 +229,14 @@ func Merge(base, ours, theirs *Timeline) *MergeResult {
 }
 
 func mergeMeta(m *merger, b, o, t, out *Timeline) {
-	pick := func(field string, vb, vo, vt []byte) []byte {
-		v, c := merge3(vb, vo, vt)
-		if c {
-			m.add("meta", "", field, vb, vo, vt)
+	base, ours, theirs := metaCells(b), metaCells(o), metaCells(t)
+	for _, field := range metaFields(base, ours, theirs) {
+		value, conflict := merge3(base[field], ours[field], theirs[field])
+		if conflict {
+			m.add("meta", "", field, base[field], ours[field], theirs[field])
 		}
-		return v
-	}
-	_ = json.Unmarshal(pick("name", Canon(b.Name), Canon(o.Name), Canon(t.Name)), &out.Name)
-	_ = json.Unmarshal(pick("rate", Canon(b.Rate), Canon(o.Rate), Canon(t.Rate)), &out.Rate)
-	keys := map[string]bool{}
-	for _, x := range []*Timeline{b, o, t} {
-		for k := range x.Extra {
-			keys[k] = true
-		}
-	}
-	for k := range keys {
-		v := pick("extra."+k, b.Extra[k], o.Extra[k], t.Extra[k])
-		if len(v) == 0 {
-			delete(out.Extra, k)
-		} else {
-			if out.Extra == nil {
-				out.Extra = map[string]json.RawMessage{}
-			}
-			out.Extra[k] = v
-		}
-	}
-	lanes := map[int]bool{}
-	for _, x := range []*Timeline{b, o, t} {
-		for k := range x.Lanes {
-			lanes[k] = true
-		}
-	}
-	lc := func(x *Timeline, k int) []byte {
-		if l, ok := x.Lanes[k]; ok {
-			return Canon(l)
-		}
-		return nil
-	}
-	for k := range lanes {
-		v := pick("lane."+strconv.Itoa(k), lc(b, k), lc(o, k), lc(t, k))
-		if len(v) == 0 {
-			delete(out.Lanes, k)
-			continue
-		}
-		var l Lane
-		_ = json.Unmarshal(v, &l)
-		out.Lanes[k] = l
+		// Every key and value above comes from metaCells on a saved timeline.
+		_ = out.setMeta(field, value)
 	}
 	for id, md := range o.Media {
 		c := *md
@@ -576,34 +535,7 @@ func (t *Timeline) resolve(c Conflict, choice string) error {
 		}
 		return setCell(it, c.Field, v)
 	case "meta":
-		switch {
-		case c.Field == "name":
-			return json.Unmarshal(v, &t.Name)
-		case c.Field == "rate":
-			return json.Unmarshal(v, &t.Rate)
-		case strings.HasPrefix(c.Field, "extra."):
-			k := strings.TrimPrefix(c.Field, "extra.")
-			if len(v) == 0 {
-				delete(t.Extra, k)
-			} else {
-				if t.Extra == nil {
-					t.Extra = map[string]json.RawMessage{}
-				}
-				t.Extra[k] = v
-			}
-		case strings.HasPrefix(c.Field, "lane."):
-			n, _ := strconv.Atoi(strings.TrimPrefix(c.Field, "lane."))
-			if len(v) == 0 {
-				delete(t.Lanes, n)
-			} else {
-				var l Lane
-				if err := json.Unmarshal(v, &l); err != nil {
-					return err
-				}
-				t.Lanes[n] = l
-			}
-		}
-		return nil
+		return t.setMeta(c.Field, v)
 	case "delete_vs_modify":
 		if string(v) == "null" {
 			delete(t.Items, c.Item) // reconcile detaches surviving children at their prior positions

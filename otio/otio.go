@@ -246,11 +246,12 @@ func parseRange(v any) (start, dur, rate tl.Rat, ok bool, err error) {
 type MediaFunc func(url string) tl.MediaID
 
 type vgitMeta struct {
-	ID     tl.ItemID                  `json:"id,omitempty"`
-	Anchor *tl.Anchor                 `json:"anchor,omitempty"`
-	Lane   *int                       `json:"lane,omitempty"`
-	Props  map[string]json.RawMessage `json:"props,omitempty"`
-	Rate   *tl.Rat                    `json:"rate,omitempty"`
+	ID               tl.ItemID                  `json:"id,omitempty"`
+	Anchor           *tl.Anchor                 `json:"anchor,omitempty"`
+	Lane             *int                       `json:"lane,omitempty"`
+	Props            map[string]json.RawMessage `json:"props,omitempty"`
+	Rate             *tl.Rat                    `json:"rate,omitempty"`
+	ImplicitLaneName string                     `json:"implicit_lane_name,omitempty"`
 }
 
 // piece is an imported element before ids are assigned.
@@ -381,10 +382,13 @@ func importTimeline(top imp, prev *tl.Timeline, mf MediaFunc) (*tl.Timeline, err
 		lane := lanes[ti]
 		extra := map[string]json.RawMessage{}
 		keepRest(tr, extra, "name", "kind", "children", "OTIO_SCHEMA", "metadata")
-		if md := stripVgit(tr.sub("metadata"), nil); md != nil {
+		var vm vgitMeta
+		if md := stripVgit(tr.sub("metadata"), &vm); md != nil {
 			extra["otio.metadata"] = rawv(md)
 		}
-		if _, ok := t.Lanes[lane]; !ok {
+		implicit := vm.ImplicitLaneName != "" && vm.Lane != nil && *vm.Lane == lane &&
+			vm.ImplicitLaneName == tr.str("name") && tr.str("kind") == defaultLaneKind(lane) && len(extra) == 0
+		if _, ok := t.Lanes[lane]; !ok && !implicit {
 			t.Lanes[lane] = tl.Lane{Name: tr.str("name"), Kind: tr.str("kind"), Extra: nilIfEmpty(extra)}
 		}
 		pos := tl.Rat{}
@@ -999,13 +1003,13 @@ func Export(t *tl.Timeline) ([]byte, error) {
 
 	var tracks []json.RawMessage
 	for _, lane := range order {
-		ln := t.Lanes[lane]
+		ln, saved := t.Lanes[lane]
 		if lane == 0 {
 			var kids []json.RawMessage
 			for _, id := range t.Storyline {
 				kids = append(kids, itemObj(t, t.Items[id]))
 			}
-			tracks = append(tracks, trackObj(ln, lane, 0, kids))
+			tracks = append(tracks, trackObj(ln, lane, 0, kids, !saved))
 			continue
 		}
 		ids := byLane[lane]
@@ -1051,12 +1055,12 @@ func Export(t *tl.Timeline) ([]byte, error) {
 			dst.end = s.End
 		}
 		if len(subs) == 0 {
-			if _, ok := t.Lanes[lane]; ok {
-				tracks = append(tracks, trackObj(ln, lane, 0, nil))
+			if saved {
+				tracks = append(tracks, trackObj(ln, lane, 0, nil, false))
 			}
 		}
 		for i, x := range subs {
-			tracks = append(tracks, trackObj(ln, lane, i, x.kids))
+			tracks = append(tracks, trackObj(ln, lane, i, x.kids, !saved))
 		}
 	}
 	if tracks == nil {
@@ -1158,25 +1162,33 @@ func restore(o obj, extra map[string]json.RawMessage) {
 	}
 }
 
-func trackObj(ln tl.Lane, lane, sub int, kids []json.RawMessage) json.RawMessage {
+func defaultLaneKind(lane int) string {
+	if lane < 0 {
+		return "Audio"
+	}
+	return "Video"
+}
+
+func trackObj(ln tl.Lane, lane, sub int, kids []json.RawMessage, implicit bool) json.RawMessage {
 	o := obj{}
 	restore(o, ln.Extra)
 	o["OTIO_SCHEMA"] = raw("Track.1")
 	name, kind := ln.Name, ln.Kind
 	if kind == "" {
-		kind = "Video"
-		if lane < 0 {
-			kind = "Audio"
-		}
+		kind = defaultLaneKind(lane)
 	}
-	if name == "" {
+	if implicit {
 		name = fmt.Sprintf("%c%d", kind[0], abs(lane)+boolInt(lane >= 0))
 	}
 	if sub > 0 {
 		name = fmt.Sprintf("%s (%d)", name, sub+1)
 	}
 	o["name"], o["kind"] = raw(name), raw(kind)
-	o["metadata"] = withVgit(o["metadata"], map[string]int{"lane": lane})
+	vm := vgitMeta{Lane: &lane}
+	if implicit {
+		vm.ImplicitLaneName = name
+	}
+	o["metadata"] = withVgit(o["metadata"], vm)
 	if kids == nil {
 		kids = []json.RawMessage{}
 	}
