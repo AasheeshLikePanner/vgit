@@ -27,7 +27,7 @@ if [[ ${VGIT_REQUIRE_RAW:-0} == 1 ]]; then
 fi
 "$vgit" serve -addr "$address" > server.log 2>&1 &
 server=$!
-trap 'kill "$server" 2>/dev/null || true' EXIT
+trap 'kill "$server" 2>/dev/null || true; if [[ ${VGIT_PROFILE_SCRUB:-0} == 1 ]]; then rg "\[DEBUG-r4k\]" server.log || true; fi' EXIT
 for _ in {1..50}; do
   if curl -fsS "http://$address/api/status" >/dev/null 2>&1; then break; fi
   sleep 0.1

@@ -2,6 +2,10 @@ name: Cloud browser scrubbing
 on:
   workflow_dispatch:
     inputs:
+      profile:
+        type: boolean
+        default: false
+        description: Profile one fresh-cache raw run
       baseline:
         type: string
         description: Optional full commit hash to compare on the same runner, using raw footage only
@@ -54,10 +58,14 @@ jobs:
         shell: bash
         env:
           VGIT_PREPARE_REVIEW: ${{ inputs.prepared && '1' || '0' }}
+          VGIT_PROFILE_SCRUB_INPUT: ${{ inputs.profile && '1' || '0' }}
           CLOUD_SCRUB_BASELINE: ${{ inputs.baseline }}
         run: |
           go build -o "$RUNNER_TEMP/vgit" ./cmd/vgit
           export PLAYWRIGHT_MODULE="$RUNNER_TEMP/browser/node_modules/playwright"
+          if [[ "$VGIT_PROFILE_SCRUB_INPUT" == 1 ]]; then
+            export VGIT_REQUIRE_RAW=1 VGIT_PROFILE_SCRUB=1
+          fi
           if [[ -z "$CLOUD_SCRUB_BASELINE" ]]; then
             VGIT="$RUNNER_TEMP/vgit" scripts/realmedia/cloudscrub.sh | tee -a "$GITHUB_STEP_SUMMARY"
             exit
