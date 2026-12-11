@@ -50,7 +50,19 @@ I verified this in Chrome on *Tears of Steel*. A proposal trimmed the dialogue a
 
 Diff, merge, and conflict resolution now use the same timeline and track settings. A real OTIO save that changed only the sequence and picture track names previously produced an empty diff. The CLI now reports both changes, records the competing track rename as one conflict, and exports the chosen track name and incoming sequence name. The resulting repository passed `vgit fsck`. OTIO round trips preserve blank track names and keep unchanged tracks generated for interchange from becoming saved edits.
 
-A branch comparison shows what the proposal changed since the shared cut. The merge itself still determines which edits combine and which need a decision. The browser does not yet show the resulting merged cut before updating the destination branch or bind that update to the two versions the reviewer saw. Added and removed clips currently play on the side where they exist.
+**Merge → Preview merge** opens the combined cut without moving either branch. It shows the edits that still need a choice and lets you play their alternatives. **Apply merge** checks both branch tips, the result and the playback manifest. Chrome rejected the preview after another CLI process changed either branch. A fresh preview applied both edits. The CLI also rejected a fast-forward preview after an attached render changed with both branch tips unchanged. A four-second *Tears of Steel* excerpt decoded to the same video and audio hashes before and after publishing.
+
+On the 7,000-clip 4K timeline, seven CLI runs took **144 ms median** to prepare the merge preview and **156 ms median** to apply the reviewed merge. The preview and applied timelines matched in every run, and the resulting repository passed `vgit fsck`.
+
+The CLI can save and apply the same review:
+
+```bash
+vgit merge proposal -preview -json > merge-preview.json
+vgit render "$(jq -r '.Commit' merge-preview.json)" -o preview.mp4
+vgit merge proposal -review merge-preview.json
+```
+
+Conflict choices are saved after applying the merge. Added and removed clips currently play on the side where they exist.
 
 ## Remaining release work
 

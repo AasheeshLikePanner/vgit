@@ -42,9 +42,11 @@ func (r *Repo) SetPolicy(policy Policy) error {
 }
 
 type integration struct {
-	candidate *store.Commit
-	base      store.Hash
-	agentRef  bool
+	candidate    *store.Commit
+	base         store.Hash
+	agentRef     bool
+	sourceBranch string
+	review       *MergeReview
 }
 
 // The caller holds the same lock that protects changes to refs, renders and
@@ -104,6 +106,30 @@ func (r *Repo) publishBranch(branch string, old, next store.Hash, inbound *integ
 		return err
 	}
 	defer unlock()
+	if inbound != nil && inbound.review != nil {
+		source, err := r.S.Ref("heads/" + inbound.sourceBranch)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		if source != inbound.review.Source {
+			return fmt.Errorf("the incoming branch changed since the merge preview: %w", store.ErrStale)
+		}
+		c, err := r.S.ReadCommit(next)
+		if err != nil {
+			return err
+		}
+		t, err := r.S.ReadTree(c.Tree)
+		if err != nil {
+			return err
+		}
+		pieces, err := r.PlayPieces(t, c)
+		if err != nil {
+			return err
+		}
+		if mergeResultKey(c) != inbound.review.Result || play.PieceFingerprint(pieces) != inbound.review.Playback {
+			return fmt.Errorf("the merged cut changed since the preview: %w", store.ErrStale)
+		}
+	}
 	if err := r.checkIntegration(branch, inbound, apply); err != nil {
 		return err
 	}

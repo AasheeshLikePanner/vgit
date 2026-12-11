@@ -816,6 +816,13 @@ func (s *Store) resolveBase(rev string) (Hash, error) {
 		}
 		return h, err
 	}
+	// Links and reviewed merges use full hashes to name immutable versions.
+	// A ref with the same spelling must not redirect an exact version.
+	if hexRe.MatchString(rev) && s.Has(Hash(rev)) {
+		if _, err := s.ReadCommit(Hash(rev)); err == nil {
+			return Hash(rev), nil
+		}
+	}
 	if CheckRefName("heads/"+rev) == nil {
 		if h, err := s.Ref("heads/" + rev); err == nil {
 			return h, nil

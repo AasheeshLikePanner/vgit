@@ -48,15 +48,23 @@ func readRenderManifest(path string) (map[string]play.AppPiece, error) {
 }
 
 func (r *Repo) inheritRenders(c *store.Commit, t *tl.Timeline, sources ...*store.Commit) error {
+	kept, err := r.inheritedRenders(c.RenderState(), t, sources...)
+	if err != nil || len(kept) == 0 {
+		return err
+	}
+	return r.S.WriteRenderManifest(c.Hash, tl.Canon(kept), true)
+}
+
+func (r *Repo) inheritedRenders(state string, t *tl.Timeline, sources ...*store.Commit) (map[string]play.AppPiece, error) {
 	kept := map[string]play.AppPiece{}
 	var pieces []*play.Piece
 	for _, source := range sources {
-		if source == nil || c.RenderState() != source.RenderState() {
+		if source == nil || state != source.RenderState() {
 			continue
 		}
 		m, err := r.readRenders(source)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if len(m) == 0 {
 			continue
@@ -74,10 +82,7 @@ func (r *Repo) inheritRenders(c *store.Commit, t *tl.Timeline, sources ...*store
 			}
 		}
 	}
-	if len(kept) == 0 {
-		return nil
-	}
-	return r.S.WriteRenderManifest(c.Hash, tl.Canon(kept), true)
+	return kept, nil
 }
 
 // PlayPieces cuts a version into pieces, using its own app renders.

@@ -22,7 +22,7 @@ function el(tag, props = {}, ...kids) {
 
 async function api(path, body, signal) {
   const r = await fetch(path, body === undefined ? { signal } : {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal,
   });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw Object.assign(new Error(j.error || r.statusText), { status: r.status });
@@ -685,6 +685,8 @@ async function loadLog(selectTip) {
 }
 
 async function pickCommit(h, frame, pinned = false) {
+  if (!pinned || state.mergePreview?.Commit !== h) state.mergePreview = null;
+  const merge = state.mergePreview;
   state.pinned = pinned;
   comparison++;
   state.focus = null;
@@ -692,23 +694,66 @@ async function pickCommit(h, frame, pinned = false) {
   state.commit = h;
   for (const li of $("#commits").children) li.setAttribute("aria-current", String(li.dataset.h === h));
   const c = state.log.find((x) => x.hash === h) || (await api(`/api/log?rev=${h}&n=1`))[0];
+  const baseline = merge?.review.destination || c.parents?.[0];
   const [tlj, diff] = await Promise.all([
     api(`/api/timeline?rev=${h}`),
-    c.parents?.length ? api(`/api/diff?a=${c.parents[0]}&b=${h}`) : null,
+    baseline ? api(`/api/diff?a=${baseline}&b=${h}`) : null,
   ]);
-  if (state.commit !== h) return;
+  if (state.commit !== h || state.mergePreview !== merge) return;
   state.reviewTimeline = state.tl = tlj;
   state.rate = rat(tlj.timeline.rate) || 24;
   state.changed = new Set((diff?.changes || []).map((x) => x.item));
-  $("#title").textContent = `${tlj.timeline.name || "Untitled"} — ${state.branch}`;
-  $("#subtitle").textContent = `${c.message} · ${short(h)}`;
+  $("#title").textContent = `${tlj.timeline.name || "Untitled"} — ${merge ? "Merge preview" : state.branch}`;
+  $("#subtitle").textContent = merge ? `${merge.from} → ${merge.into}` : `${c.message} · ${short(h)}`;
   $("#dur").textContent = `/ ${tc(tlj.duration)}`;
   layout();
   redraw();
-  renderDetail(c, tlj, diff);
+  const apply = merge ? renderMergePreview(merge, tlj) : null;
+  if (!merge) renderDetail(c, tlj, diff);
   tag("");
-  const at = frame === undefined ? video.currentTime || 0 : frame / state.rate;
-  await player.load(h, at).catch((e) => showMsg(`Playback: ${e.message}`));
+  const at = merge ? 0 : frame === undefined ? video.currentTime || 0 : frame / state.rate;
+  const loaded = await player.load(h, at).catch((e) => showMsg(`Playback: ${e.message}`));
+  if (apply && state.mergePreview === merge && loaded) apply.disabled = false;
+}
+
+function renderMergePreview(merge, timeline) {
+  const detail = $("#detail");
+  const conflicts = merge.Conflicts || [];
+  const keep = el("button", { type: "button", class: "primary", disabled: true, onclick: () => applyReviewedMerge(merge, keep) }, "Apply merge");
+  const back = el("button", { type: "button", class: "ghost", onclick: () => {
+    state.mergePreview = null;
+    if (merge.returnTo) pickCommit(merge.returnTo).catch((e) => showMsg(e.message));
+    else loadLog(true).catch((e) => showMsg(e.message));
+  } }, "Discard preview");
+  detail.replaceChildren(el("h3", {}, "Merge preview"),
+    el("p", { class: "muted" }, `${merge.from} → ${merge.into}`),
+    el("p", {}, conflicts.length ? `${conflicts.length} ${conflicts.length === 1 ? "edit needs" : "edits need"} a choice. The preview plays ${merge.into} in those spots.` : "Play the combined cut before applying it."),
+    el("div", { class: "acts" }, keep, back));
+  if (conflicts.length) detail.append(el("ul", { class: "conflicts" }, conflicts.map((c) => conflictRow(c, timeline.timeline.items, false, true))));
+  if (merge.Warnings?.length) detail.append(...syncWarnings(merge.Warnings, timeline.timeline.items));
+  return keep;
+}
+
+async function applyReviewedMerge(merge, button) {
+  if (state.mergePreview !== merge) return;
+  if (player.commit !== merge.Commit || player.fingerprint !== merge.review.playback) {
+    alertIn($("#detail"), "Open a fresh preview before applying this merge.");
+    return;
+  }
+  button.disabled = true;
+  try {
+    const result = await api("/api/merge", { from: merge.from, into: merge.into, review: merge.review });
+    state.mergePreview = null;
+    await pickBranch(merge.into);
+    state.sig = "";
+    await refresh();
+    showMsg(result.Conflicts?.length ? "Merge saved. Choose which edits to keep." : "Merge saved.");
+  } catch (err) {
+    if (state.mergePreview === merge) alertIn($("#detail"), err.message);
+    else showMsg(err.message);
+  } finally {
+    button.disabled = false;
+  }
 }
 
 function renderDetail(c, tlj, diff) {
@@ -737,15 +782,17 @@ function renderDetail(c, tlj, diff) {
         : "Decisions are made on the newest version of a branch."),
       el("ul", { class: "conflicts" }, c.conflicts.map((cf) => conflictRow(cf, items, tip))));
   }
-  if (c.warnings?.length) {
-    kids.push(el("div", { class: "section" }, "Sync warnings"), el("ul", { class: "changes" }, c.warnings.map((w) =>
-      el("li", {}, el("span", { class: "what warn" },
-        `${items[w.item]?.name || w.item} ${w.lost ? "lost what it was lined up with" : `drifted ${rat(w.drift).toFixed(2)}s`} (${w.side})`),
-        el("button", { type: "button", onclick: () => player.seek(rat(w.at)) }, "Go")))));
-  }
+  if (c.warnings?.length) kids.push(...syncWarnings(c.warnings, items));
 
   kids.push(changeSection(c, diff));
   d.replaceChildren(...kids);
+}
+
+function syncWarnings(warnings, items) {
+  return [el("div", { class: "section" }, "Sync warnings"), el("ul", { class: "changes" }, warnings.map((w) =>
+    el("li", {}, el("span", { class: "what warn" },
+      `${items[w.item]?.name || w.item} ${w.lost ? "lost what it was lined up with" : `drifted ${rat(w.drift).toFixed(2)}s`} (${w.side})`),
+      el("button", { type: "button", onclick: () => player.seek(rat(w.at)) }, "Go"))))];
 }
 
 function changeSection(commit, previous) {
@@ -862,11 +909,11 @@ const fmtVal = (raw) => {
   return s.length > 140 ? s.slice(0, 140) + "…" : s;
 };
 
-function conflictRow(cf, items, tip) {
+function conflictRow(cf, items, tip, preview = false) {
   const branch = state.branch, expect = state.commit;
   const name = items[cf.item]?.name || cf.item || "timeline";
   const what = {
-    same_cell: `both changed ${cf.field || "it"}`,
+    same_cell: { in: "two different starts", out: "two different endings" }[cf.field] || `both changed ${cf.field || "it"}`,
     delete_vs_modify: cf.field === "position"
       ? "one side deleted it, the other moved it"
       : "one side deleted it, the other changed it",
@@ -903,7 +950,7 @@ function conflictRow(cf, items, tip) {
       el("span", {}, "before both"), el("code", {}, fmtVal(cf.base))),
     el("div", { class: "acts" },
       compare,
-      act("ours", "Keep this branch's"), act("theirs", "Take merged-in"), act("base", "Use original")));
+      preview ? null : [act("ours", "Keep this branch's"), act("theirs", "Take merged-in"), act("base", "Use original")]));
 }
 
 // Show, don't list: play the disputed moment as it is with this branch's choice,
@@ -954,11 +1001,13 @@ function fillBranches(sel, pick) {
   sel.replaceChildren(...Object.keys(state.branches).sort().map((b) => el("option", { value: b, selected: b === pick }, b)));
 }
 
+let mergeRequest;
+$("#mergeDlg").addEventListener("close", () => mergeRequest?.abort());
 $("#mergeBtn").addEventListener("click", () => {
   const f = $("#mergeForm");
   const others = Object.keys(state.branches).filter((b) => b !== state.branch);
-  fillBranches(f.from, others[0]);
-  fillBranches(f.into, state.branch);
+  fillBranches(f.from, state.mergePreview?.from || others[0]);
+  fillBranches(f.into, state.mergePreview?.into || state.branch);
   f.querySelector(".err").hidden = true;
   $("#mergeDlg").showModal();
 });
@@ -968,19 +1017,35 @@ $("#mergeForm").addEventListener("submit", async (e) => {
   e.preventDefault(); // stay open until the server answers
   const f = e.target, err = f.querySelector(".err");
   if (f.from.value === f.into.value) { err.textContent = "Pick two different branches."; err.hidden = false; return; }
+  const from = f.from.value, into = f.into.value;
+  const returnTo = state.mergePreview?.returnTo || state.commit;
+  mergeRequest?.abort();
+  const request = new AbortController();
+  mergeRequest = request;
+  const controls = [f.from, f.into, e.submitter];
+  controls.forEach((control) => { control.disabled = true; });
+  err.hidden = true;
   try {
-    const res = await api("/api/merge", { from: f.from.value, into: f.into.value });
+    const res = await api("/api/merge/preview", { from, into }, request.signal);
+    if (request.signal.aborted || !$("#mergeDlg").open) return;
+    if (res.up_to_date) {
+      err.textContent = `${into} already has everything from ${from}.`;
+      err.hidden = false;
+      return;
+    }
     $("#mergeDlg").close();
-    state.branch = f.into.value;
-    state.sig = "";
-    await refresh();
-    await loadLog(true);
-    if (res.up_to_date) showMsg(`${f.into.value} already has everything from ${f.from.value}.`);
-    else if (res.Conflicts?.length) showMsg(`Merged with ${res.Conflicts.length} decision(s) to make — see below.`);
-    else showMsg(res.FastForward ? "Fast-forwarded." : "Merged cleanly.");
+    state.mergePreview = { ...res, from, into, returnTo };
+    await pickCommit(res.Commit, undefined, true);
   } catch (x) {
-    err.textContent = x.message;
-    err.hidden = false;
+    if ($("#mergeDlg").open && !request.signal.aborted) {
+      err.textContent = x.message;
+      err.hidden = false;
+    } else if (x.name !== "AbortError") showMsg(x.message);
+  } finally {
+    if (mergeRequest === request) {
+      mergeRequest = null;
+      controls.forEach((control) => { control.disabled = false; });
+    }
   }
 });
 

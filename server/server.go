@@ -56,6 +56,7 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("GET /api/waveform/{rev}", s.waveform)
 	m.HandleFunc("POST /api/apply", s.apply)
 	m.HandleFunc("POST /api/merge", s.merge)
+	m.HandleFunc("POST /api/merge/preview", s.merge)
 	m.HandleFunc("POST /api/resolve", s.resolve)
 	m.HandleFunc("POST /api/take", s.take)
 	m.HandleFunc("POST /api/undo", s.take)
@@ -424,11 +425,21 @@ func (s *Server) apply(w http.ResponseWriter, r *http.Request) {
 func (s *Server) merge(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		From, Into, Message string
+		Review              *repo.MergeReview
 	}
 	if !decode(w, r, &req) {
 		return
 	}
-	res, err := s.R.Merge(req.From, req.Into, req.Message)
+	var res any
+	var err error
+	switch {
+	case r.URL.Path == "/api/merge/preview":
+		res, err = s.R.PreviewMerge(req.From, req.Into)
+	case req.Review != nil:
+		res, err = s.R.MergeReviewed(req.From, req.Into, req.Message, *req.Review)
+	default:
+		res, err = s.R.Merge(req.From, req.Into, req.Message)
+	}
 	if errors.Is(err, repo.ErrUpToDate) {
 		send(w, map[string]any{"up_to_date": true})
 		return

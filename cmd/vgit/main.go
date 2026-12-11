@@ -57,6 +57,8 @@ Everything:
   vgit switch name [-c [from]]      change branch (-c creates it)
   vgit checkout rev [cut.otio] [-force]   write a version out for your editing app
   vgit merge rev [-m msg]           merge into the current branch
+  vgit merge branch -preview -json  prepare a playable merge for review
+  vgit merge branch -review file    apply a reviewed merge from its preview JSON
   vgit conflicts                    list what needs a decision
   vgit preview <id> <ours|theirs|base> [-o f.mp4]   render the disputed moment with that choice, without choosing
   vgit resolve <id|all> <ours|theirs|base>
@@ -515,13 +517,49 @@ func run(cmd string, args []string) error {
 		})
 	case "merge":
 		msg := fs.String("m", "", "message")
+		preview := fs.Bool("preview", false, "prepare a playable result without changing any branch")
+		reviewPath := fs.String("review", "", "JSON file from a merge preview to apply")
 		pos := parse(fs, args)
 		if len(pos) == 0 {
 			return errors.New("merge which branch?")
 		}
-		res, err := r.Merge(pos[0], "", *msg)
+		if *preview && *reviewPath != "" {
+			return errors.New("choose either -preview or -review")
+		}
+		var res *repo.MergeResult
+		var err error
+		if *preview {
+			var plan *repo.MergePreview
+			plan, err = r.PreviewMerge(pos[0], "")
+			if err == nil {
+				out(*asJSON, plan, func() {
+					fmt.Printf("preview %s: %s\n", plan.Commit, tl.Summarize(plan.Changes))
+					fmt.Printf("Open the preview with vgit render %s -o preview.mp4.\n", plan.Commit)
+					if n := len(plan.Conflicts); n > 0 {
+						fmt.Printf("Choices to make after applying the merge: %d\n", n)
+					}
+				})
+				return nil
+			}
+		} else if *reviewPath != "" {
+			b, readErr := os.ReadFile(*reviewPath)
+			if readErr != nil {
+				return readErr
+			}
+			var plan repo.MergePreview
+			if err := json.Unmarshal(b, &plan); err != nil {
+				return err
+			}
+			res, err = r.MergeReviewed(pos[0], "", *msg, plan.Review)
+		} else {
+			res, err = r.Merge(pos[0], "", *msg)
+		}
 		if errors.Is(err, repo.ErrUpToDate) {
-			fmt.Println("already up to date")
+			if *preview && *asJSON {
+				out(true, map[string]bool{"up_to_date": true}, nil)
+			} else {
+				fmt.Println("already up to date")
+			}
 			return nil
 		}
 		if err != nil {
