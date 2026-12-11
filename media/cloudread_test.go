@@ -35,13 +35,13 @@ func TestCloudCacheRejectsMisdirectedRange(t *testing.T) {
 		io.WriteString(w, "good")
 	}))
 	defer srv.Close()
-	reader := &cloudReader{dir: t.TempDir(), inflight: map[string]chan struct{}{}, slots: make(chan struct{}, 1)}
+	reader := newCloudReader(t.TempDir())
 	file := &cloudFile{url: srv.URL, key: "media", size: 4}
-	if got, err := reader.block(file, 0); err == nil {
+	if got, err := reader.block(nil, file, 0); err == nil {
 		t.Fatalf("misdirected response accepted: %q", got)
 	}
 	misdirect.Store(false)
-	if got, err := reader.block(file, 0); err != nil || string(got) != "good" {
+	if got, err := reader.block(nil, file, 0); err != nil || string(got) != "good" {
 		t.Fatalf("corrected response after failure: %q, %v", got, err)
 	}
 }

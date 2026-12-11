@@ -25,8 +25,9 @@ import (
 )
 
 const (
-	blockSize = 2 << 20
-	readAhead = 8 // blocks in flight per reader, and at most this many fetches at once
+	blockSize   = 2 << 20
+	readAhead   = 8
+	demandReads = 4 // keep capacity for seeks even when another reader is reading ahead
 )
 
 type cloudFile struct {
@@ -43,10 +44,18 @@ type cloudReader struct {
 	files    sync.Map // token -> *cloudFile
 	mu       sync.Mutex
 	inflight map[string]chan struct{}
-	slots    chan struct{}
+	demand   chan struct{}
+	ahead    chan struct{}
 }
 
 var cloudReaders sync.Map // cache dir -> *cloudReader
+
+func newCloudReader(dir string) *cloudReader {
+	return &cloudReader{
+		dir: dir, inflight: map[string]chan struct{}{},
+		demand: make(chan struct{}, demandReads), ahead: make(chan struct{}, readAhead),
+	}
+}
 
 // Readable is Locate for handing footage to ffmpeg: cloud footage comes back
 // as a local URL that reads through the block cache.
@@ -56,7 +65,7 @@ func (r *Registry) Readable(id tl.MediaID) (string, error) {
 		return p, err
 	}
 	dir := filepath.Join(filepath.Dir(r.path), "cache")
-	v, _ := cloudReaders.LoadOrStore(dir, &cloudReader{dir: dir, inflight: map[string]chan struct{}{}, slots: make(chan struct{}, readAhead)})
+	v, _ := cloudReaders.LoadOrStore(dir, newCloudReader(dir))
 	return v.(*cloudReader).serve(p, id, info)
 }
 
@@ -117,7 +126,7 @@ func (c *cloudReader) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		for k := b + 1; k <= min(b+int64(ahead), last); k++ {
 			c.prefetch(f, k)
 		}
-		data, err := c.block(f, b)
+		data, err := c.block(req.Context().Done(), f, b)
 		if err != nil {
 			if off == from {
 				http.Error(w, "source byte range unavailable", http.StatusBadGateway)
@@ -166,19 +175,32 @@ func byteRange(h string, size int64) (from, to int64, partial, ok bool) {
 }
 
 func (c *cloudReader) prefetch(f *cloudFile, i int64) {
-	p := filepath.Join(c.dir, fmt.Sprintf("cloud-%s-%d.blk", f.key, i))
-	c.mu.Lock()
-	_, busy := c.inflight[p]
-	c.mu.Unlock()
-	if _, err := os.Stat(p); err != nil && !busy {
-		go c.block(f, i)
+	p := c.blockPath(f, i)
+	if _, err := os.Stat(p); err == nil {
+		return
 	}
+	select {
+	case c.ahead <- struct{}{}:
+		go func() {
+			defer func() { <-c.ahead }()
+			_, _ = c.readBlock(nil, f, i, p, nil)
+		}()
+	default:
+		// Skip speculative reads under load. A later iteration can try again.
+	}
+}
+
+func (c *cloudReader) blockPath(f *cloudFile, i int64) string {
+	return filepath.Join(c.dir, fmt.Sprintf("cloud-%s-%d.blk", f.key, i))
 }
 
 // block returns block i of the file from the cache, fetching it once however
 // many readers want it.
-func (c *cloudReader) block(f *cloudFile, i int64) ([]byte, error) {
-	p := filepath.Join(c.dir, fmt.Sprintf("cloud-%s-%d.blk", f.key, i))
+func (c *cloudReader) block(cancel <-chan struct{}, f *cloudFile, i int64) ([]byte, error) {
+	return c.readBlock(cancel, f, i, c.blockPath(f, i), c.demand)
+}
+
+func (c *cloudReader) readBlock(cancel <-chan struct{}, f *cloudFile, i int64, p string, slots chan struct{}) ([]byte, error) {
 	for {
 		if b, err := os.ReadFile(p); err == nil {
 			return b, nil
@@ -186,7 +208,11 @@ func (c *cloudReader) block(f *cloudFile, i int64) ([]byte, error) {
 		c.mu.Lock()
 		if wait, busy := c.inflight[p]; busy {
 			c.mu.Unlock()
-			<-wait
+			select {
+			case <-wait:
+			case <-cancel:
+				return nil, fmt.Errorf("source read canceled")
+			}
 			if _, err := os.Stat(p); err != nil {
 				return nil, fmt.Errorf("fetching %s block %d failed", f.url, i)
 			}
@@ -195,10 +221,15 @@ func (c *cloudReader) block(f *cloudFile, i int64) ([]byte, error) {
 		done := make(chan struct{})
 		c.inflight[p] = done
 		c.mu.Unlock()
-		c.slots <- struct{}{}
+		if slots != nil {
+			// The owning read finishes the fetch for other waiters once admitted.
+			slots <- struct{}{}
+		}
 		n := min(int64(blockSize), f.size-i*blockSize)
 		b, err := rangeGet(f.url, i*blockSize, n, remoteInfo{Size: f.size, Tag: f.tag})
-		<-c.slots
+		if slots != nil {
+			<-slots
+		}
 		if err == nil {
 			err = writeFileAtomic(p, b)
 		}

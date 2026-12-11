@@ -58,10 +58,8 @@ async function bench() {
           ? page.waitForResponse(r => isFrame(r) && Math.abs(Number(new URL(r.url()).searchParams.get("t")) - target) < 0.14,
             { timeout: 30000 })
           : null;
-        await page.mouse.move(x, y);
-        const sample = await displayed(target);
-        if (response) {
-          const r = await response;
+        const [sample, r] = await Promise.all([page.mouse.move(x, y).then(() => displayed(target)), response]);
+        if (r) {
           assert.equal(r.status(), 200);
           assert.equal(r.headers()["x-vgit-playback-incomplete"], undefined, "offline slate");
           if (process.env.VGIT_PREPARE_REVIEW === "1") {
@@ -81,41 +79,50 @@ async function bench() {
       const times = results.filter(row => row.phase === phase).map(row => row.ms).sort((a, b) => a - b);
       return `${phase}: median ${(times[3] + times[4]) / 2} ms, max ${times.at(-1)} ms (${times.length} targets)`;
     }
-    // Hold one obsolete request long enough to distinguish cancellation from
-    // waiting for it. The replacement is a real frame warmed by the first pass.
+    // Start an unvisited request against the 4K source, then jump to one of
+    // the frames warmed by the first pass.
     const slowX = xAt(0.57);
     const slowTarget = (slowX - rect.x) / rect.width * timeline.duration;
-    let intercepted;
-    const stalled = new Promise(resolve => { intercepted = resolve; });
-    await page.route("**/api/frame/**", async route => {
-      const time = Number(new URL(route.request().url()).searchParams.get("t"));
-      if (Math.abs(time - slowTarget) < 0.14) {
-        intercepted();
-        await new Promise(resolve => setTimeout(resolve, 1600));
-      }
-      await route.continue().catch(() => {}); // cancellation can close the route
-    });
-    await page.mouse.move(slowX, y);
-    await Promise.race([stalled, page.waitForTimeout(5000).then(() => { throw new Error("No scrub request to stall"); })]);
+    await Promise.all([
+      page.waitForRequest(request => {
+        const url = new URL(request.url());
+        return url.pathname === `/api/frame/${timeline.commit}` && Math.abs(Number(url.searchParams.get("t")) - slowTarget) < 0.14;
+      }, { timeout: 5000 }),
+      page.mouse.move(slowX, y),
+    ]);
     const hotX = xAt(targets[1]);
     await page.mouse.move(hotX, y);
     const replacement = await displayed((hotX - rect.x) / rect.width * timeline.duration);
     assert(replacement.ms < 900, `Latest frame waited on obsolete work: ${replacement.ms} ms`);
-    console.log(`warm target replaced a stalled request in ${replacement.ms} ms`);
+    console.log(`warm target replaced an unvisited request in ${replacement.ms} ms`);
     console.log(summary("cold"));
     console.log(summary("repeat"));
     await page.mouse.down();
-    const drop = xAt(targets[3]);
+    const drop = xAt(0.425); // a piece outside the warm-up positions
     await page.mouse.move(drop, y, { steps: 8 });
     const released = performance.now();
     await page.mouse.up();
     const dropTime = (drop - rect.x) / rect.width * timeline.duration;
-    await page.waitForFunction(target => {
+    const landing = await page.evaluate(async ({ target, duration }) => {
+      const image = document.querySelector("#scrub");
       const video = document.querySelector("#video");
-      return video.paused && !video.seeking && video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA &&
-        Math.abs(video.currentTime - target) < 0.14 && document.querySelector("#scrub").hidden;
-    }, dropTime, { timeout: 30000 });
-    console.log(`drag release at ${dropTime.toFixed(3)}s → decoded player frame in ${Math.round(performance.now() - released)} ms`);
+      const start = performance.now();
+      let exactStill;
+      while (performance.now() < start + 30000) {
+        const time = image.dataset.frame ? Number(new URL(image.dataset.frame, location.href).searchParams.get("t")) : NaN;
+        if (exactStill === undefined && !image.hidden && image.complete && image.naturalWidth > 0 &&
+            Math.abs(time - target) < duration / 400) exactStill = performance.now() - start;
+        if (video.paused && !video.seeking && video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA &&
+            Math.abs(video.currentTime - target) < 0.14 && image.hidden) {
+          return { exactStill, player: performance.now() - start };
+        }
+        await new Promise(requestAnimationFrame);
+      }
+      throw new Error(`No decoded player frame near ${target}s after release`);
+    }, { target: dropTime, duration: timeline.duration });
+    const elapsed = Math.round(performance.now() - released);
+    const firstPicture = Math.round(Math.max(0, elapsed - landing.player) + (landing.exactStill ?? landing.player));
+    console.log(`drag release at ${dropTime.toFixed(3)}s → exact picture in ${firstPicture} ms, decoded player frame in ${elapsed} ms`);
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();

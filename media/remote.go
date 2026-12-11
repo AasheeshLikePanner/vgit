@@ -27,7 +27,14 @@ func IsURL(u string) bool {
 	return strings.HasPrefix(l, "https://") || strings.HasPrefix(l, "http://")
 }
 
-var httpc = &http.Client{Timeout: 2 * time.Minute}
+var httpc = newRemoteClient()
+
+func newRemoteClient() *http.Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	// Parallel range reads should reuse their connections across seeks, too.
+	transport.MaxIdleConnsPerHost = readAhead
+	return &http.Client{Timeout: 2 * time.Minute, Transport: transport}
+}
 
 type remoteInfo struct {
 	Size int64

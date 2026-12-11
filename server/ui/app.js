@@ -152,6 +152,10 @@ class Player {
     if (!this.sb) return false;
     const at = Math.max(0, Math.min(t, this.duration - 0.001));
     const moving = Math.abs(this.v.currentTime - at) >= 0.0001;
+    const destination = this.index(at);
+    if (this.pieceRequest && this.pieceRequest.index !== destination && !this.have.has(destination)) {
+      this.pieceRequest.controller.abort();
+    }
     if (moving) this.v.currentTime = at;
     this.pump();
     return moving || this.v.seeking;
@@ -180,12 +184,26 @@ class Player {
         const i0 = this.index(this.v.currentTime);
         for (let i = i0; i < Math.min(i0 + 3, this.pieces.length); i++) {
           if (this.have.has(i)) continue;
-          const r = await fetch(`/api/play/${this.commit}/${i}.mp4?h=${this.pieces[i].hash || ""}`, { signal });
-          if (!r.ok) {
-            const message = (await r.json().catch(() => ({}))).error || `piece ${i}: ${r.status}`;
-            throw Object.assign(new Error(message), { status: r.status });
+          const controller = new AbortController();
+          const request = { controller, index: i };
+          this.pieceRequest = request;
+          let buf, r;
+          try {
+            r = await fetch(`/api/play/${this.commit}/${i}.mp4?h=${this.pieces[i].hash || ""}`, {
+              signal: AbortSignal.any([signal, controller.signal]),
+            });
+            if (!r.ok) {
+              const message = (await r.json().catch(() => ({}))).error || `piece ${i}: ${r.status}`;
+              throw Object.assign(new Error(message), { status: r.status });
+            }
+            buf = await r.arrayBuffer();
+          } catch (error) {
+            if (!controller.signal.aborted || signal.aborted) throw error;
+            this.again = true;
+            break;
+          } finally {
+            if (this.pieceRequest === request) this.pieceRequest = null;
           }
-          const buf = await r.arrayBuffer();
           if (gen !== this.gen) return;
           this.incomplete ||= r.headers.has("X-Vgit-Playback-Incomplete");
           await this.append(i, buf, signal);
@@ -587,21 +605,21 @@ let scrubSeek;
 function finishScrubSeek() {
   scrubSeek?.abort();
   scrubSeek = null;
+  stopScrub();
   scrubImage.hidden = true;
   runJobs();
 }
 strip.addEventListener("pointerup", (e) => {
   dragging = false;
-  stopScrub();
   scrubSeek?.abort();
-  if (player.seek(timeAt(e))) {
-    scrubSeek = new AbortController();
-    for (const event of ["seeked", "emptied", "error", "pieceerror"]) {
-      video.addEventListener(event, finishScrubSeek, { signal: scrubSeek.signal });
-    }
-  } else {
-    finishScrubSeek();
+  scrubSeek = new AbortController();
+  for (const event of ["seeked", "emptied", "error", "pieceerror"]) {
+    video.addEventListener(event, finishScrubSeek, { signal: scrubSeek.signal });
   }
+  const destination = timeAt(e);
+  // Keep the exact scrub image loading while the playable piece catches up.
+  preview(destination);
+  if (!player.seek(destination)) finishScrubSeek();
 });
 strip.addEventListener("pointercancel", () => {
   dragging = false;
