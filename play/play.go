@@ -626,6 +626,9 @@ func (r *Renderer) args(p *Piece, out string, frameOnly, indexedSeek bool, probe
 					// The MP4 sample table already describes the stream and keyframes.
 					// Avoid reading packets at the head of a remote file before seeking.
 					a = append(a, "-nofind_stream_info")
+					if decoder := os.Getenv("VGIT_EXPERIMENT_H264_DECODER"); decoder != "" {
+						a = append(a, "-c:v", decoder)
+					}
 				}
 				a = append(a, "-ss", fmt.Sprintf("%.6f", math.Max(0, src-sc.Off)), "-t", fmt.Sprintf("%.6f", needDur), "-i", path)
 			}
@@ -945,13 +948,17 @@ func (r *Renderer) FrameInWithStatus(ctx context.Context, ps []*Piece, rate tl.R
 	run := func(args []string) error {
 		out.Reset()
 		stderr.Reset()
-		cmd := exec.CommandContext(ctx, "ffmpeg", args...)
+		bin := "ffmpeg"
+		if alternate := os.Getenv("VGIT_EXPERIMENT_H264_FFMPEG"); alternate != "" && slices.Contains(args, "-nofind_stream_info") {
+			bin = alternate
+		}
+		cmd := exec.CommandContext(ctx, bin, args...)
 		debugCmd(cmd)
 		cmd.Stdout, cmd.Stderr = &out, &stderr
 		return cmd.Run()
 	}
 	err = run(args)
-	if err != nil && ctx.Err() == nil && slices.Contains(args, "-nofind_stream_info") {
+	if err != nil && ctx.Err() == nil && slices.Contains(args, "-nofind_stream_info") && os.Getenv("VGIT_EXPERIMENT_H264_FFMPEG") == "" && os.Getenv("VGIT_EXPERIMENT_H264_DECODER") == "" {
 		// A damaged or unusually authored file may still need packet probing.
 		args, missing = r.args(pc, "-", true, false, probes)
 		err = run(args)
