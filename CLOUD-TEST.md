@@ -135,6 +135,27 @@ regression test before it reads from S3 and checks both decoded frame counts.
 
 ## Scrubbing in Chrome
 
+The workflow’s `baseline` input runs an A/B comparison on one runner with the same Chrome and FFmpeg builds. It creates a new repository and Chrome profile for each trial, removes media and playback caches after import, and runs before, after, after, before. The browser rejects any sampled frame served from a prepared playback piece. The job compares SHA-256 hashes for all eight sampled JPEGs across all four trials.
+
+```bash
+gh workflow run cloud-scrub.yml -f baseline=241da4d6c5cc519a3fbb7729b938cf8f0172bd5e
+```
+
+The controlled run compared `241da4d` with `104a8d7`. Both versions read the original Netflix S3 files. First-visit and repeat medians pool the 16 measurements from two trials for each version. Drag release is measured once per trial after the hover passes. [Raw S3 A/B run](https://github.com/AasheeshLikePanner/vgit/actions/runs/48857342084)
+
+| Measurement | Before | After |
+| --- | ---: | ---: |
+| First visits, median | 2.623 s | 2.367 s |
+| First visits, slowest | 6.482 s | 4.034 s |
+| First position after opening the cut, both trials | 6.482 s / 5.940 s | 2.867 s / 2.817 s |
+| Repeat visits, median | 17 ms | 17 ms |
+| Exact still after drag release, both trials | 1.004 s / 0.947 s | 0.972 s / 0.988 s |
+| Playable frame after drag release, both trials | 3.873 s / 3.851 s | 3.824 s / 3.839 s |
+
+vgit defers speculative playback and filmstrip work while the user scrubs, starts distinct byte-range reads concurrently, and overlaps reads of an MP4’s header and tail index. The eight JPEGs matched byte for byte in both versions and both trials. Fresh seeks on long-GOP originals still take seconds. The source for the first position contains about 27 MiB of encoded video packets between the preceding keyframe and the target.
+
+### Earlier browser measurements
+
 Chrome scrubbed eight positions on a 56-second mixed-rate cut from the original S3 files. It timed pointer movement to a decoded 960 px preview. It also released a drag at a new position and timed the first exact picture and the decoded playback frame separately.
 
 | Setup | First frame visit, median | Exact picture after release | Playable frame after release |
