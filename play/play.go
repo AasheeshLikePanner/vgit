@@ -571,7 +571,7 @@ func (r *Renderer) source(id tl.MediaID, video bool, at, dur float64) source {
 func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }
 
 // args builds the ffmpeg command and identifies any substituted or muted inputs.
-func (r *Renderer) args(p *Piece, out string, frameOnly, indexedSeek bool, probes map[tl.MediaID]*media.Probe) ([]string, string) {
+func (r *Renderer) args(p *Piece, out string, frameOnly, indexedSeek bool, probes map[tl.MediaID]*media.Probe) ([]string, string, *h264Seek) {
 	rate := fmt.Sprintf("%d/%d", p.Rate.N, p.Rate.D)
 	d := secs(p.Dur)
 	// The black ground, the silence and offline slates are made inside the
@@ -584,6 +584,7 @@ func (r *Renderer) args(p *Piece, out string, frameOnly, indexedSeek bool, probe
 	vlast := "[bg]"
 	var audio []string
 	var missing strings.Builder
+	var seek *h264Seek
 	if !frameOnly {
 		fg = append(fg, fmt.Sprintf("anullsrc=r=48000:cl=stereo:d=%s[sil]", d))
 		audio = append(audio, "[sil]")
@@ -621,16 +622,23 @@ func (r *Renderer) args(p *Piece, out string, frameOnly, indexedSeek bool, probe
 				if h := holdFor(l, pr); h > 0 && pr.Duration-src < 0.1 {
 					src = math.Max(0, pr.Duration-0.1) // past the last frame: start from it so there is one to hold
 				}
+				start := fmt.Sprintf("%.6f", math.Max(0, src-sc.Off))
 				if indexedSeek && pr != nil && pr.VCodec == "h264" && media.IsURL(path) &&
 					strings.EqualFold(filepath.Ext(path), ".mp4") {
 					// The MP4 sample table already describes the stream and keyframes.
 					// Avoid reading packets at the head of a remote file before seeking.
-					a = append(a, "-nofind_stream_info")
-					if decoder := os.Getenv("VGIT_EXPERIMENT_H264_DECODER"); decoder != "" {
-						a = append(a, "-c:v", decoder)
+					if len(p.Layers) == 1 && l.Speed == 0 && !l.Freeze && l.At.IsZero() && holdFor(l, pr) == 0 &&
+						pr.Width >= 3840 && pr.Field == "progressive" && pr.PixFmt == "yuv420p" && pr.Rotation == 0 &&
+						(pr.ColorRange == "tv" || pr.ColorRange == "unknown" || pr.ColorRange == "") &&
+						(pr.SAR == 0 || pr.SAR == 1) && !pr.Rate.IsZero() {
+						seek = &h264Seek{path: path, at: start, firstArg: len(a), probe: pr}
 					}
+					a = append(a, "-nofind_stream_info")
 				}
-				a = append(a, "-ss", fmt.Sprintf("%.6f", math.Max(0, src-sc.Off)), "-t", fmt.Sprintf("%.6f", needDur), "-i", path)
+				a = append(a, "-ss", start, "-t", fmt.Sprintf("%.6f", needDur), "-i", path)
+				if seek != nil {
+					seek.lastArg = len(a)
+				}
 			}
 			fmtOut := "format=yuv420p"
 			norm := ""
@@ -719,22 +727,22 @@ func (r *Renderer) args(p *Piece, out string, frameOnly, indexedSeek bool, probe
 	}
 	a = append(a, "-filter_complex", strings.Join(fg, ";"), "-map", "[vout]")
 	if frameOnly {
-		return append(a, "-frames:v", "1", "-q:v", "4", "-f", "mjpeg", out), missing.String()
+		return append(a, "-frames:v", "1", "-q:v", "4", "-f", "mjpeg", out), missing.String(), seek
 	}
 	a = append(a, "-map", "[aout]", "-t", d,
 		"-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-crf", "26", "-g", "250",
 		"-profile:v", "high", "-level", "4.1", "-ar", "48000")
 	if strings.Contains(filepath.Base(out), ".mov") {
 		// The export joins PCM before encoding AAC once for the whole cut.
-		return append(a, "-c:a", "pcm_s16le", "-f", "mov", out), missing.String()
+		return append(a, "-c:a", "pcm_s16le", "-f", "mov", out), missing.String(), nil
 	}
 	a = append(a, "-c:a", "aac", "-b:a", "128k")
 	if strings.Contains(filepath.Base(out), ".mp4") {
 		// fragmented MP4 for browsers (Media Source Extensions); times start at
 		// 0 and the player places each piece at its start
-		return append(a, "-movflags", "frag_keyframe+empty_moov+default_base_moof", "-f", "mp4", out), missing.String()
+		return append(a, "-movflags", "frag_keyframe+empty_moov+default_base_moof", "-f", "mp4", out), missing.String(), nil
 	}
-	return append(a, "-output_ts_offset", secs(p.Start), "-muxdelay", "0", "-muxpreload", "0", "-f", "mpegts", out), missing.String()
+	return append(a, "-output_ts_offset", secs(p.Start), "-muxdelay", "0", "-muxpreload", "0", "-f", "mpegts", out), missing.String(), nil
 }
 
 // probes finds which streams each media in the piece has (cached in the
@@ -829,7 +837,7 @@ func (r *Renderer) run(ctx context.Context, p *Piece, out string) (string, error
 	if err != nil {
 		return "", err
 	}
-	args, missing := r.args(p, tmp, false, false, probes)
+	args, missing, _ := r.args(p, tmp, false, false, probes)
 	if missing != "" {
 		// A partial render never occupies the key for the full piece. Resolve
 		// sources again on the next request so it recovers when they return.
@@ -944,23 +952,23 @@ func (r *Renderer) FrameInWithStatus(ctx context.Context, ps []*Piece, rate tl.R
 	if err != nil {
 		return nil, false, err
 	}
-	args, missing := r.args(pc, "-", true, true, probes)
+	args, missing, seek := r.args(pc, "-", true, true, probes)
+	if image := videoToolboxFrame(ctx, args, seek); len(image) != 0 {
+		cacheFrame(cache, image)
+		return image, true, nil
+	}
 	run := func(args []string) error {
 		out.Reset()
 		stderr.Reset()
-		bin := "ffmpeg"
-		if alternate := os.Getenv("VGIT_EXPERIMENT_H264_FFMPEG"); alternate != "" && slices.Contains(args, "-nofind_stream_info") {
-			bin = alternate
-		}
-		cmd := exec.CommandContext(ctx, bin, args...)
+		cmd := exec.CommandContext(ctx, "ffmpeg", args...)
 		debugCmd(cmd)
 		cmd.Stdout, cmd.Stderr = &out, &stderr
 		return cmd.Run()
 	}
 	err = run(args)
-	if err != nil && ctx.Err() == nil && slices.Contains(args, "-nofind_stream_info") && os.Getenv("VGIT_EXPERIMENT_H264_FFMPEG") == "" && os.Getenv("VGIT_EXPERIMENT_H264_DECODER") == "" {
+	if err != nil && ctx.Err() == nil && slices.Contains(args, "-nofind_stream_info") {
 		// A damaged or unusually authored file may still need packet probing.
-		args, missing = r.args(pc, "-", true, false, probes)
+		args, missing, _ = r.args(pc, "-", true, false, probes)
 		err = run(args)
 	}
 	if err != nil {

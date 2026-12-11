@@ -2,11 +2,10 @@ name: Cloud browser scrubbing
 on:
   workflow_dispatch:
     inputs:
-      decoder:
-        type: choice
-        options: [standard, new-native, openh264]
-        default: standard
-        description: Alternate H.264 frame decoder for a raw A/B comparison
+      videotoolbox:
+        type: boolean
+        default: false
+        description: Compare hardware and software decoding on a macOS runner
       baseline:
         type: string
         description: Optional full commit hash to compare on the same runner, using raw footage only
@@ -36,7 +35,7 @@ permissions:
 
 jobs:
   scrub:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ inputs.videotoolbox && 'macos-15' || 'ubuntu-24.04' }}
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
@@ -46,8 +45,19 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Install browser driver and FFmpeg
+        shell: bash
         run: |
           npm install --prefix "$RUNNER_TEMP/browser" --no-save playwright@1.56.1
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            if ! command -v pkg-config >/dev/null || ! pkg-config --exists libavformat libavcodec libavutil; then
+              brew install ffmpeg pkg-config
+            fi
+            mkdir -p "$RUNNER_TEMP/hardware-decoder"
+            bash scripts/native/build-h264-frame.sh "$RUNNER_TEMP/hardware-decoder/vgit-h264-frame"
+            '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' --version
+            ffmpeg -version | sed -n '1p'
+            exit
+          fi
           apt_opts=(-o Acquire::Retries=1 -o Acquire::http::Timeout=20)
           if ! sudo apt-get "${apt_opts[@]}" install -y --no-install-recommends ffmpeg; then
             sudo apt-get "${apt_opts[@]}" update -qq
@@ -60,49 +70,32 @@ jobs:
         env:
           VGIT_PREPARE_REVIEW: ${{ inputs.prepared && '1' || '0' }}
           CLOUD_SCRUB_BASELINE: ${{ inputs.baseline }}
-          DECODER_TRIAL: ${{ inputs.decoder }}
         run: |
           go build -o "$RUNNER_TEMP/vgit" ./cmd/vgit
           export PLAYWRIGHT_MODULE="$RUNNER_TEMP/browser/node_modules/playwright"
-          if [[ -z "$CLOUD_SCRUB_BASELINE" ]]; then
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            ln -s "$RUNNER_TEMP/vgit" "$RUNNER_TEMP/baseline"
+            export PATH="$RUNNER_TEMP/hardware-decoder:$PATH" VGIT_DEBUG=1
+            [[ "$VGIT_PREPARE_REVIEW" == 0 ]]
+          elif [[ -z "$CLOUD_SCRUB_BASELINE" ]]; then
             VGIT="$RUNNER_TEMP/vgit" scripts/realmedia/cloudscrub.sh | tee -a "$GITHUB_STEP_SUMMARY"
             exit
+          else
+            [[ "$CLOUD_SCRUB_BASELINE" =~ ^[0-9a-f]{40}$ && "$VGIT_PREPARE_REVIEW" == 0 ]]
+            git worktree add --detach "$RUNNER_TEMP/vgit-baseline" "$CLOUD_SCRUB_BASELINE"
+            (cd "$RUNNER_TEMP/vgit-baseline" && go build -o "$RUNNER_TEMP/baseline" ./cmd/vgit)
           fi
-          [[ "$CLOUD_SCRUB_BASELINE" =~ ^[0-9a-f]{40}$ && "$VGIT_PREPARE_REVIEW" == 0 ]]
-          git worktree add --detach "$RUNNER_TEMP/vgit-baseline" "$CLOUD_SCRUB_BASELINE"
-          (cd "$RUNNER_TEMP/vgit-baseline" && go build -o "$RUNNER_TEMP/baseline" ./cmd/vgit)
           export VGIT_REQUIRE_RAW=1
-          alternate=""
-          case "$DECODER_TRIAL" in
-            new-native|openh264)
-              archive=ffmpeg-n9.1-34-g0cad0744d7-linux64-gpl-9.1.tar.xz
-              cd "$RUNNER_TEMP"
-              curl -fsSLO --retry 2 "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-11-12-45/$archive"
-              printf '%s  %s\n' 81c1b1b03e15c8e5130a679a0d466069c0003b4108552790b5b9308ed3eac6c9 "$archive" | sha256sum -c
-              tar xf "$archive" --wildcards '*/bin/ffmpeg'
-              alternate="$RUNNER_TEMP/${archive%.tar.xz}/bin/ffmpeg"
-              "$alternate" -version | sed -n '1p'
-              cd "$GITHUB_WORKSPACE"
-              ;;
-          esac
-          if [[ "$DECODER_TRIAL" == openh264 ]]; then
-            "$alternate" -decoders | grep -F libopenh264
-          fi
           run_scrub() {
             printf '\n### %s\n\n' "$1" | tee -a "$GITHUB_STEP_SUMMARY"
-            local binary="" decoder="" vgit="$RUNNER_TEMP/$2"
-            if [[ "$2" == vgit ]]; then
-              binary="$alternate"
-              if [[ "$DECODER_TRIAL" == openh264 ]]; then decoder=libopenh264; fi
-            elif [[ "$DECODER_TRIAL" == openh264 ]]; then
-              # Keep rendering and encoding identical when comparing two
-              # decoders in the same ffmpeg build.
-              binary="$alternate"
-              vgit="$RUNNER_TEMP/vgit"
-            fi
-            VGIT="$vgit" VGIT_EXPERIMENT_H264_FFMPEG="$binary" VGIT_EXPERIMENT_H264_DECODER="$decoder" scripts/realmedia/cloudscrub.sh | tee "$RUNNER_TEMP/$1.txt" -a "$GITHUB_STEP_SUMMARY"
+            local toolbox=off
+            if [[ "$RUNNER_OS" == macOS && "$2" == vgit ]]; then toolbox=on; fi
+            VGIT_VIDEO_TOOLBOX="$toolbox" VGIT="$RUNNER_TEMP/$2" scripts/realmedia/cloudscrub.sh | tee "$RUNNER_TEMP/$1.txt" -a "$GITHUB_STEP_SUMMARY"
             grep '^frame-sha256 ' "$RUNNER_TEMP/$1.txt" > "$RUNNER_TEMP/$1.sha256"
             [[ $(wc -l < "$RUNNER_TEMP/$1.sha256") == 8 ]]
+            if [[ "$toolbox" == on ]]; then
+              grep -q 'VideoToolbox decoded source frame at 186\.' "$RUNNER_TEMP/$1.txt"
+            fi
           }
           run_scrub before-1 baseline
           run_scrub after-1 vgit
