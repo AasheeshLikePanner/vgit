@@ -530,18 +530,23 @@ func (r *Renderer) source(id tl.MediaID, video bool, at, dur float64) source {
 		return source{Path: src, Still: still, OK: true}
 	}
 	if e.Windowed() {
-		if dur <= media.MaxWinClip && at >= 0 && at < e.Probe.Duration {
-			k := media.Window(at)
-			if p := r.Proxies.WinPath(id, k, video); fileExists(p) {
-				return source{p, media.WindowStart(k, e.Probe), false, true, true}
-			}
-			if r.Background {
-				go tl.Safe(func() error { return r.Proxies.EnsureWindow(context.Background(), id, k) })
+		var window int64
+		canProxy := dur <= media.MaxWinClip && at >= 0 && at < e.Probe.Duration
+		if canProxy {
+			window = media.Window(at)
+			if p := r.Proxies.WinPath(id, window, video); fileExists(p) {
+				return source{p, media.WindowStart(window, e.Probe), false, true, true}
 			}
 		}
 		src, err := r.Reg.Readable(id) // long-GOP files seek fast; no whole-file proxy of a long source
 		if err != nil {
 			return source{}
+		}
+		// A window may read minutes of footage. Starting one from a hover or
+		// playback request competes with the current frame for cloud reads.
+		// Explicitly prepared cloud proxies are still used above.
+		if canProxy && r.Background && !media.IsURL(src) {
+			go tl.Safe(func() error { return r.Proxies.EnsureWindow(context.Background(), id, window) })
 		}
 		return source{Path: src, OK: true}
 	}

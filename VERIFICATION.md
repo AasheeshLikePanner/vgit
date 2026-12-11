@@ -28,6 +28,8 @@ The latest public Chrome run scrubbed eight positions on a 56-second mixed-rate 
 
 An earlier browser run stopped when an image changed during decode. The workflow reported success because its logging pipeline masked the failure. It now propagates browser test failures, and the benchmark verifies the decoded image still matches the requested frame. [Earlier run log](https://github.com/AasheeshLikePanner/vgit/actions/runs/48743237656)
 
+A single cloud scrub could start multiple 180-second proxy conversions as the timeline drew its thumbnails. On the local Mac the baseline timed out at the third target after the playback cache reached 878 MiB. With automatic cloud proxy creation disabled, all eight targets completed at a **3.74 s cold median** and **4.5 ms repeat median**. The first target still took **19.48 s**. All eight frame requests against local copies of the same footage completed in 0.42–1.45 s. Local network timings vary. Cloud proxies can be prepared with `vgit proxies` and are still used when present.
+
 The interactive demo uses prepared renders. The live review server reads source footage and renders new positions on demand. The public numbers describe a GitHub runner reading public S3 footage. [Demo](https://aasheeshlikepanner.github.io/vgit/) · [Reproduction instructions](CLOUD-TEST.md)
 
 In Chrome, I clicked the dialogue edit from *Tears of Steel*, played both alternatives one at a time, checked that the playhead followed each active video, and changed the selection after keeping it. Only the clicked edit expanded into two choices. After selecting the other three edits, the resolved sequence decoded and played.
