@@ -27,7 +27,7 @@ import (
 const (
 	blockSize   = 2 << 20
 	mp4Header   = 64 << 10
-	readAhead   = 8
+	readAhead   = 16
 	demandReads = 4 // keep capacity for seeks even when another reader is reading ahead
 )
 
