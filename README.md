@@ -186,6 +186,8 @@ For Docker, set `VGIT_PROJECT` to the absolute path of the initialized project. 
 docker compose -f deploy/compose.yml up -d --build
 ```
 
+On Railway, `railway.json` uses the same image and Caddy permissions. Attach a volume to `/project` and set the four editor and viewer variables before deploying. Railway terminates public HTTPS, and vgit listens on loopback inside the container. The service initializes an empty repository on a new volume. Push a branch from a client and link its source media on the host. New playback caches are written outside the volume. [Railway volumes](https://docs.railway.com/volumes/reference)
+
 From the client, set `VGIT_REMOTE_USER` and `VGIT_REMOTE_PASSWORD` to the editor account. Use a branch for each proposal, then preview and apply the merge on the shared cut.
 
 ```bash
