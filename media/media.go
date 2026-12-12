@@ -690,7 +690,7 @@ func tcSeconds(tc string, rate tl.Rat) (float64, bool) {
 
 func ProbeFile(ctx context.Context, p string) (*Probe, error) {
 	out, err := exec.CommandContext(ctx, "ffprobe", "-v", "error", "-print_format", "json",
-		"-show_entries", "format=duration:format_tags=timecode:stream=codec_type,duration,width,height,avg_frame_rate,r_frame_rate,nb_frames,codec_name,pix_fmt,sample_aspect_ratio,field_order,channels,sample_rate:stream_tags=timecode,rotate:stream_side_data=rotation", p).Output()
+		"-show_entries", "format=duration:format_tags=timecode:stream=codec_type,duration,width,height,avg_frame_rate,r_frame_rate,nb_frames,codec_name,pix_fmt,sample_aspect_ratio,field_order,channels,sample_rate,color_range,color_space,color_primaries,color_transfer,chroma_location:stream_tags=timecode,rotate:stream_side_data=rotation", p).Output()
 	if err != nil {
 		return nil, fmt.Errorf("ffprobe %s: %w", filepath.Base(p), err)
 	}

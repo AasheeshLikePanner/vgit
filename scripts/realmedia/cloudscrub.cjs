@@ -16,6 +16,10 @@ async function bench() {
     assert(timeline.duration > 55, "expected the mixed-rate source fixture");
     const strip = page.locator("#strip");
     const image = page.locator("#scrub");
+    await page.waitForFunction(() => {
+      const bounds = document.querySelector("#strip")?.getBoundingClientRect();
+      return bounds && bounds.width > 500 && bounds.height > 20;
+    });
     const rect = await strip.boundingBox();
     assert(rect && rect.width > 500 && rect.height > 20, "timeline canvas must be visible");
     const y = rect.y + 15;
