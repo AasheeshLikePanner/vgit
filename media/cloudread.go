@@ -52,9 +52,13 @@ type cloudReader struct {
 var cloudReaders sync.Map // cache dir -> *cloudReader
 
 func newCloudReader(dir string) *cloudReader {
+	ahead := readAhead
+	if limit, err := strconv.Atoi(os.Getenv("VGIT_CLOUD_READ_AHEAD")); err == nil && limit > 0 && limit <= readAhead {
+		ahead = limit
+	}
 	return &cloudReader{
 		dir: dir, inflight: map[string]chan struct{}{},
-		demand: make(chan struct{}, demandReads), ahead: make(chan struct{}, readAhead),
+		demand: make(chan struct{}, demandReads), ahead: make(chan struct{}, ahead),
 	}
 }
 
@@ -143,7 +147,7 @@ func (c *cloudReader) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			}
 		}
 	} else if from >= blockSize && to-from >= 2*blockSize {
-		ahead = readAhead // an open-ended seek into the file can start all reads at once
+		ahead = cap(c.ahead) // an open-ended seek into the file can start all reads at once
 	}
 	for b := off / blockSize; off <= to && req.Context().Err() == nil; b++ {
 		for k := b + 1; k <= min(b+int64(ahead), last); k++ {
@@ -165,7 +169,7 @@ func (c *cloudReader) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			return // ffmpeg seeked away
 		}
 		off = b*blockSize + hi
-		ahead = min(max(1, ahead*2), readAhead)
+		ahead = min(max(1, ahead*2), cap(c.ahead))
 	}
 }
 
@@ -271,7 +275,9 @@ func (c *cloudReader) fetchRange(f *cloudFile, off, size int64, p string, done c
 	if b, err := os.ReadFile(p); err == nil {
 		return b, nil
 	}
-	b, err := rangeGet(f.url, off, size, remoteInfo{Size: f.size, Tag: f.tag})
+	// A single stalled block can hold up a whole GOP while the rest is ready.
+	// Retry the small block promptly, then allow the usual timeout on slow links.
+	b, err := rangeGetWithFirstAttempt(f.url, off, size, remoteInfo{Size: f.size, Tag: f.tag}, rangeFirstAttempt)
 	if err == nil {
 		err = writeFileAtomic(p, b)
 	}

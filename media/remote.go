@@ -28,6 +28,7 @@ func IsURL(u string) bool {
 }
 
 var httpc = newRemoteClient()
+var rangeFirstAttempt = &http.Client{Transport: httpc.Transport, Timeout: 8 * time.Second}
 
 func newRemoteClient() *http.Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
@@ -66,6 +67,10 @@ func remoteTag(headers http.Header) string {
 
 // rangeGet reads n bytes at off, retrying a few times (clouds drop connections).
 func rangeGet(u string, off, n int64, expected remoteInfo) ([]byte, error) {
+	return rangeGetWithFirstAttempt(u, off, n, expected, httpc)
+}
+
+func rangeGetWithFirstAttempt(u string, off, n int64, expected remoteInfo, first *http.Client) ([]byte, error) {
 	end := off + n - 1
 	wanted := fmt.Sprintf("%d-%d", off, end)
 	var last error
@@ -81,7 +86,11 @@ func rangeGet(u string, off, n int64, expected remoteInfo) ([]byte, error) {
 		} else if _, err := http.ParseTime(expected.Tag); err == nil {
 			req.Header.Set("If-Unmodified-Since", expected.Tag)
 		}
-		resp, err := httpc.Do(req)
+		client := httpc
+		if try < 2 {
+			client = first
+		}
+		resp, err := client.Do(req)
 		if err != nil {
 			last = err
 			time.Sleep(time.Duration(try+1) * 300 * time.Millisecond)

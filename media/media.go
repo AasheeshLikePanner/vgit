@@ -585,14 +585,19 @@ type Probe struct {
 	TCStart float64 `json:"tc,omitempty"`
 	Ver     int     `json:"v,omitempty"` // re-probe entries older than probeVer
 
-	VCodec   string  `json:"vcodec,omitempty"`
-	ACodec   string  `json:"acodec,omitempty"`
-	PixFmt   string  `json:"pix,omitempty"`
-	Channels int     `json:"ch,omitempty"`
-	Hz       int     `json:"hz,omitempty"`
-	SAR      float64 `json:"sar,omitempty"`   // pixel aspect; 0 or 1 means square
-	Field    string  `json:"field,omitempty"` // "progressive", "tt", "bb", ... as ffprobe says
-	Rotation int     `json:"rot,omitempty"`   // counter-clockwise degrees the picture is turned (phone footage)
+	VCodec         string  `json:"vcodec,omitempty"`
+	ACodec         string  `json:"acodec,omitempty"`
+	PixFmt         string  `json:"pix,omitempty"`
+	Channels       int     `json:"ch,omitempty"`
+	Hz             int     `json:"hz,omitempty"`
+	SAR            float64 `json:"sar,omitempty"`   // pixel aspect; 0 or 1 means square
+	Field          string  `json:"field,omitempty"` // "progressive", "tt", "bb", ... as ffprobe says
+	Rotation       int     `json:"rot,omitempty"`   // counter-clockwise degrees the picture is turned (phone footage)
+	ColorRange     string  `json:"color_range,omitempty"`
+	ColorSpace     string  `json:"color_space,omitempty"`
+	ColorPrimaries string  `json:"color_primaries,omitempty"`
+	ColorTransfer  string  `json:"color_transfer,omitempty"`
+	ChromaLocation string  `json:"chroma_location,omitempty"`
 	// AStreams is how many audio streams the file has. Cameras often record each
 	// microphone as its own stream; all of them are heard, mixed.
 	AStreams int `json:"as,omitempty"`
@@ -620,7 +625,7 @@ func (p *Probe) audioArgs() []string {
 	return []string{"-filter_complex", strings.TrimSuffix(p.AudioMix(0), ",") + "[mix]", "-map", "[mix]"}
 }
 
-const probeVer = 3
+const probeVer = 4
 
 // Interlaced reports footage that needs deinterlacing before it is scaled.
 func (p *Probe) Interlaced() bool {
@@ -685,7 +690,7 @@ func tcSeconds(tc string, rate tl.Rat) (float64, bool) {
 
 func ProbeFile(ctx context.Context, p string) (*Probe, error) {
 	out, err := exec.CommandContext(ctx, "ffprobe", "-v", "error", "-print_format", "json",
-		"-show_entries", "format=duration:format_tags=timecode:stream=codec_type,duration,width,height,avg_frame_rate,r_frame_rate,nb_frames,codec_name,pix_fmt,sample_aspect_ratio,field_order,channels,sample_rate:stream_tags=timecode,rotate:stream_side_data=rotation", p).Output()
+		"-show_entries", "format=duration:format_tags=timecode:stream=codec_type,duration,width,height,avg_frame_rate,r_frame_rate,nb_frames,codec_name,pix_fmt,sample_aspect_ratio,field_order,channels,sample_rate,color_range,color_space,color_primaries,color_transfer,chroma_location:stream_tags=timecode,rotate:stream_side_data=rotation", p).Output()
 	if err != nil {
 		return nil, fmt.Errorf("ffprobe %s: %w", filepath.Base(p), err)
 	}
@@ -695,20 +700,25 @@ func ProbeFile(ctx context.Context, p string) (*Probe, error) {
 			Tags     map[string]string `json:"tags"`
 		} `json:"format"`
 		Streams []struct {
-			Type       string            `json:"codec_type"`
-			Duration   string            `json:"duration"`
-			Name       string            `json:"codec_name"`
-			W          int               `json:"width"`
-			Height     int               `json:"height"`
-			Avg        string            `json:"avg_frame_rate"`
-			RFrameRate string            `json:"r_frame_rate"`
-			Tags       map[string]string `json:"tags"`
-			PixFmt     string            `json:"pix_fmt"`
-			SAR        string            `json:"sample_aspect_ratio"`
-			Field      string            `json:"field_order"`
-			Channels   int               `json:"channels"`
-			Hz         string            `json:"sample_rate"`
-			Side       []struct {
+			Type           string            `json:"codec_type"`
+			Duration       string            `json:"duration"`
+			Name           string            `json:"codec_name"`
+			W              int               `json:"width"`
+			Height         int               `json:"height"`
+			Avg            string            `json:"avg_frame_rate"`
+			RFrameRate     string            `json:"r_frame_rate"`
+			Tags           map[string]string `json:"tags"`
+			PixFmt         string            `json:"pix_fmt"`
+			SAR            string            `json:"sample_aspect_ratio"`
+			Field          string            `json:"field_order"`
+			ColorRange     string            `json:"color_range"`
+			ColorSpace     string            `json:"color_space"`
+			ColorPrimaries string            `json:"color_primaries"`
+			ColorTransfer  string            `json:"color_transfer"`
+			ChromaLocation string            `json:"chroma_location"`
+			Channels       int               `json:"channels"`
+			Hz             string            `json:"sample_rate"`
+			Side           []struct {
 				Rotation *float64 `json:"rotation"`
 			} `json:"side_data_list"`
 		} `json:"streams"`
@@ -727,6 +737,8 @@ func ProbeFile(ctx context.Context, p string) (*Probe, error) {
 			pr.Video, pr.Width, pr.Height = true, s.W, s.Height
 			fmt.Sscan(s.Duration, &pr.VideoDuration)
 			pr.VCodec, pr.PixFmt, pr.Field = s.Name, s.PixFmt, s.Field
+			pr.ColorRange, pr.ColorSpace, pr.ColorPrimaries = s.ColorRange, s.ColorSpace, s.ColorPrimaries
+			pr.ColorTransfer, pr.ChromaLocation = s.ColorTransfer, s.ChromaLocation
 			var sn, sd float64
 			if n, _ := fmt.Sscanf(s.SAR, "%f:%f", &sn, &sd); n == 2 && sn > 0 && sd > 0 {
 				pr.SAR = sn / sd

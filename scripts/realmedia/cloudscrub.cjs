@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const { createHash } = require("node:crypto");
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
+const scrubTimeout = Number(process.env.VGIT_SCRUB_TIMEOUT_MS || 30000);
 
 async function bench() {
   const browser = await chromium.launch({ channel: "chrome" });
@@ -15,6 +16,10 @@ async function bench() {
     assert(timeline.duration > 55, "expected the mixed-rate source fixture");
     const strip = page.locator("#strip");
     const image = page.locator("#scrub");
+    await page.waitForFunction(() => {
+      const bounds = document.querySelector("#strip")?.getBoundingClientRect();
+      return bounds && bounds.width > 500 && bounds.height > 20;
+    });
     const rect = await strip.boundingBox();
     assert(rect && rect.width > 500 && rect.height > 20, "timeline canvas must be visible");
     const y = rect.y + 15;
@@ -28,8 +33,8 @@ async function bench() {
       return url.pathname === `/api/frame/${timeline.commit}`;
     }
     async function displayed(target) {
-      return image.evaluate(async (img, { target, duration }) => {
-        const deadline = performance.now() + 30000;
+      return image.evaluate(async (img, { target, duration, timeout }) => {
+        const deadline = performance.now() + timeout;
         while (performance.now() < deadline) {
           const frame = img.dataset.frame;
           const src = img.currentSrc;
@@ -47,7 +52,7 @@ async function bench() {
           await new Promise(requestAnimationFrame);
         }
         throw new Error(`No decoded scrub frame near ${target}s`);
-      }, { target, duration: timeline.duration });
+      }, { target, duration: timeline.duration, timeout: scrubTimeout });
     }
     // Start beyond the first three playback pieces loaded on page open.
     const targets = [0.12, 0.22, 0.36, 0.48, 0.61, 0.73, 0.86, 0.96];
@@ -58,7 +63,7 @@ async function bench() {
         const target = (x - rect.x) / rect.width * timeline.duration;
         const response = phase === "cold"
           ? page.waitForResponse(r => isFrame(r) && Math.abs(Number(new URL(r.url()).searchParams.get("t")) - target) < 0.14,
-            { timeout: 30000 })
+            { timeout: scrubTimeout })
           : null;
         const [sample, r] = await Promise.all([page.mouse.move(x, y).then(() => displayed(target)), response]);
         if (r) {
@@ -110,12 +115,12 @@ async function bench() {
     const released = performance.now();
     await page.mouse.up();
     const dropTime = (drop - rect.x) / rect.width * timeline.duration;
-    const landing = await page.evaluate(async ({ target, duration }) => {
+    const landing = await page.evaluate(async ({ target, duration, timeout }) => {
       const image = document.querySelector("#scrub");
       const video = document.querySelector("#video");
       const start = performance.now();
       let exactStill;
-      while (performance.now() < start + 30000) {
+      while (performance.now() < start + timeout) {
         const time = image.dataset.frame ? Number(new URL(image.dataset.frame, location.href).searchParams.get("t")) : NaN;
         if (exactStill === undefined && !image.hidden && image.complete && image.naturalWidth > 0 &&
             Math.abs(time - target) < duration / 400) exactStill = performance.now() - start;
@@ -126,7 +131,7 @@ async function bench() {
         await new Promise(requestAnimationFrame);
       }
       throw new Error(`No decoded player frame near ${target}s after release`);
-    }, { target: dropTime, duration: timeline.duration });
+    }, { target: dropTime, duration: timeline.duration, timeout: scrubTimeout });
     const elapsed = Math.round(performance.now() - released);
     const firstPicture = Math.round(Math.max(0, elapsed - landing.player) + (landing.exactStill ?? landing.player));
     console.log(`drag release at ${dropTime.toFixed(3)}s → exact picture in ${firstPicture} ms, decoded player frame in ${elapsed} ms`);

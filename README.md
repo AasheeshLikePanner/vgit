@@ -142,6 +142,16 @@ See [verification results](VERIFICATION.md) for the current CLI race, large-medi
 
 Set `VGIT_DEBUG=1` to see every ffmpeg command and a stack trace for any internal error. `go test ./...` runs all of it. Tests that need ffmpeg skip if it isn't installed.
 
+### Hardware decoding for raw 4K seeks
+
+On Apple Silicon, vgit can use VideoToolbox for exact stills from supported progressive 8-bit H.264 MP4s. It decodes the reference frames on the media engine and sends the selected frame through the existing FFmpeg compositor. The software renderer handles other inputs and seeks between source frames.
+
+Build the optional helper with the macOS command-line tools, `pkg-config`, and FFmpeg development libraries. Put the resulting `vgit-h264-frame` executable on the review server’s `PATH`. Set `VGIT_VIDEO_TOOLBOX=off` to compare against software decoding.
+
+```bash
+bash scripts/native/build-h264-frame.sh /path/on/PATH/vgit-h264-frame
+```
+
 ## Honest limits
 
 - The preview renders cuts and dissolves (any transition plays as a dissolve). Speed changes, effects, color, and transitions on secondary tracks are kept in the file but not rendered.

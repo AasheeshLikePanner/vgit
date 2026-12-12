@@ -166,6 +166,37 @@ Three follow-up A/B runs used the same raw S3 footage, fresh caches, and baselin
 
 At the 48.2-second position, the profiled FFmpeg process spent **3.92 s wall time** and **14.07 s of user CPU time**. It occupied most of the four-core worker while decoding from the preceding keyframe. The changes above stayed on their experiment branches. The exact seek still needs a faster way to decode the reference frames in that GOP. [Profiled raw S3 run](https://github.com/AasheeshLikePanner/vgit/actions/runs/48861616743)
 
+### Hardware decoding on Apple Silicon
+
+The optional VideoToolbox helper reads the original MP4, decodes the required H.264 reference frames on the media engine, and transfers only the requested frame to the existing FFmpeg compositor. For seven source-frame-aligned positions on local copies of the same originals, the median time through JPEG encoding fell from **0.730 s to 0.538 s** on an Apple M4. The source frame at 186.186 s corresponds to the slow 48.2-second timeline position. It fell from **1.332 s to 0.625 s**. All seven JPEGs matched byte for byte. [Build the helper](README.md#hardware-decoding-for-raw-4k-seeks)
+
+Chrome on the same Mac tested the original Netflix S3 files with FFmpeg 9.0.2. Each arm started with empty vgit caches and a fresh browser profile. Both arms used four read-ahead slots and the same S3 endpoint. The browser checked that all eight samples came from raw footage. Their JPEG SHA-256 hashes matched across both arms. VideoToolbox served seven first visits and the software renderer served the seek between source frames.
+
+| Measurement | Software | VideoToolbox |
+| --- | ---: | ---: |
+| First visits, median of eight | 8.659 s | 4.417 s |
+| First visits, slowest | 20.899 s | 19.417 s |
+| First visit at 48.236 s | 19.350 s | 19.417 s |
+| Repeat visits, median | 16 ms | 17 ms |
+| Exact still after drag release | 1.203 s | 0.268 s |
+
+This was one pair, with VideoToolbox run first. Browser timings include the S3 connection on the Mac’s network. The 48.236 s cold seek stayed around 19 seconds in both arms despite cutting local decode and JPEG time in half. CPU-only Linux continues to use software decoding.
+
+With the helper, vgit and FFmpeg on `PATH` and `PLAYWRIGHT_MODULE` set, rerun the pair in Bash:
+
+```bash
+set -o pipefail
+export VGIT_CLOUD_SCRUB_ORIGIN=https://s3.us-east-1.amazonaws.com/download.opencontent.netflix.com/Chimera
+export VGIT_CLOUD_READ_AHEAD=4 VGIT_REQUIRE_RAW=1 VGIT_PREPARE_REVIEW=0
+export VGIT_DEBUG=1 VGIT_SCRUB_TIMEOUT_MS=200000
+for mode in on off; do
+  VGIT_VIDEO_TOOLBOX=$mode scripts/realmedia/cloudscrub.sh | tee "scrub-$mode.log" || exit 1
+done
+test "$(grep -c '^frame-sha256 ' scrub-on.log)" -eq 8 &&
+  grep -q 'VideoToolbox decoded source frame at 186\.186000' scrub-on.log &&
+  diff -u <(grep '^frame-sha256 ' scrub-off.log) <(grep '^frame-sha256 ' scrub-on.log)
+```
+
 ### Earlier browser measurements
 
 Chrome scrubbed eight positions on a 56-second mixed-rate cut from the original S3 files. It timed pointer movement to a decoded 960 px preview. It also released a drag at a new position and timed the first exact picture and the decoded playback frame separately.

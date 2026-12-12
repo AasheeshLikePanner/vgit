@@ -2,7 +2,7 @@
 set -euo pipefail
 files=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
-base=https://s3.amazonaws.com/download.opencontent.netflix.com/Chimera
+base=${VGIT_CLOUD_SCRUB_ORIGIN:-https://s3.amazonaws.com/download.opencontent.netflix.com/Chimera}
 a=$base/Chimera_DCI4k2398p_HDR_P3PQ.mp4
 b=$base/Chimera_DCI4k5994p_HDR_P3PQ.mp4
 vgit=${VGIT:-vgit}
@@ -27,7 +27,7 @@ if [[ ${VGIT_REQUIRE_RAW:-0} == 1 ]]; then
 fi
 "$vgit" serve -addr "$address" > server.log 2>&1 &
 server=$!
-trap 'kill "$server" 2>/dev/null || true' EXIT
+trap 'kill "$server" 2>/dev/null || true; if [[ ${VGIT_DEBUG:-} != "" ]]; then grep -F "VideoToolbox decoded source frame" server.log || true; fi' EXIT
 for _ in {1..50}; do
   if curl -fsS "http://$address/api/status" >/dev/null 2>&1; then break; fi
   sleep 0.1
