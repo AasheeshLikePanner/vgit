@@ -1,6 +1,7 @@
 package media
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -9,6 +10,45 @@ import (
 	"testing"
 	"time"
 )
+
+func TestRangeResumesInterruptedVersionedResponse(t *testing.T) {
+	for _, tag := range []string{`"original"`, `"replacement"`, ""} {
+		t.Run(tag, func(t *testing.T) {
+			var requests atomic.Int64
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("If-Match") != `"original"` {
+					t.Errorf("missing original version precondition")
+				}
+				if requests.Add(1) == 1 {
+					w.Header().Set("ETag", `"original"`)
+					w.Header().Set("Content-Range", "bytes 4-11/16")
+					w.Header().Set("Content-Length", "8")
+					w.WriteHeader(http.StatusPartialContent)
+					io.WriteString(w, "abcd")
+					return
+				}
+				if r.Header.Get("Range") != "bytes=8-11" {
+					t.Errorf("got %s, want only the unread bytes", r.Header.Get("Range"))
+					w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+					return
+				}
+				w.Header().Set("ETag", tag)
+				w.Header().Set("Content-Range", "bytes 8-11/16")
+				w.WriteHeader(http.StatusPartialContent)
+				io.WriteString(w, "efgh")
+			}))
+			defer srv.Close()
+			got, err := rangeGet(srv.URL, 4, 8, remoteInfo{Size: 16, Tag: `"original"`})
+			if tag == `"original"` {
+				if err != nil || string(got) != "abcdefgh" {
+					t.Fatalf("reading interrupted range: %q, %v", got, err)
+				}
+			} else if err == nil || got != nil {
+				t.Fatalf("accepted a resumed response without the same strong ETag: %q, %v", got, err)
+			}
+		})
+	}
+}
 
 // Footage at a URL gets the id the same bytes get on disk (so a laptop and a
 // cloud worker agree), from byte-range reads alone; it is located while it is

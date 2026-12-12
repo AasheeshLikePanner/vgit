@@ -182,6 +182,8 @@ Chrome on the same Mac tested the original Netflix S3 files with FFmpeg 9.0.2. E
 
 This was one pair, with VideoToolbox run first. Browser timings include the S3 connection on the Mac’s network. The 48.236 s cold seek stayed around 19 seconds in both arms despite cutting local decode and JPEG time in half. CPU-only Linux continues to use software decoding.
 
+The slow seek loads source time 186.186 s. The previous keyframe is at 178.345 s, and FFprobe's packet offsets show **79.6 MB** from the start of that keyframe through the end of the target packet. In a later fresh-cache pair with VideoToolbox enabled in both runs, interrupted range reads were changed to resume at the first unread byte when S3 returned the same strong ETag. All eight JPEGs still matched. The median across those positions was **4.04 s → 5.03 s**, and the slowest seek was **20.05 s → 18.63 s**. This pair measures the effect of connection variation alongside the code change. Resuming a stalled read reduces bytes retried. The first successful read still needs the preceding GOP.
+
 With the helper, vgit and FFmpeg on `PATH` and `PLAYWRIGHT_MODULE` set, rerun the pair in Bash:
 
 ```bash

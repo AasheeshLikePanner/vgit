@@ -72,16 +72,20 @@ func rangeGet(u string, off, n int64, expected remoteInfo) ([]byte, error) {
 
 func rangeGetWithFirstAttempt(u string, off, n int64, expected remoteInfo, first *http.Client) ([]byte, error) {
 	end := off + n - 1
-	wanted := fmt.Sprintf("%d-%d", off, end)
+	strongETag := strings.HasPrefix(expected.Tag, "\"")
+	var b []byte
+	var filled int
 	var last error
 	for try := 0; try < 4; try++ {
+		start := off + int64(filled)
+		wanted := fmt.Sprintf("%d-%d", start, end)
 		req, err := http.NewRequest("GET", u, nil)
 		if err != nil {
 			return nil, err
 		}
 		req.Header.Set("Range", "bytes="+wanted)
 		req.Header.Set("Accept-Encoding", "identity")
-		if strings.HasPrefix(expected.Tag, "\"") {
+		if strongETag {
 			req.Header.Set("If-Match", expected.Tag)
 		} else if _, err := http.ParseTime(expected.Tag); err == nil {
 			req.Header.Set("If-Unmodified-Since", expected.Tag)
@@ -96,12 +100,14 @@ func rangeGetWithFirstAttempt(u string, off, n int64, expected remoteInfo, first
 			time.Sleep(time.Duration(try+1) * 300 * time.Millisecond)
 			continue
 		}
-		if tag := remoteTag(resp.Header); resp.StatusCode == http.StatusPreconditionFailed ||
-			(expected.Tag != "" && tag != "" && tag != expected.Tag) {
+		tag := remoteTag(resp.Header)
+		if resp.StatusCode == http.StatusPreconditionFailed ||
+			(expected.Tag != "" && tag != "" && tag != expected.Tag) ||
+			(filled > 0 && tag != expected.Tag) {
 			resp.Body.Close()
 			return nil, fmt.Errorf("%s: source changed before the range could be read", u)
 		}
-		if resp.StatusCode != http.StatusPartialContent && !(resp.StatusCode == http.StatusOK && off == 0) {
+		if resp.StatusCode != http.StatusPartialContent && !(resp.StatusCode == http.StatusOK && start == 0) {
 			resp.Body.Close()
 			return nil, fmt.Errorf("%s: byte ranges not served (%s)", u, resp.Status)
 		}
@@ -116,11 +122,18 @@ func rangeGetWithFirstAttempt(u string, off, n int64, expected remoteInfo, first
 				return nil, fmt.Errorf("%s: requested bytes %s, received Content-Range %q", u, wanted, value)
 			}
 		}
-		b := make([]byte, n)
-		_, err = io.ReadFull(resp.Body, b)
+		if b == nil {
+			b = make([]byte, n)
+		}
+		read, err := io.ReadFull(resp.Body, b[filled:])
 		resp.Body.Close()
 		if err == nil {
 			return b, nil
+		}
+		// Resume an interrupted transfer only when every response proves it
+		// contains bytes from the same object version.
+		if strongETag && tag == expected.Tag {
+			filled += read
 		}
 		last = err
 	}
