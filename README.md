@@ -2,7 +2,7 @@
 
 Version control for video timelines. Editors and AI agents can work on separate branches, compare their edits, and resolve merge conflicts by watching and listening to both alternatives.
 
-**[Try the interactive demo](https://aasheeshlikepanner.github.io/vgit/)** · [Watch the live-app walkthrough](https://aasheeshlikepanner.github.io/vgit/media/walkthrough.mp4)
+**[Try the interactive demo](https://aasheeshlikepanner.github.io/vgit/)** · [Watch the demo walkthrough](https://youtu.be/nnqCy6bmyBU)
 
 The interactive demo uses prepared renders of four real conflicts: dialogue timing, a title, music and a grade. Choose an edit for each conflict and play the resulting cut.
 

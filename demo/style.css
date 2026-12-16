@@ -1,4 +1,4 @@
-/* vgit's review UI, as DESIGN.md defines it: a calm dark editing room.
+/* vgit's review UI: a calm dark editing room.
    Surfaces step up from black; rings, not borders; colour only means
    something (track type, changed, conflict). */
 :root {
@@ -561,3 +561,10 @@ kbd { font: 11px var(--mono); padding: 1px 5px; border-radius: 4px; background: 
 .clip .badge.side-main { background: color-mix(in srgb, var(--change) 30%, #000d); color: #f6c77a; }
 .clip .badge.side-agent { background: color-mix(in srgb, #8f82ff 35%, #000d); color: #d6d0ff; }
 .clip .badge.is-kept { background: #fff; color: #000; font-weight: 500; }
+
+/* Creator links, kept separate from film credits. */
+.author-links { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; color: var(--muted); font-size: 11px; }
+.author-links > span { margin-right: auto; }
+.author-links a { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; border-radius: 6px; color: var(--muted); text-decoration: none; }
+.author-links a:hover, .author-links a:focus-visible { color: var(--text); background: var(--raise); }
+.author-links svg { width: 15px; height: 15px; }
