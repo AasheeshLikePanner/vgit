@@ -381,7 +381,7 @@ func TestTimeEffectsFrameExact(t *testing.T) {
 }
 
 // Resolve's clip settings (Transform, Composite, clip volume) render where
-// Resolve puts them, as measured on Resolve Studio 21 (see DECISIONS.md): a white
+// Resolve puts them, as measured on Resolve Studio 21 (see docs/architecture.md): a white
 // 1920x1080 picture over black, its box measured in each rendered frame.
 func TestResolveLookPlacement(t *testing.T) {
 	need(t)

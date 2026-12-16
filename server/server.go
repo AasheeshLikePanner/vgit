@@ -9,7 +9,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
+	"mime"
 	"net"
 	"net/http"
 	"os"
@@ -89,14 +91,15 @@ func (s *Server) guard(next http.Handler) http.Handler {
 		if r.Method == http.MethodPost && r.URL.Path == "/api/sync/v1/push" {
 			r.Body = http.MaxBytesReader(w, r.Body, repo.BundleLimit)
 		} else {
-			if r.Method == http.MethodPost && !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+			mediaType, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+			if r.Method == http.MethodPost && mediaType != "application/json" {
 				fail(w, http.StatusUnsupportedMediaType, "send JSON (Content-Type: application/json)")
 				return
 			}
 			r.Body = http.MaxBytesReader(w, r.Body, 32<<20)
 		}
 		if err := tl.Safe(func() error { next.ServeHTTP(w, r); return nil }); err != nil {
-			fail(w, http.StatusInternalServerError, "%v", err) // ponytail: no-op if headers already went out
+			fail(w, http.StatusInternalServerError, "%v", err)
 		}
 	})
 }
@@ -453,6 +456,10 @@ func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 	d.DisallowUnknownFields()
 	if err := d.Decode(v); err != nil {
 		fail(w, http.StatusBadRequest, "bad JSON: %v", err)
+		return false
+	}
+	if err := d.Decode(new(json.RawMessage)); err != io.EOF {
+		fail(w, http.StatusBadRequest, "expected exactly one JSON value")
 		return false
 	}
 	return true

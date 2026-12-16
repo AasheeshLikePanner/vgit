@@ -14,7 +14,7 @@ timings, and the reason for it is explained below.
 
 ## The story that runs
 
-[`scripts/realmedia/cloudlab.sh`](scripts/realmedia/cloudlab.sh) runs this
+[`scripts/realmedia/cloudlab.sh`](../scripts/realmedia/cloudlab.sh) runs this
 story, exactly as an editor and an AI agent would:
 
 1. **Save the first cut:** four shots alternating between the two files.
@@ -70,7 +70,7 @@ render downloaded the same bytes again. On real S3 one piece took 17 s to read
 ## The fix: a local block cache for cloud footage
 
 vgit now hands ffmpeg a local address for cloud footage instead of the cloud
-URL itself ([`media/cloudread.go`](media/cloudread.go)). Behind that address,
+URL itself ([`media/cloudread.go`](../media/cloudread.go)). Behind that address,
 vgit:
 
 - **Downloads in 2 MiB blocks** over up to 8 parallel range requests.
@@ -86,7 +86,7 @@ from does.
 
 ### Before and after, on a repeatable cloud
 
-[`scripts/realmedia/slowcloud`](scripts/realmedia/slowcloud/main.go) serves
+[`scripts/realmedia/slowcloud`](../scripts/realmedia/slowcloud/main.go) serves
 the same 13.4 GB like a bucket over a slow link: 0.3 s per request, 2 MB/s per
 connection and 12 MB/s in total. I ran the same story with both builds:
 
@@ -168,7 +168,7 @@ At the 48.2-second position, the profiled FFmpeg process spent **3.92 s wall tim
 
 ### Hardware decoding on Apple Silicon
 
-The optional VideoToolbox helper reads the original MP4, decodes the required H.264 reference frames on the media engine, and transfers only the requested frame to the existing FFmpeg compositor. For seven source-frame-aligned positions on local copies of the same originals, the median time through JPEG encoding fell from **0.730 s to 0.538 s** on an Apple M4. The source frame at 186.186 s corresponds to the slow 48.2-second timeline position. It fell from **1.332 s to 0.625 s**. All seven JPEGs matched byte for byte. [Build the helper](README.md#hardware-decoding-for-raw-4k-seeks)
+The optional VideoToolbox helper reads the original MP4, decodes the required H.264 reference frames on the media engine, and transfers only the requested frame to the existing FFmpeg compositor. For seven source-frame-aligned positions on local copies of the same originals, the median time through JPEG encoding fell from **0.730 s to 0.538 s** on an Apple M4. The source frame at 186.186 s corresponds to the slow 48.2-second timeline position. It fell from **1.332 s to 0.625 s**. All seven JPEGs matched byte for byte. [Build the helper](usage.md#hardware-decoding-for-raw-4k-seeks)
 
 Chrome on the same Mac tested the original Netflix S3 files with FFmpeg 9.0.2. Each arm started with empty vgit caches and a fresh browser profile. Both arms used four read-ahead slots and the same S3 endpoint. The browser checked that all eight samples came from raw footage. Their JPEG SHA-256 hashes matched across both arms. VideoToolbox served seven first visits and the software renderer served the seek between source frames.
 

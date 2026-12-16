@@ -14,7 +14,7 @@ import (
 // Look is how a clip is placed and heard, from the editing app's own clip
 // settings: DaVinci Resolve's Transform, Composite and clip Volume, as its OTIO
 // export writes them. The meaning of each number follows measurements of
-// Resolve's renders (Resolve Studio 21; see DECISIONS.md):
+// Resolve's renders (Resolve Studio 21; see docs/architecture.md):
 //   - Zoom X/Y scale the fitted picture (1 = fitted).
 //   - Pan moves it right in picture widths, Tilt up in picture heights.
 //   - Rotation is in degrees, counter-clockwise, about the middle.
