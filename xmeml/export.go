@@ -286,6 +286,9 @@ func exportClip(t *tl.Timeline, item *tl.Item, start, end int64, kind string, lo
 		return c, err
 	}
 	out := to.Frame(sourceRate)
+	if r := meta.RoundedOut; r != nil && sourceRate.Eq(r.Rate) && in == r.In && item.Dur().Eq(r.Duration) {
+		out = r.Out
+	}
 	if out <= in {
 		return c, errors.New("source trim has no complete frame")
 	}
@@ -309,6 +312,13 @@ func exportClip(t *tl.Timeline, item *tl.Item, start, end int64, kind string, lo
 }
 
 func fileURL(u string) (string, error) {
+	// XML exports travel across platforms. A Windows drive path in a file URL
+	// is already an absolute locator even if this host can't open that drive.
+	if parsed, err := url.Parse(u); err == nil && strings.EqualFold(parsed.Scheme, "file") &&
+		parsed.User == nil && parsed.Opaque == "" && parsed.RawQuery == "" &&
+		parsed.Fragment == "" && strings.HasPrefix(parsed.Path, "/") {
+		return u, nil
+	}
 	p := media.PathOf(u)
 	if !filepath.IsAbs(p) {
 		return "", fmt.Errorf("media %q has no absolute local file path; relink before export", u)

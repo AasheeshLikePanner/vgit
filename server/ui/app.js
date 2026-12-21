@@ -686,11 +686,13 @@ document.addEventListener("keydown", (e) => {
 
 // ---------- branches, history, detail ----------
 
+let historyRequest = 0, versionRequest = 0;
+
 async function refresh() {
   const { branches, labels } = await api("/api/branches");
   const sig = JSON.stringify([branches, labels]);
   if (sig === state.sig) return;
-  const moved = state.branch && state.branches[state.branch] !== branches[state.branch];
+  const moved = state.branch && state.branches[state.branch] !== branches?.[state.branch];
   state.sig = sig;
   state.branches = branches || {};
   state.labels = labels || {};
@@ -712,19 +714,25 @@ function renderSide() {
       onclick: () => pickBranch(b), onkeydown: (e) => e.key === "Enter" && pickBranch(b),
     }, el("span", { title: b }, b), el("small", {}, short(state.branches[b]).slice(0, 7)))));
   $("#labels").replaceChildren(...Object.keys(state.labels).sort().map((l) =>
-    el("li", { tabindex: 0, onclick: () => pickCommit(state.labels[l]) }, el("span", {}, `🏷 ${l}`))));
+    el("li", { tabindex: 0, onclick: () => pickCommit(state.labels[l], undefined, true) }, el("span", {}, `🏷 ${l}`))));
   if (!Object.keys(state.labels).length) $("#labels").append(el("li", { class: "muted" }, "none"));
   return tips;
 }
 
 async function pickBranch(b) {
+  if (b !== state.branch) versionRequest++;
   state.branch = b;
   renderSide();
   await loadLog(true);
 }
 
 async function loadLog(selectTip) {
-  state.log = await api(`/api/log?rev=${encodeURIComponent(state.branch)}&n=200`) || [];
+  const branch = state.branch;
+  const request = ++historyRequest;
+  const versionAtStart = versionRequest;
+  const log = await api(`/api/log?rev=${encodeURIComponent(branch)}&n=200`) || [];
+  if (request !== historyRequest || branch !== state.branch) return;
+  state.log = log;
   const refs = {};
   for (const [b, h] of Object.entries(state.branches)) (refs[h] ||= []).push(b);
   for (const [l, h] of Object.entries(state.labels)) (refs[h] ||= []).push(`🏷 ${l}`);
@@ -732,15 +740,30 @@ async function loadLog(selectTip) {
   $("#commits").replaceChildren(...state.log.map((c) =>
     el("li", {
       tabindex: 0, "data-h": c.hash, "aria-current": String(c.hash === state.commit),
-      onclick: () => pickCommit(c.hash), onkeydown: (e) => e.key === "Enter" && pickCommit(c.hash),
+      onclick: () => pickCommit(c.hash, undefined, c.hash !== state.branches[branch]),
+      onkeydown: (e) => e.key === "Enter" && pickCommit(c.hash, undefined, c.hash !== state.branches[branch]),
     },
     el("span", { class: "msg", title: c.message }, c.message, c.conflicts?.length ? el("span", { class: "badge" }, ` ${c.conflicts.length} ` ) : null),
     el("span", { class: "meta" }, `${c.author} · ${ago(c.time)} · ${short(c.hash).slice(0, 7)} `,
       refs[c.hash] ? el("span", { class: "refs", title: refs[c.hash].join(", ") }, refs[c.hash][0] + (refs[c.hash].length > 1 ? ` +${refs[c.hash].length - 1}` : "")) : null))));
-  if (selectTip && state.log.length) await pickCommit(state.log[0].hash);
+  if (selectTip && versionAtStart === versionRequest && state.log.length) await pickCommit(state.log[0].hash);
+  else if (state.reviewVersion && state.reviewVersion.request === versionRequest) updateVersionHeader(state.reviewVersion);
+}
+
+function updateVersionHeader({ h, branch, name, message, merge, belongs }) {
+  const version = short(h);
+  $("#title").textContent = merge ? `${name} — Merge preview` : name;
+  const subtitle = $("#subtitle");
+  subtitle.textContent = merge ? `${version} · ${merge.from} → ${merge.into}`
+    : state.branches[branch] === h ? `${version} · Latest on ${branch}`
+    : belongs ? `${version} · Earlier on ${branch}` : `${version} · Pinned version`;
+  subtitle.title = merge ? `${subtitle.textContent} · ${h}` : `${subtitle.textContent} · ${message} · ${h}`;
 }
 
 async function pickCommit(h, frame, pinned = false) {
+  const request = ++versionRequest;
+  const branch = state.branch;
+  const belongs = state.log.some((entry) => entry.hash === h);
   if (!pinned || state.mergePreview?.Commit !== h) state.mergePreview = null;
   const merge = state.mergePreview;
   state.pinned = pinned;
@@ -755,12 +778,12 @@ async function pickCommit(h, frame, pinned = false) {
     api(`/api/timeline?rev=${h}`),
     baseline ? api(`/api/diff?a=${baseline}&b=${h}`) : null,
   ]);
-  if (state.commit !== h || state.mergePreview !== merge) return;
+  if (request !== versionRequest || state.branch !== branch || state.commit !== h || state.mergePreview !== merge) return;
   state.reviewTimeline = state.tl = tlj;
   state.rate = rat(tlj.timeline.rate) || 24;
   state.changed = new Set((diff?.changes || []).map((x) => x.item));
-  $("#title").textContent = `${tlj.timeline.name || "Untitled"} — ${merge ? "Merge preview" : state.branch}`;
-  $("#subtitle").textContent = merge ? `${merge.from} → ${merge.into}` : `${c.message} · ${short(h)}`;
+  state.reviewVersion = { request, h, branch, name: tlj.timeline.name || "Untitled", message: c.message, merge, belongs };
+  updateVersionHeader(state.reviewVersion);
   $("#dur").textContent = `/ ${tc(tlj.duration)}`;
   layout();
   redraw();
@@ -1142,7 +1165,7 @@ $("#branchForm").addEventListener("submit", async (e) => {
   try {
     await api("/api/branch", { name: f.name.value.trim(), from: state.commit && f.from.value === state.branch ? state.commit : f.from.value });
     $("#branchDlg").close();
-    state.branch = f.name.value.trim();
+    await pickBranch(f.name.value.trim());
     state.sig = "";
     await refresh();
   } catch (x) {

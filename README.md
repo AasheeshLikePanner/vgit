@@ -43,6 +43,8 @@ vgit serve
 
 Open http://localhost:7878 to browse history, compare branches and preview a merge. Run `vgit help` for the full command list.
 
+**Premiere XML:** [Try an inspection, two-branch merge, and render without Premiere](docs/premiere-xml-quickstart.md).
+
 ## How it works
 
 | Layer | Responsibility |

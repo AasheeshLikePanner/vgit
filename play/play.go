@@ -116,13 +116,75 @@ type Piece struct {
 	Layers []Layer `json:"layers"`
 }
 
-// renderVer is part of every cache key: bump it whenever the output of a
-// render changes for the same piece, so stale cached pieces are never served.
+// renderVer versions the shared renderer. Version narrower output changes
+// separately so unaffected renders and their review fingerprints stay valid.
 const renderVer = "16"
+const freezeRenderVer = ":freeze-1"
+const mixSampleRate = 48000
+
+func (l Layer) hasSplitAudioRoute() bool {
+	return l.Audio && !l.Freeze && (l.AudioIn != 0 || l.AudioOut != 0)
+}
+
+func (l Layer) splitAudioSource(pr *media.Probe) (stream, channel int, err error) {
+	if l.AudioIn < 1 || l.AudioIn > 2 || l.AudioOut < 1 || l.AudioOut > 2 {
+		return 0, 0, fmt.Errorf("unsupported split audio route %d → %d", l.AudioIn, l.AudioOut)
+	}
+	if pr != nil && pr.Audio && pr.AStreams > 0 {
+		if pr.Channels == 1 && pr.AStreams >= l.AudioIn {
+			return l.AudioIn - 1, 0, nil // separate mono streams
+		}
+		if pr.Channels >= l.AudioIn {
+			return 0, l.AudioIn - 1, nil // channels of the first audio stream
+		}
+	}
+	return 0, 0, fmt.Errorf("split audio input %d is not available", l.AudioIn)
+}
+
+func nearestMixSample(t tl.Rat) int64 {
+	p := t.Mul(tl.I(mixSampleRate))
+	q, r := p.N/p.D, p.N%p.D
+	if r >= p.D-r {
+		return q + 1
+	}
+	if r < 0 && -r >= p.D+r {
+		return q - 1
+	}
+	return q
+}
+
+func (p *Piece) audioDelaySamples(at tl.Rat) int64 {
+	if at.IsZero() {
+		return 0
+	}
+	// Anchor both ends to the global mix grid rather than independently
+	// rounding an offset within a piece whose start may be fractional.
+	return nearestMixSample(p.Start.Add(at)) - nearestMixSample(p.Start)
+}
 
 func (p *Piece) Hash() string {
 	b, _ := json.Marshal(p)
-	h := sha256.Sum256(append(b, renderVer...))
+	b = append(b, renderVer...)
+	for _, layer := range p.Layers {
+		if layer.Video && layer.Freeze {
+			b = append(b, freezeRenderVer...)
+			break
+		}
+	}
+	for _, layer := range p.Layers {
+		if layer.Audio && !layer.Freeze &&
+			p.audioDelaySamples(layer.At) != (mixSampleRate/1000)*int64(layer.At.Float()*1000+0.5) {
+			b = append(b, ":audio-delay-1"...)
+			break
+		}
+	}
+	for _, layer := range p.Layers {
+		if layer.hasSplitAudioRoute() {
+			b = append(b, ":split-audio-validation-1"...)
+			break
+		}
+	}
+	h := sha256.Sum256(b)
 	return hex.EncodeToString(h[:16])
 }
 
@@ -645,7 +707,7 @@ func (r *Renderer) args(p *Piece, out string, frameOnly, indexedSeek bool, probe
 			if !sc.Proxy {
 				norm = pr.Normalize() // proxies are already normalized; originals are not
 			}
-			warp := l.videoWarp(rate)
+			warp := l.videoWarp(p.Rate)
 			fw, fh := fitted(pr)
 			alpha := pr.HasAlpha()
 			if (l.Look != nil || alpha) && fmtOut == "format=yuv420p" {
@@ -683,7 +745,7 @@ func (r *Renderer) args(p *Piece, out string, frameOnly, indexedSeek bool, probe
 		}
 		if l.Audio && !l.Freeze && !frameOnly && pr != nil && pr.Audio { // a frozen picture is silent
 			aneed, aneedDur := l.window(fileTime(l.Src, pr).Float(), srcFrame(pr))
-			routed := l.AudioIn >= 1 && l.AudioIn <= 2 && l.AudioOut >= 1 && l.AudioOut <= 2
+			routed := l.hasSplitAudioRoute()
 			var sc source
 			if routed {
 				path, err := r.Reg.Readable(l.Media)
@@ -693,7 +755,7 @@ func (r *Renderer) args(p *Piece, out string, frameOnly, indexedSeek bool, probe
 			}
 			if sc.OK {
 				path := sc.Path
-				ms := int64(l.At.Float()*1000 + 0.5)
+				delay := p.audioDelaySamples(l.At)
 				start := fmt.Sprintf("%.6f", math.Max(0, aneed-sc.Off))
 				// An explicit seek to zero can bypass AAC priming metadata.
 				if start != "0.000000" {
@@ -702,16 +764,12 @@ func (r *Renderer) args(p *Piece, out string, frameOnly, indexedSeek bool, probe
 				a = append(a, "-t", fmt.Sprintf("%.6f", aneedDur), "-i", path)
 				mix := fmt.Sprintf("[%d:a]", in)
 				if routed {
-					inputChannel := l.AudioIn - 1
-					if pr.Channels == 1 && pr.AStreams > inputChannel {
-						mix = fmt.Sprintf("[%d:a:%d]", in, inputChannel)
-						inputChannel = 0
-					}
-					mix += fmt.Sprintf("pan=stereo|c%d=c%d,", l.AudioOut-1, inputChannel)
+					stream, channel, _ := l.splitAudioSource(pr) // validated for every audio layer before building args
+					mix = fmt.Sprintf("[%d:a:%d]pan=stereo|c%d=c%d,", in, stream, l.AudioOut-1, channel)
 				} else if !sc.Proxy { // a proxy is already the mix of every stream
 					mix = pr.AudioMix(in)
 				}
-				fg = append(fg, fmt.Sprintf("%s%saresample=48000,aformat=channel_layouts=stereo,%s%sadelay=%d:all=1[a%d]", mix, l.audioWarp(), l.gain(p.Rate.Float()), fadeChain(l, p.Start.Add(l.At), false), ms, li))
+				fg = append(fg, fmt.Sprintf("%s%saresample=48000,aformat=channel_layouts=stereo,%s%sadelay=%dS:all=1[a%d]", mix, l.audioWarp(), l.gain(p.Rate.Float()), fadeChain(l, p.Start.Add(l.At), false), delay, li))
 				audio = append(audio, fmt.Sprintf("[a%d]", li))
 				in++
 			} else {
@@ -836,6 +894,20 @@ func (r *Renderer) run(ctx context.Context, p *Piece, out string) (string, error
 	probes, err := r.probes(ctx, p)
 	if err != nil {
 		return "", err
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	for _, l := range p.Layers {
+		if !l.hasSplitAudioRoute() {
+			continue
+		}
+		if _, _, err := l.splitAudioSource(probes[l.Media]); err != nil {
+			return "", fmt.Errorf("piece %d, lane %d, media %s: %w", p.Index, l.Lane, l.Media, err)
+		}
+		if _, err := r.Reg.Readable(l.Media); err != nil {
+			return "", fmt.Errorf("piece %d, lane %d: split audio source %s: %w", p.Index, l.Lane, l.Media, err)
+		}
 	}
 	args, missing, _ := r.args(p, tmp, false, false, probes)
 	if missing != "" {
@@ -1206,11 +1278,15 @@ func srcFrame(pr *media.Probe) float64 {
 // source frames land in one output slot the fps filter keeps the later one, so
 // rounding up leaves each slot the earlier, correct frame;
 // the end is padded and trimmed so the layer is exactly its length.
-func (l Layer) videoWarp(rate string) string {
+func (l Layer) videoWarp(rate tl.Rat) string {
 	pad := fmt.Sprintf("fps=%s:round=up,tpad=stop_mode=clone:stop_duration=0.25,trim=duration=%s,setpts=PTS-STARTPTS,", rate, secs(l.Dur))
 	switch {
 	case l.Freeze:
-		return fmt.Sprintf("trim=end_frame=1,setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop_duration=%s,", secs(l.Dur))
+		// A one-frame trim can yield a zero-duration frame, which tpad
+		// does not reliably extend. Cache that frame and generate
+		// the exact number of frames on the project clock instead.
+		frames := -l.Dur.Neg().Frame(rate)
+		return fmt.Sprintf("trim=end_frame=1,loop=loop=-1:size=1:start=0,settb=expr=1/(%s),setpts=N,trim=end_frame=%d,", rate, frames)
 	case l.Speed < 0:
 		return fmt.Sprintf("reverse,setpts=(PTS-STARTPTS)/%.9g,", -l.Speed) + pad
 	case l.Speed != 0:

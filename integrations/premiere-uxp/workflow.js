@@ -1,0 +1,183 @@
+"use strict";
+
+const MAX_XML_BYTES = 64 * 1024 * 1024;
+const XML_NAME = "sequence.xml";
+const PROJECT_NAME = "VGit-review.prproj";
+
+function guidString(value) {
+  return value?.toString() || "";
+}
+
+async function currentSelection(ppro) {
+  const project = await ppro.Project.getActiveProject();
+  if (!project) return { project: null, sequence: null };
+  const projectPath = project.path;
+  return { project, projectPath, sequence: await project.getActiveSequence() };
+}
+
+async function getMetadata(ppro) {
+  const before = await currentSelection(ppro);
+  const { project, projectPath, sequence } = before;
+  if (!project) return { state: "no-project" };
+  if (!sequence) return { state: "no-sequence", project: project.name };
+  const key = stableSelectionKey(before);
+  const sequenceGuid = guidString(sequence.guid);
+  if (!key) return { state: "selection-changed" };
+  const [video, audio, captions] = await Promise.all([
+    sequence.getVideoTrackCount(),
+    sequence.getAudioTrackCount(),
+    sequence.getCaptionTrackCount(),
+  ]);
+  if (stableSelectionKey(await currentSelection(ppro)) !== key) {
+    return { state: "selection-changed" };
+  }
+  return { state: "ready", project: project.name, sequence: sequence.name,
+    projectPath: typeof projectPath === "string" ? projectPath : "", selectionKey: key, sequenceGuid, video, audio, captions };
+
+}
+
+function nativeJoin(directory, name) {
+  const windows = /^[a-z]:[\\/]|^[\\]{2}/i.test(directory);
+  return windows ? directory.replace(/[\\/]+$/, "") + "\\" + name : directory.replace(/\/+$/, "") + "/" + name;
+}
+
+// A new directory avoids both conversion into an existing file and filenames
+// derived from user-controlled sequence/media names. Never retry unknown I/O errors.
+async function createOutputFolder(parent, purpose, now) {
+  const stem = `VGit-${purpose}-${now.toISOString().replace(/[:.]/g, "-")}`;
+  const entries = new Set((await parent.getEntries()).map((entry) => entry.name.toLowerCase()));
+  let name = stem;
+  for (let i = 2; entries.has(name.toLowerCase()); i++) name = `${stem}-${i}`;
+  const folder = await parent.createFolder(name);
+  if (!folder?.isFolder || !folder.nativePath || (await folder.getEntries()).length !== 0) {
+    throw new Error("Could not verify a new, empty VGit output directory.");
+  }
+  return folder;
+}
+
+function isXmeml(text) {
+  // A shape check, not a validating XML parser. Adobe handles XML structure.
+  // Accept the simple doctype from Premiere/VGit, never external/internal DTDs.
+  if (typeof text !== "string" || /<!ENTITY\b/i.test(text)) return false;
+  const preamble = /^\uFEFF?\s*(?:<\?xml\s+[^?]*\?>\s*)?(?:<!DOCTYPE\s+xmeml\s*>\s*)?/;
+  const body = text.replace(preamble, "");
+  return /^<xmeml(?:\s|>)/.test(body) && !/<!DOCTYPE\b/i.test(body);
+}
+
+async function checkInput(entry) {
+  const path = entry?.nativePath;
+  if (!entry?.isFile || !path || !/\.xml$/i.test(entry.name)) {
+    throw new Error("Select a trusted Final Cut Pro 7 XML (.xml) file, not a .prproj or .fcpxml project.");
+  }
+  const { size } = await entry.getMetadata();
+  if (!Number.isSafeInteger(size) || size <= 0 || size > MAX_XML_BYTES) {
+    throw new Error("The XML must be nonempty and at most 64 MiB. Use Premiere’s manual import for larger files.");
+  }
+  const text = await entry.read();
+  if (!isXmeml(text)) {
+    throw new Error("Expected a Final Cut Pro 7 XML document (xmeml) with no external DTD.");
+  }
+  if (entry.nativePath !== path) throw new Error("The selected XML path changed. Re-select the file.");
+  return { path, size, text };
+}
+
+function selectionKey(project, sequence) {
+  if (!project || !sequence) return null;
+  const projectGuid = guidString(project.guid);
+  const sequenceGuid = guidString(sequence.guid);
+  return projectGuid && sequenceGuid ? JSON.stringify([projectGuid, sequenceGuid]) : null;
+}
+
+function stableSelectionKey({ project, projectPath, sequence }) {
+  const key = selectionKey(project, sequence);
+  return key && project.path === projectPath ? JSON.stringify([key, projectPath]) : null;
+}
+
+function createWorkflow(ppro, fs, now = () => new Date()) {
+  return {
+    getMetadata: () => getMetadata(ppro),
+    async exportSequence(expectedKey) {
+      const conversion = ppro.ProjectConverter;
+      if (typeof conversion?.exportAsFinalCutProXML !== "function") {
+        throw new Error("This Premiere build does not expose XML export to UXP. Use File > Export > Final Cut Pro XML, or update Premiere to 26.2 or later.");
+      }
+      const before = await currentSelection(ppro);
+      const key = stableSelectionKey(before);
+      if (!key) throw new Error("Open a project with an active sequence first.");
+      if (expectedKey !== undefined && key !== expectedKey) {
+        throw new Error("The active sequence differs from what is shown. Refresh the panel before exporting.");
+      }
+      const parent = await fs.getFolder();
+      if (!parent) return { state: "cancelled" };
+      // Do not export another timeline if selection changed while the picker was open.
+      const latest = await currentSelection(ppro);
+      if (stableSelectionKey(latest) !== key) {
+        throw new Error("The active sequence changed. Refresh the panel and export again.");
+      }
+      const folder = await createOutputFolder(parent, "export", now());
+      const path = nativeJoin(folder.nativePath, XML_NAME);
+      // Folder creation awaits host I/O; revalidate immediately before conversion.
+      const ready = await currentSelection(ppro);
+      if (stableSelectionKey(ready) !== key) {
+        throw new Error("The active sequence changed. Refresh the panel and export again.");
+      }
+      if (!(await conversion.exportAsFinalCutProXML(ready.sequence, path, false))) {
+        throw new Error(`Premiere did not complete the export. Check its translation report and ${folder.nativePath}. The source project was not changed.`);
+      }
+      const written = await folder.getEntry(XML_NAME);
+      const metadata = await written?.getMetadata();
+      if (!written?.isFile || !(metadata?.size > 0)) {
+        throw new Error(`Premiere reported an export, but no nonempty XML was found at ${path}.`);
+      }
+      try {
+        if (written.nativePath !== path) throw new Error("Expected the exact XML output path.");
+        await checkInput(written);
+      } catch (error) {
+        throw new Error(`Premiere reported an export but VGit could not verify ${path}: ${error?.message || error}`);
+      }
+      return { state: "exported", path, name: ready.sequence.name };
+    },
+    async importIntoNewProject() {
+      const entry = await fs.getFileForOpening({ types: ["xml"], allowMultiple: false });
+      if (!entry) return { state: "cancelled" };
+      const selected = await checkInput(entry);
+      const parent = await fs.getFolder();
+      if (!parent) return { state: "cancelled" };
+      const folder = await createOutputFolder(parent, "review", now());
+      const projectPath = nativeJoin(folder.nativePath, PROJECT_NAME);
+      try {
+        const scratch = await ppro.Project.createProject(projectPath);
+        if (!scratch) throw new Error("Premiere could not create a review project.");
+        // Exact new path and an empty project are mandatory before making any changes.
+        if (scratch.path !== projectPath || (await scratch.getSequences()).length !== 0) {
+          throw new Error("Premiere did not return the expected empty review project. Import aborted.");
+        }
+        const target = await scratch.getRootItem();
+        if (!target) throw new Error("No root bin in the review project.");
+        if (scratch.path !== projectPath) throw new Error("The review project path changed. No further changes were made.");
+        // Adobe imports a pathname, not the bytes already checked. Recheck
+        // after the pickers and project setup; keep the original location
+        // rather than moving the XML away from any relative media links.
+        const ready = await checkInput(entry);
+        if (ready.path !== selected.path || ready.size !== selected.size || ready.text !== selected.text) {
+          throw new Error("The selected XML changed during preparation. Re-select the file.");
+        }
+        if (scratch.path !== projectPath) throw new Error("The review project path changed. No further changes were made.");
+        if (!(await scratch.importFiles([selected.path], false, target, false))) {
+          throw new Error("Premiere rejected the XML import.");
+        }
+        const sequences = await scratch.getSequences();
+        if (sequences.length === 0) {
+          throw new Error("Premiere imported no sequences. Check its translation report and media links.");
+        }
+        if (scratch.path !== projectPath) throw new Error("The review project path changed. No further changes were made.");
+        if (!(await scratch.save())) throw new Error("Premiere imported but did not save the review project.");
+        return { state: "imported", path: projectPath, names: sequences.map((sequence) => sequence.name) };
+      } catch (error) {
+        throw new Error(`${error.message || error} Review files, if any, are in ${folder.nativePath}.`);
+      }
+    },
+  };
+}
+
+module.exports = { createOutputFolder, createWorkflow, currentSelection, isXmeml, nativeJoin, stableSelectionKey };

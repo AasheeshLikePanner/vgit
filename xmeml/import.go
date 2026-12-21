@@ -28,12 +28,18 @@ func gap(frames int64, r tl.Rat) itemMap {
 	return itemMap{"OTIO_SCHEMA": "Gap.1", "source_range": sourceRange(0, frames, r, r)}
 }
 
-// Import uses the same clip matching and anchor inference as OTIO, with source
-// offsets relative to the XML file reference and duration on the sequence grid.
+// Import shares OTIO anchor inference but refuses ambiguous clip matching.
+// Source offsets are relative to the XML file; duration is on the sequence grid.
 func Import(data []byte, previous *tl.Timeline, identify otio.MediaFunc) (timeline *tl.Timeline, err error) {
 	err = tl.Safe(func() error {
-		var err error
-		timeline, err = importXML(data, previous, identify)
+		seq, files, err := parseXML(data)
+		if err != nil {
+			return err
+		}
+		if issues := auditFeatures(seq, files, false).blockers; len(issues) > 0 {
+			return fmt.Errorf("xmeml: %s (run vgit premiere inspect to see all unsupported features)", issues[0])
+		}
+		timeline, err = importSequence(seq, files, previous, identify)
 		return err
 	})
 	return timeline, err
@@ -75,7 +81,7 @@ func scan(data []byte, visit func(*xml.Decoder, xml.StartElement) (bool, error))
 	}
 }
 
-func importXML(data []byte, previous *tl.Timeline, identify otio.MediaFunc) (*tl.Timeline, error) {
+func parseXML(data []byte) (*sequence, map[string]*sourceFile, error) {
 	files := map[string]*sourceFile{}
 	err := scan(data, func(d *xml.Decoder, e xml.StartElement) (bool, error) {
 		if e.Name.Local != "file" {
@@ -96,7 +102,7 @@ func importXML(data []byte, previous *tl.Timeline, identify otio.MediaFunc) (*tl
 		return true, nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("xmeml: %w", err)
+		return nil, nil, fmt.Errorf("xmeml: %w", err)
 	}
 	var seq *sequence
 	err = scan(data, func(d *xml.Decoder, e xml.StartElement) (bool, error) {
@@ -110,11 +116,15 @@ func importXML(data []byte, previous *tl.Timeline, identify otio.MediaFunc) (*tl
 		return true, d.DecodeElement(seq, &e)
 	})
 	if err != nil {
-		return nil, fmt.Errorf("xmeml: %w", err)
+		return nil, nil, fmt.Errorf("xmeml: %w", err)
 	}
 	if seq == nil {
-		return nil, errors.New("xmeml: no sequence in the document")
+		return nil, nil, errors.New("xmeml: no sequence in the document")
 	}
+	return seq, files, nil
+}
+
+func importSequence(seq *sequence, files map[string]*sourceFile, previous *tl.Timeline, identify otio.MediaFunc) (*tl.Timeline, error) {
 	seqRate, err := seq.Rate.value()
 	if err != nil {
 		return nil, err
@@ -166,7 +176,7 @@ func importXML(data []byte, previous *tl.Timeline, identify otio.MediaFunc) (*tl
 	if err != nil {
 		return nil, err
 	}
-	t, err := otio.Import(b, previous, identify)
+	t, err := otio.ImportWithStrictClipIdentity(b, previous, identify)
 	if err != nil {
 		return nil, err
 	}
@@ -174,11 +184,13 @@ func importXML(data []byte, previous *tl.Timeline, identify otio.MediaFunc) (*tl
 	return t, nil
 }
 
-// linkGroups turns Premiere's links (by XML clip id, which Premiere renumbers
-// on every export) into "xmeml.link": the smallest vgit item id in the group,
-// which survives round trips.
+// linkGroups turns Premiere's clip references (XML IDs can be renumbered on
+// export) into connected groups keyed by the smallest stable VGit item ID.
+// Some exporters only emit one direction or omit a self-reference, so no
+// individual clip is required to contain the complete link group.
 func linkGroups(t *tl.Timeline) {
 	byClip := map[string]tl.ItemID{}
+	parent := map[tl.ItemID]tl.ItemID{}
 	for id, it := range t.Items {
 		var c string
 		if json.Unmarshal(it.Props["xmeml.clip"], &c) == nil && c != "" {
@@ -186,36 +198,49 @@ func linkGroups(t *tl.Timeline) {
 		}
 		delete(it.Props, "xmeml.clip")
 	}
-	for _, it := range t.Items {
+	root := func(id tl.ItemID) tl.ItemID {
+		for p := parent[id]; p != ""; p = parent[id] {
+			if next := parent[p]; next != "" {
+				parent[id] = next
+			}
+			id = p
+		}
+		return id
+	}
+	members := map[tl.ItemID]bool{}
+	for id, it := range t.Items {
 		var refs []string
 		err := json.Unmarshal(it.Props["xmeml.links"], &refs)
 		delete(it.Props, "xmeml.links")
 		if err != nil {
 			continue
 		}
-		var lead tl.ItemID
-		n := 0
-		for _, r := range refs {
-			if id, ok := byClip[r]; ok {
-				n++
-				if lead == "" || id < lead {
-					lead = id
-				}
+		for _, ref := range refs {
+			other := byClip[ref]
+			if other == "" || id == other {
+				continue
 			}
+			members[id], members[other] = true, true
+			a, b := root(id), root(other)
+			if a == b {
+				continue
+			}
+			if a > b {
+				a, b = b, a
+			}
+			parent[b] = a
 		}
-		if n > 1 {
-			it.Props["xmeml.link"], _ = json.Marshal(lead)
+	}
+	for id := range members {
+		it := t.Items[id]
+		if it.Props == nil {
+			it.Props = map[string]json.RawMessage{}
 		}
+		it.Props["xmeml.link"], _ = json.Marshal(root(id))
 	}
 }
 
 func importTrack(kind string, index int, tr track, files map[string]*sourceFile, seqRate tl.Rat) (itemMap, int64, error) {
-	for _, e := range tr.Extra {
-		switch e.XMLName.Local {
-		case "transitionitem", "generatoritem", "filter":
-			return nil, 0, fmt.Errorf("%s needs a native render or an OTIO export", e.XMLName.Local)
-		}
-	}
 	kids := []itemMap{}
 	end := int64(0)
 	if tr.Output < 0 || tr.Output > 2 {
@@ -247,12 +272,6 @@ func importTrack(kind string, index int, tr track, files map[string]*sourceFile,
 }
 
 func importClip(c clip, files map[string]*sourceFile, seqRate tl.Rat, prevEnd int64, output, split int) (itemMap, error) {
-	for _, e := range c.Extra {
-		switch e.XMLName.Local {
-		case "sequence", "multiclip", "filter", "effect", "subclipinfo", "syncoffset", "subframeoffset", "mediadelay":
-			return nil, fmt.Errorf("unsupported %s on an XML cut", e.XMLName.Local)
-		}
-	}
 	if *c.Start < prevEnd || *c.End <= *c.Start {
 		return nil, errors.New("clip overlaps its predecessor or needs a transition")
 	}
@@ -283,12 +302,15 @@ func importClip(c clip, files map[string]*sourceFile, seqRate tl.Rat, prevEnd in
 	// frames. Timeline placement is authoritative within one source frame.
 	sourceFrames := tl.I(duration).Div(seqRate).Mul(sourceRate)
 	delta := sourceFrames.Sub(tl.I(*c.Out - *c.In))
-	if delta.Cmp(tl.I(1)) > 0 || delta.Cmp(tl.I(-1)) < 0 {
-		return nil, errors.New("source duration differs from the cut; speed changes need OTIO or an app render")
+	if seqRate.Eq(sourceRate) && !delta.IsZero() || delta.Cmp(tl.I(1)) >= 0 || delta.Cmp(tl.I(-1)) <= 0 {
+		return nil, errors.New("source duration differs from the cut; subframe timing and speed changes need a native Premiere render")
 	}
 	metadataFile := *f
 	metadataFile.ID, metadataFile.Path = "", ""
 	cm := clipMeta{Attrs: c.Attrs, File: &metadataFile, Audio: c.Audio}
+	if !delta.IsZero() && *c.Out != *c.In+sourceFrames.Frame(tl.I(1)) {
+		cm.RoundedOut = &roundedOut{In: *c.In, Out: *c.Out, Duration: tl.I(duration).Div(seqRate), Rate: sourceRate}
+	}
 	for _, e := range c.Extra {
 		switch e.XMLName.Local {
 		case "masterclipid", "pproTicksIn", "pproTicksOut":
@@ -309,7 +331,10 @@ func importClip(c clip, files map[string]*sourceFile, seqRate tl.Rat, prevEnd in
 		}
 		props["xmeml.audio_input"], props["xmeml.audio_output"] = c.Audio.Index, output
 	}
-	if len(c.Links) > 1 && c.ID != "" { // resolved to item ids by linkGroups
+	if c.ID != "" { // all possible link targets, resolved to stable item IDs
+		props["xmeml.clip"] = c.ID
+	}
+	if len(c.Links) > 0 && c.ID != "" {
 		refs := make([]string, len(c.Links))
 		for i, l := range c.Links {
 			refs[i] = l.Ref
@@ -317,7 +342,7 @@ func importClip(c clip, files map[string]*sourceFile, seqRate tl.Rat, prevEnd in
 				props["xmeml.group"] = l.Group
 			}
 		}
-		props["xmeml.clip"], props["xmeml.links"] = c.ID, refs
+		props["xmeml.links"] = refs
 	}
 	if len(props) != 0 {
 		vgit["props"] = props

@@ -91,7 +91,7 @@ func (s *Server) guard(next http.Handler) http.Handler {
 		if r.Method == http.MethodPost && r.URL.Path == "/api/sync/v1/push" {
 			r.Body = http.MaxBytesReader(w, r.Body, repo.BundleLimit)
 		} else {
-			mediaType, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+			mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 			if r.Method == http.MethodPost && mediaType != "application/json" {
 				fail(w, http.StatusUnsupportedMediaType, "send JSON (Content-Type: application/json)")
 				return

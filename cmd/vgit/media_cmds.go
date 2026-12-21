@@ -203,6 +203,11 @@ func cmdRender(r *repo.Repo, fs *flag.FlagSet, args []string) error {
 		if e != nil {
 			return fmt.Errorf("piece %d (%.2fs): %w", i, ps[i].Start.Float(), e)
 		}
+		if files[i] != rd.Path(ps[i], "mov") {
+			// Interactive review can use a slate or silence for unavailable
+			// sources. An explicit MP4 export must not present that as final.
+			return fmt.Errorf("piece %d (%.2fs) has offline footage; relink the missing media before exporting", i, ps[i].Start.Float())
+		}
 	}
 	list, err := os.CreateTemp(r.S.Path("tmp"), "concat-*.txt")
 	if err != nil {
@@ -222,24 +227,34 @@ func cmdRender(r *repo.Repo, fs *flag.FlagSet, args []string) error {
 	if *from != "" || *to != "" {
 		// pieces are whole; cut to the exact range inside the filters (an output -ss would
 		// apply after them). Trim the picture by frame count and the sound by duration.
+		// Set the final frame duration on the timeline clock: some FFmpeg
+		// versions otherwise mux the last frame outside the MP4 video edit list.
 		st := lo - ps[0].Start.Float()
 		args2 = append(args2,
-			"-vf", fmt.Sprintf("setpts=PTS-STARTPTS,trim=start=%.6f,setpts=PTS-STARTPTS,trim=end_frame=%d", st-0.5/t.Rate.Float(), int((hi-lo)*t.Rate.Float()+0.5)),
+			"-vf", fmt.Sprintf("setpts=PTS-STARTPTS,trim=start=%.6f,setpts=PTS-STARTPTS,trim=end_frame=%d,fps=%s:eof_action=pass", st-0.5/t.Rate.Float(), int((hi-lo)*t.Rate.Float()+0.5), t.Rate),
 			"-af", fmt.Sprintf("asetpts=PTS-STARTPTS,atrim=start=%.6f:duration=%.6f,asetpts=PTS-STARTPTS", st, hi-lo),
 			"-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-c:a", "aac", "-b:a", "192k")
 	} else {
 		args2 = append(args2, "-c:v", "copy", "-c:a", "aac", "-b:a", "192k")
 	}
-	args2 = append(args2, "-movflags", "+faststart", out+".part.mp4")
+	// Keep each export in its own directory on the destination filesystem.
+	// Multiple processes can export to the same path without sharing a writer
+	// or removing another export's partial file on failure.
+	stage, err := os.MkdirTemp(filepath.Dir(out), ".vgit-export-")
+	if err != nil {
+		return fmt.Errorf("stage final export: %w", err)
+	}
+	defer os.RemoveAll(stage)
+	tmp := filepath.Join(stage, "render.mp4")
+	args2 = append(args2, "-movflags", "+faststart", tmp)
 	var stderr bytes.Buffer
 	cmd := exec.Command("ffmpeg", args2...)
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		os.Remove(out + ".part.mp4")
 		return fmt.Errorf("joining pieces: %v: %s", err, strings.TrimSpace(stderr.String()))
 	}
-	if err := os.Rename(out+".part.mp4", out); err != nil {
-		return err
+	if err := os.Rename(tmp, out); err != nil {
+		return fmt.Errorf("publish final export: %w", err)
 	}
 	fi, _ := os.Stat(out)
 	fmt.Printf("%s  %s  %.2fs of video  %s  in %.1fs\n", out, short(c.Hash), hi-lo, human(fi.Size()), time.Since(start).Seconds())

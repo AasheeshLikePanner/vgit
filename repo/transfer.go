@@ -260,7 +260,15 @@ func (r *Repo) importHistory(source *Repo, tips []store.Hash) error {
 					return fmt.Errorf("version %s has different attachments for piece %s", short(c.Hash), key)
 				}
 				if old.Media == id {
-					continue
+					if !attachment.PinnedOnly || old.PinnedOnly {
+						continue
+					}
+					// Matching bytes from another repository may tighten an
+					// existing attachment's scope, never loosen it.
+					old.PinnedOnly = true
+					attachment = old
+				} else {
+					attachment.PinnedOnly = attachment.PinnedOnly || old.PinnedOnly
 				}
 			}
 			current[key] = attachment

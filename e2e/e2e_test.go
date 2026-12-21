@@ -106,6 +106,53 @@ func timeline(tracks ...map[string]any) []byte {
 	return b
 }
 
+func TestPremiereInspectAndNativeProjectProtection(t *testing.T) {
+	dir := t.TempDir()
+	s := sh{t, dir}
+	source, err := os.ReadFile("../xmeml/testdata/otio-fcp-adapter/premiere_enable_property.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "cuts.xml"), source, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	native := filepath.Join(dir, "original.PRPROJ")
+	marker := []byte("native project must stay untouched")
+	if err := os.WriteFile(native, marker, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var report struct {
+		Compatible bool `json:"compatible"`
+		Clips      int  `json:"clips"`
+	}
+	if out := s.vgit("premiere", "inspect", "cuts.xml", "-json"); json.Unmarshal([]byte(out), &report) != nil ||
+		!report.Compatible || report.Clips != 16 {
+		t.Fatalf("invalid preflight: %s", out)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".vgit")); !os.IsNotExist(err) {
+		t.Fatalf("preflight should not create a repository: %v", err)
+	}
+	if out, err := s.try("init", "original.PRPROJ"); err == nil || !strings.Contains(out, "native Premiere Pro projects") {
+		t.Fatalf("init allowed a native Premiere file: %s", out)
+	}
+	s.vgit("init", "cuts.xml")
+	s.vgit("save")
+	for _, args := range [][]string{
+		{"save", "original.PRPROJ"}, {"checkout", "HEAD", "original.PRPROJ", "-force"},
+	} {
+		if out, err := s.try(args...); err == nil || !strings.Contains(out, "native Premiere Pro projects") {
+			t.Fatalf("vgit %v should reject native projects: %s", args, out)
+		}
+	}
+	if got, err := os.ReadFile(native); err != nil || !bytes.Equal(got, marker) {
+		t.Fatalf("interchange modified the native project: %v", err)
+	}
+	s.vgit("checkout", "HEAD", "version.xml")
+	if out := s.vgit("status", "version.xml"); !strings.Contains(out, "no changes since the last commit") {
+		t.Fatalf("real fixture checkout changed the timeline: %s", out)
+	}
+}
+
 func TestPremiereXMLBranchRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	s := sh{t, dir}
@@ -179,6 +226,59 @@ func TestPremiereXMLBranchRoundTrip(t *testing.T) {
 	}
 	if left < 1000000 || right > left/100 {
 		t.Fatalf("source channel 2 should play on output 1 only, energy L=%d R=%d", left, right)
+	}
+}
+
+func TestPremiereFidelityCLIRejectsLossBeforeSave(t *testing.T) {
+	dir := t.TempDir()
+	s := sh{t, dir}
+	copyFixture := func(name, target string) []byte {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join("..", "xmeml", "testdata", "otio-fcp-adapter", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, target), b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	copyFixture("premiere_enable_property.xml", "clean.xml")
+	complex := copyFixture("premiere_generators.xml", "complex.xml")
+	s.vgit("init", "clean.xml")
+	s.vgit("save")
+	before := s.vgit("log", "-json")
+	out := s.vgit("premiere", "inspect", "--json", "complex.xml")
+	var r struct {
+		Compatible bool   `json:"compatible"`
+		Scope      string `json:"scope"`
+		Features   []struct {
+			Category string `json:"category"`
+			Handling string `json:"handling"`
+		} `json:"features"`
+	}
+	if err := json.Unmarshal([]byte(out), &r); err != nil || r.Compatible || !strings.Contains(r.Scope, "XML cuts only") {
+		t.Fatalf("incorrect compatibility report: %v\n%s", err, out)
+	}
+	var title, generator bool
+	for _, f := range r.Features {
+		title = title || f.Category == "title/graphics" && f.Handling == "blocked"
+		generator = generator || f.Category == "generator" && f.Handling == "blocked"
+	}
+	if !title || !generator {
+		t.Fatalf("missing generated-edit blockers in JSON output: %s", out)
+	}
+	if out := s.vgit("premiere", "inspect", "complex.xml"); !strings.Contains(out, "XML inventory") || !strings.Contains(out, "Not safe to import") {
+		t.Fatalf("plain output hides compatibility or feature inventory: %s", out)
+	}
+	if out, err := s.try("save", "complex.xml"); err == nil || !strings.Contains(out, "premiere inspect") {
+		t.Fatalf("expected a save refusal pointing to preflight, got %v\n%s", err, out)
+	}
+	if before != s.vgit("log", "-json") {
+		t.Fatal("failed save changed the repository history")
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "complex.xml")); err != nil || !bytes.Equal(b, complex) {
+		t.Fatalf("failed save modified the original XML: %v", err)
 	}
 }
 
@@ -651,6 +751,7 @@ func TestRenderExact(t *testing.T) {
 		{[]string{"-from", "1", "-to", "3", "-o", "r1.mp4"}, 50, 25, 74, 2},
 		// across the cut: a's 87..99, then b's 150..174; 3.5 s falls between two frames
 		{[]string{"-from", "3.5", "-to", "5", "-o", "r2.mp4"}, 38, 87, 174, 1.5},
+		{[]string{"-from", "5.96", "-to", "6", "-o", "last.mp4"}, 1, 199, 199, 0.04},
 	} {
 		s.vgit(append([]string{"render"}, c.args...)...)
 		f := filepath.Join(d, c.args[len(c.args)-1])

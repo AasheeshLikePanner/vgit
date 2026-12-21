@@ -30,9 +30,7 @@ import (
 
 const usage = `vgit - version control for video edits
 
-Your editing app is the working copy: export the timeline as .otio or Premiere XML,
-save versions, try ideas side by side, bring them together, and play any
-version instantly.
+Your editing app is the working copy. Use OpenTimelineIO (.otio) or Premiere\nFinal Cut Pro XML (.xml) for supported timeline edits. Native Premiere projects\n(.prproj) are separate local snapshots, not interchangeable cuts or renders.
 
 In editing words (the git names in brackets also work):
   vgit save [-m msg]                save a version            (commit)
@@ -45,9 +43,9 @@ In editing words (the git names in brackets also work):
 
 Everything:
 
-  vgit init [cut.otio]              start a repo (and remember the file you export)
-  vgit status [cut.otio]            what changed since the last commit
-  vgit commit [cut.otio] [-m msg] [-app-state fingerprint]   save a version
+  vgit init [cut.otio|cut.xml]      start a repo (and remember the file you export)
+  vgit status [cut.otio|cut.xml]    what changed since the last commit
+  vgit commit [cut.otio|cut.xml] [-m msg] [-app-state fingerprint]   save a version
   vgit log [rev] [-n N]             history
   vgit log [version] --item <id>   see the versions that changed a clip
   vgit blame <id> [version]        see who last changed a clip
@@ -55,7 +53,15 @@ Everything:
   vgit diff [a] [b]                 what changed between versions (default: HEAD~1 HEAD)
   vgit branch [name [from]] | -d name
   vgit switch name [-c [from]]      change branch (-c creates it)
-  vgit checkout rev [cut.otio] [-force]   write a version out for your editing app
+  vgit checkout rev [cut.otio|cut.xml] [-force]   write a version out for your editing app
+  vgit premiere inspect cut.xml [-json]          check XML before importing or saving
+  vgit premiere snapshot-project <full-rev> ...   save an opaque local Premiere project copy
+  vgit premiere restore-project <full-rev> ...    restore exact saved bytes to a new local file
+  vgit premiere verify-project <full-rev> ...     compare a saved project to its local snapshot
+  vgit premiere preview-overlay cut.xml ...       render a supported picture-only Overlay sample
+  vgit premiere pin-render <full-commit> ...     record local review inputs before export
+  vgit premiere verify-render pin.json ...       verify a completed Premiere review file
+  vgit premiere attach-verified pin.json ...    attach exact audited bytes to the pinned commit
   vgit merge rev [-m msg]           merge into the current branch
   vgit merge branch -preview -json  prepare a playable merge for review
   vgit merge branch -review file    apply a reviewed merge from its preview JSON
@@ -158,7 +164,7 @@ func fileArg(r *repo.Repo, args []string) (string, error) {
 		}
 		return filepath.Join(r.S.Root, c.File), nil
 	}
-	return "", errors.New("which timeline file? pass it, or run `vgit init cut.otio` once to remember it")
+	return "", errors.New("which timeline file? pass it, or run `vgit init cut.otio` or `vgit init cut.xml` once to remember it")
 }
 
 // parse splits flags from positionals in any order (vgit commit cut.otio -m x).
@@ -190,6 +196,11 @@ func run(cmd string, args []string) error {
 	asJSON := fs.Bool("json", false, "machine-readable output")
 	if cmd == "init" {
 		pos := parse(fs, args)
+		if len(pos) > 0 {
+			if err := repo.ValidateTimelinePath(pos[0]); err != nil {
+				return err
+			}
+		}
 		r, err := repo.Init(".")
 		if err != nil {
 			return err
@@ -210,6 +221,9 @@ func run(cmd string, args []string) error {
 	}
 	if cmd == "doctor" {
 		return cmdDoctor()
+	}
+	if cmd == "premiere" {
+		return cmdPremiere(args)
 	}
 	if cmd == "mcp" {
 		dir := fs.String("repo", ".", "project directory")

@@ -268,7 +268,18 @@ type piece struct {
 // Import reads OTIO JSON. prev (may be nil) is the last committed timeline:
 // clips whose vgit ids were lost (copied in the app, or the app dropped
 // metadata) are matched back to it by source media and range.
-func Import(data []byte, prev *tl.Timeline, mf MediaFunc) (out *tl.Timeline, err error) {
+func Import(data []byte, prev *tl.Timeline, mf MediaFunc) (*tl.Timeline, error) {
+	return importDocument(data, prev, mf, false)
+}
+
+// ImportWithStrictClipIdentity is for an adapter whose external clip IDs
+// cannot identify repeated edit occurrences across exports. It refuses
+// ambiguous reconciliation instead of choosing the first source match.
+func ImportWithStrictClipIdentity(data []byte, prev *tl.Timeline, mf MediaFunc) (*tl.Timeline, error) {
+	return importDocument(data, prev, mf, true)
+}
+
+func importDocument(data []byte, prev *tl.Timeline, mf MediaFunc, strictIdentity bool) (out *tl.Timeline, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			out, err = nil, fmt.Errorf("otio: %v", r)
@@ -285,10 +296,10 @@ func Import(data []byte, prev *tl.Timeline, mf MediaFunc) (out *tl.Timeline, err
 	if imp(top).schema() != "Timeline" {
 		return nil, fmt.Errorf("otio: top-level schema is %q, want Timeline", imp(top).str("OTIO_SCHEMA"))
 	}
-	return importTimeline(imp(top), prev, mf)
+	return importTimeline(imp(top), prev, mf, strictIdentity)
 }
 
-func importTimeline(top imp, prev *tl.Timeline, mf MediaFunc) (*tl.Timeline, error) {
+func importTimeline(top imp, prev *tl.Timeline, mf MediaFunc, strictIdentity bool) (*tl.Timeline, error) {
 	stack := top.sub("tracks")
 	if stack.schema() != "Stack" {
 		return nil, errors.New("otio: timeline has no track stack")
@@ -515,7 +526,9 @@ func importTimeline(top imp, prev *tl.Timeline, mf MediaFunc) (*tl.Timeline, err
 			p.it.Rate = t.Rate
 		}
 	}
-	assignIDs(pieces, prev)
+	if err := assignIDs(pieces, prev, strictIdentity); err != nil {
+		return nil, err
+	}
 	for _, p := range pieces {
 		t.Items[p.it.ID] = p.it
 		if p.story {
@@ -678,7 +691,7 @@ func mediaOf(ch imp, kind string, mf MediaFunc) (tl.MediaID, *tl.Media, any) {
 // assignIDs keeps metadata ids (first use wins when an app duplicated a clip
 // together with its metadata), then matches the rest to prev by exact source
 // range, then by overlapping range on the same media, then makes new ids.
-func assignIDs(ps []*piece, prev *tl.Timeline) {
+func assignIDs(ps []*piece, prev *tl.Timeline, strict bool) error {
 	taken := map[tl.ItemID]bool{}
 	for _, p := range ps {
 		if p.want != "" && !taken[p.want] && validID(p.want) {
@@ -719,26 +732,104 @@ func assignIDs(ps []*piece, prev *tl.Timeline) {
 				}
 			}
 		}
-		// A surviving duplicate can be recognized by its name even if the
-		// editor removed the first use of the same media range.
+		keyFor := func(p *piece, byName, anyLane bool) key {
+			k := key{k: p.it.Kind, m: p.it.Media, in: p.it.In.String(), o: p.it.Out.String(), lane: p.lane}
+			if byName {
+				k.name = p.it.Name
+			}
+			if anyLane {
+				k.lane = math.MinInt32
+			}
+			return k
+		}
+		bind := func(p *piece, id tl.ItemID) { p.it.ID, taken[id] = id, true }
+		ambiguous := func(p *piece) error {
+			return fmt.Errorf("ambiguous clip identity for %q at %ss (lane %d, source %s–%ss); restore the original clip positions or provide an XML export with stable VGit clip IDs", p.it.Name, p.start, p.lane, p.it.In, p.it.Out)
+		}
+		// Same source alone identifies a clip only when exactly one prior
+		// and one incoming occurrence remain. In strict mode, first bind
+		// all unambiguous original slots in the exact-match bucket.
+		// This preserves unchanged repeats and avoids order-dependent
+		// matching when a moved occurrence is encountered before a fixed one.
+		strictExact := func(byName, anyLane bool) error {
+			groups := make(map[key][]*piece)
+			var order []key
+			for _, p := range ps {
+				if p.it.Kind != tl.KClip || p.it.ID != "" || byName && p.it.Name == "" {
+					continue
+				}
+				k := keyFor(p, byName, anyLane)
+				if len(groups[k]) == 0 {
+					order = append(order, k)
+				}
+				groups[k] = append(groups[k], p)
+			}
+			type slot struct {
+				lane  int
+				start tl.Rat
+			}
+			for _, k := range order {
+				incoming := groups[k]
+				var candidates []tl.ItemID
+				for _, id := range exact[k] {
+					if !taken[id] {
+						candidates = append(candidates, id)
+					}
+				}
+				if len(candidates) == 0 {
+					continue
+				}
+				if len(incoming) == 1 && len(candidates) == 1 {
+					bind(incoming[0], candidates[0])
+					continue
+				}
+				at := make(map[slot][]tl.ItemID, len(candidates))
+				for _, id := range candidates {
+					s := slot{laneOf(prev.Items[id]), pos[id].Start}
+					at[s] = append(at[s], id)
+				}
+				var pending []*piece
+				for _, p := range incoming {
+					s := slot{p.lane, p.start}
+					if match := at[s]; len(match) == 1 && !taken[match[0]] {
+						bind(p, match[0])
+					} else {
+						pending = append(pending, p)
+					}
+				}
+				var left []tl.ItemID
+				for _, id := range candidates {
+					if !taken[id] {
+						left = append(left, id)
+					}
+				}
+				if len(pending) > 0 && len(left) > 0 {
+					if len(pending) != 1 || len(left) != 1 {
+						return ambiguous(pending[0])
+					}
+					bind(pending[0], left[0])
+				}
+			}
+			return nil
+		}
+		// Prefer a surviving duplicate by name and lane before relaxing.
 		for _, byName := range []bool{true, false} {
 			for _, anyLane := range []bool{false, true} {
+				if strict {
+					if err := strictExact(byName, anyLane); err != nil {
+						return err
+					}
+				}
 				for _, p := range ps {
-					if p.it.ID != "" || p.it.Kind == tl.KTransition || byName && p.it.Name == "" {
+					if p.it.ID != "" || p.it.Kind == tl.KTransition || byName && p.it.Name == "" || strict && p.it.Kind == tl.KClip {
 						continue
 					}
-					k := key{k: p.it.Kind, m: p.it.Media, in: p.it.In.String(), o: p.it.Out.String(), lane: p.lane}
-					if byName {
-						k.name = p.it.Name
-					}
-					if anyLane {
-						k.lane = math.MinInt32
-					}
+					k := keyFor(p, byName, anyLane)
 					for len(exact[k]) > 0 {
 						id := exact[k][0]
 						exact[k] = exact[k][1:]
 						if !taken[id] {
-							p.it.ID, taken[id] = id, true
+							bind(p, id)
 							break
 						}
 					}
@@ -763,9 +854,16 @@ func assignIDs(ps []*piece, prev *tl.Timeline) {
 					indexClipRanges(ranges)
 				}
 			}
-			best := matchClipRange(unmatched[p.it.Media], p.it, taken)
+			var inOriginalSlot func(*tl.Item) bool
+			if strict {
+				inOriginalSlot = func(q *tl.Item) bool { return laneOf(q) == p.lane && pos[q.ID].Start.Eq(p.start) }
+			}
+			best, tied := matchClipRange(unmatched[p.it.Media], p.it, taken, inOriginalSlot)
+			if strict && tied {
+				return ambiguous(p)
+			}
 			if best != "" {
-				p.it.ID, taken[best] = best, true
+				bind(p, best)
 			}
 		}
 		// A replace edit: the editor swapped what plays in a slot (a new
@@ -801,6 +899,7 @@ func assignIDs(ps []*piece, prev *tl.Timeline) {
 		}
 		p.it.ID, taken[id] = id, true
 	}
+	return nil
 }
 
 type clipRange struct {
@@ -820,10 +919,11 @@ func indexClipRanges(ranges []clipRange) tl.Rat {
 	return ranges[mid].maxOut
 }
 
-func matchClipRange(ranges []clipRange, item *tl.Item, taken map[tl.ItemID]bool) tl.ItemID {
+func matchClipRange(ranges []clipRange, item *tl.Item, taken map[tl.ItemID]bool, inOriginalSlot func(*tl.Item) bool) (tl.ItemID, bool) {
 	var best tl.ItemID
 	var bestOverlap tl.Rat
 	bestRank := math.MaxInt
+	var bestInSlot, tied bool
 	var visit func([]clipRange)
 	visit = func(ranges []clipRange) {
 		if len(ranges) == 0 || !ranges[0].item.In.Less(item.Out) {
@@ -836,15 +936,28 @@ func matchClipRange(ranges []clipRange, item *tl.Item, taken map[tl.ItemID]bool)
 		}
 		if q := candidate.item; !taken[q.ID] {
 			overlap := minR(q.Out, item.Out).Sub(maxR(q.In, item.In))
-			if overlap.N > 0 && (bestOverlap.Less(overlap) || overlap.Eq(bestOverlap) && candidate.rank < bestRank) {
-				best, bestOverlap, bestRank = q.ID, overlap, candidate.rank
+			if overlap.N > 0 {
+				inSlot := inOriginalSlot != nil && inOriginalSlot(q)
+				switch overlap.Cmp(bestOverlap) {
+				case 1:
+					best, bestOverlap, bestRank, bestInSlot, tied = q.ID, overlap, candidate.rank, inSlot, false
+				case 0:
+					if inSlot && !bestInSlot {
+						best, bestRank, bestInSlot, tied = q.ID, candidate.rank, true, false
+					} else if inSlot == bestInSlot {
+						tied = true
+						if candidate.rank < bestRank {
+							best, bestRank = q.ID, candidate.rank
+						}
+					}
+				}
 			}
 		}
 		visit(ranges[:mid])
 		visit(ranges[mid+1:])
 	}
 	visit(ranges)
-	return best
+	return best, tied
 }
 
 func validID(id tl.ItemID) bool {
