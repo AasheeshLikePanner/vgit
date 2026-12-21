@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 
 VIDEO = "width height pix_fmt sample_aspect_ratio field_order color_range color_space color_transfer color_primaries chroma_location"
 AUDIO = "sample_rate channels channel_layout"
@@ -27,9 +28,9 @@ def local_demux(path):
     return ["-protocol_whitelist", "file", *args]
 
 
-def metadata(path):
+def metadata(path, timeout=60):
     cmd = ["ffprobe", "-v", "error", *local_demux(path), "-show_streams", "-of", "json", str(path)]
-    info = json.loads(subprocess.run(cmd, capture_output=True, check=True, timeout=60).stdout)
+    info = json.loads(subprocess.run(cmd, capture_output=True, check=True, timeout=timeout).stdout)
     streams = info["streams"]
     vid = [s for s in streams if s["codec_type"] == "video" and not s.get("disposition", {}).get("attached_pic")]
     aud = [s for s in streams if s["codec_type"] == "audio"]
@@ -46,12 +47,14 @@ def metadata(path):
             for s, fields in [(vid[0], VIDEO)] + ([(aud[0], AUDIO)] if aud else [])]
 
 
-def hash_packets(path, decoded, kind, timeout):
+def hash_packets(path, decoded, kind, timeout, video_limit=None):
     command = ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-threads", "2",
                "-noautorotate", "-copyts", *local_demux(path), "-i", str(path), "-map", f"0:{kind}:0"]
     if kind == "v":
         command += ["-c:v", "rawvideo", "-pix_fmt", decoded[0]["pix_fmt"], "-threads:v", "1",
                     "-fps_mode", "passthrough", "-enc_time_base:v", "demux"]
+        if video_limit is not None:
+            command += ["-frames:v", str(video_limit)]
     else:
         command += ["-c:a", "pcm_f64le", "-enc_time_base:a", "demux"]
     command += ["-f", "framehash", "-hash", "sha256", "-"]
@@ -76,6 +79,37 @@ def records(file):
             if len(fields) != 6 or not re.fullmatch("[0-9a-f]{64}", fields[5]):
                 raise ValueError("invalid FFmpeg frame hash record")
             yield fields
+
+
+def reject_first_frame(reference, candidate, timeout, require_audio=False):
+    """Return only a confirmed first-frame difference, otherwise retry in full."""
+    budget = min(timeout, 10)
+    deadline = time.monotonic() + budget
+
+    def remaining():
+        seconds = deadline - time.monotonic()
+        if seconds <= 0:
+            raise subprocess.TimeoutExpired("first-frame comparison", budget)
+        return seconds
+
+    try:
+        a, b = metadata(reference, remaining()), metadata(candidate, remaining())
+        if a != b or (require_audio and len(a) != 2):
+            return None
+        with hash_packets(reference, a, "v", remaining(), video_limit=1) as f, \
+             hash_packets(candidate, b, "v", remaining(), video_limit=1) as g:
+            left, right = list(records(f)), list(records(g))
+        # Only one complete picture record on each side, preceded by identical
+        # output headers. Never infer a mismatch from an incomplete prefix.
+        if (not left or not right or left[:-1] != right[:-1]
+                or any(not isinstance(row, str) for row in left[:-1])
+                or not isinstance(left[-1], tuple) or not isinstance(right[-1], tuple)
+                or left[-1] == right[-1]):
+            return None
+    except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError):
+        return None
+    return dict(equal=False, reason="decoded packet difference", stream="picture", packet_index=0,
+                reference=left[-1], candidate=right[-1])
 
 
 def compare(reference, candidate, timeout, require_audio=False):
@@ -117,6 +151,8 @@ def main():
                         help="reject picture-only exports, even if both match")
     parser.add_argument("--distinct-files", action="store_true",
                         help="reject the same file used as both inputs, including aliases")
+    parser.add_argument("--fast-reject", action="store_true",
+                        help="can report a first-picture-frame mismatch without checking later data; never skips validation on a match")
     args = parser.parse_args()
     if args.timeout < 1:
         parser.error("timeout must be positive")
@@ -128,7 +164,11 @@ def main():
         before = [stamp(p) for p in paths]
         if args.distinct_files and before[0][:2] == before[1][:2]:
             raise ValueError("reference and candidate point to the same file; use separate exports")
-        out = compare(*paths, args.timeout, require_audio=args.require_audio)
+        out = None
+        if args.fast_reject:
+            out = reject_first_frame(*paths, args.timeout, require_audio=args.require_audio)
+        if out is None:
+            out = compare(*paths, args.timeout, require_audio=args.require_audio)
         if [stamp(p) for p in paths] != before:
             raise ValueError("a render changed during comparison; wait for the export to finish")
     except (OSError, TypeError, ValueError, subprocess.SubprocessError) as exc:

@@ -181,3 +181,10 @@ establish file provenance or test effects that aren't in your sequence.
 Different packet boundaries or encoder settings can cause a mismatch even
 when the review looks or sounds the same. This is not a fuzzy quality test.
 The comparison reads both files and doesn't edit either one.
+
+Optionally add `--fast-reject` when diagnosing suspected bad exports. It can
+report a confirmed difference in the first decoded picture frame without
+checking the rest of either file. Matching, unreadable, or timed-out prefixes
+fall back to the full comparison. It never reports a pass from the first frame
+alone. Leave the flag off if you need full video decoding before classifying
+a picture mismatch; fast rejection does not diagnose damage later in the files.
