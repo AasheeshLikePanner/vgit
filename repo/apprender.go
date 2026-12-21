@@ -77,7 +77,7 @@ func (r *Repo) inheritedRenders(state string, t *tl.Timeline, sources ...*store.
 			if _, exists := kept[key]; exists {
 				continue
 			}
-			if ap, ok := m[key]; ok {
+			if ap, ok := m[key]; ok && !ap.PinnedOnly {
 				kept[key] = ap
 			}
 		}
@@ -157,12 +157,67 @@ func (r *Repo) Attach(rev, file string, from tl.Rat, app string) (int, error) {
 	if pr.VideoDuration > 0 {
 		duration = pr.VideoDuration
 	}
-	end := from.Add(ratOf(duration))
+	return r.attachStagedRender(context.Background(), t, c, staged, id, from, ratOf(duration), app, !pr.Audio, false)
+}
+
+// AttachVerifiedReview archives the very bytes whose digest and complete
+// decode were checked here. Unlike Attach, it will not attach partial ranges
+// or inherit playback from this artifact into a different commit.
+func (r *Repo) AttachVerifiedReview(ctx context.Context, rev, file, digest string, size int64, expected media.ReviewProbe) (int, error) {
+	wantID := media.RenderAssetID(digest)
+	if _, err := r.Media.RenderAssetPath(wantID); err != nil || size <= 0 {
+		return 0, errors.New("verified attachment needs an exact render digest and byte length")
+	}
+	if len(rev) != 64 || expected.AudioCh <= 0 {
+		return 0, errors.New("verified attachment needs a full commit hash and a decoded audio mix")
+	}
+	t, c, err := r.Load(rev)
+	if err != nil {
+		return 0, err
+	}
+	if string(c.Hash) != rev || len(c.Conflicts) != 0 {
+		return 0, errors.New("exact pinned commit unavailable or contains open merge decisions")
+	}
+	if !t.Rate.Eq(expected.Rate) || expected.Frames < 1 {
+		return 0, errors.New("expected render profile disagrees with the pinned timeline")
+	}
+	dir, err := os.MkdirTemp(r.S.Path("tmp"), "verified-render-")
+	if err != nil {
+		return 0, err
+	}
+	defer os.RemoveAll(dir)
+	staged, id, err := stageRenderAssetIn(ctx, file, dir, size)
+	if err != nil {
+		return 0, err
+	}
+	if id != wantID {
+		return 0, errors.New("render bytes do not match the verified receipt")
+	}
+	probed, err := media.ProbeReviewRender(ctx, staged, expected.ReviewProfile)
+	if err != nil {
+		return 0, err
+	}
+	if *probed != expected {
+		return 0, errors.New("measured render profile does not match the verified receipt")
+	}
+	return r.attachStagedRender(ctx, t, c, staged, id, tl.I(0), probed.VideoStreamDuration, "premiere-review", false, true)
+}
+
+// Publish a complete manifest under the same repository lock used by Attach,
+// transfer and GC. A failed check publishes no manifest or archive. An I/O
+// failure between archive and manifest publication can leave an unused asset,
+// but cannot expose a partial attachment.
+func (r *Repo) attachStagedRender(ctx context.Context, t *tl.Timeline, c *store.Commit, staged string, id tl.MediaID,
+	from, duration tl.Rat, app string, videoOnly, pinnedOnly bool) (int, error) {
+	end := from.Add(duration)
 	unlock, err := r.S.Lock()
 	if err != nil {
 		return 0, err
 	}
 	defer unlock()
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
 	if !r.S.Has(c.Hash) {
 		return 0, fmt.Errorf("version %s was pruned during attach: %w", short(c.Hash), store.ErrNotFound)
 	}
@@ -175,13 +230,23 @@ func (r *Repo) Attach(rev, file string, from tl.Rat, app string) (int, error) {
 	}
 	n := 0
 	same := map[tl.MediaID]bool{id: true}
-	tol := tl.R(1, 1000) // a container's duration can round a millisecond short
-	for _, p := range play.Pieces(t) {
+	tol := tl.R(1, 1000) // legacy attach uses a decimal container duration
+	pieces := play.Pieces(t)
+	if pinnedOnly {
+		tol = tl.I(0)
+		if len(pieces) == 0 || !pieces[0].Start.Eq(from) || !pieces[len(pieces)-1].Start.Add(pieces[len(pieces)-1].Dur).Eq(end) {
+			return 0, errors.New("verified render must cover the entire exact playback range")
+		}
+	}
+	for _, p := range pieces {
 		if p.Start.Less(from) || end.Add(tol).Less(p.Start.Add(p.Dur)) {
+			if pinnedOnly {
+				return 0, errors.New("verified render would leave an uncovered playback piece")
+			}
 			continue
 		}
 		key := p.ContentHash()
-		next := play.AppPiece{Media: id, Src: p.Start.Sub(from), App: app, VideoOnly: !pr.Audio}
+		next := play.AppPiece{Media: id, Src: p.Start.Sub(from), App: app, VideoOnly: videoOnly, PinnedOnly: pinnedOnly}
 		if current, ok := m[key]; ok {
 			matches, seen := same[current.Media]
 			if !seen {
@@ -191,13 +256,20 @@ func (r *Repo) Attach(rev, file string, from tl.Rat, app string) (int, error) {
 			if current.Src != next.Src || !matches {
 				return 0, fmt.Errorf("piece at %.3fs already has an app render; save a version with a new -app-state before attaching different frames", p.Start.Float())
 			}
+			if pinnedOnly && current.VideoOnly != next.VideoOnly {
+				return 0, errors.New("an existing attachment has a different playback mix")
+			}
 			next.VideoOnly = current.VideoOnly // matching legacy attachments keep their original mix
+			next.PinnedOnly = pinnedOnly || current.PinnedOnly
 		}
 		m[key] = next
 		n++
 	}
 	if n == 0 {
-		return 0, fmt.Errorf("the render (%.2fs from %.2fs) covers no whole piece of this version", duration, from.Float())
+		return 0, fmt.Errorf("the render (%.2fs from %.2fs) covers no whole piece of this version", duration.Float(), from.Float())
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, err
 	}
 	if err := r.publishRenderAsset(staged, id); err != nil {
 		return 0, err
@@ -222,6 +294,10 @@ func (r *Repo) sameRenderAsset(existing, archived tl.MediaID) bool {
 }
 
 func (r *Repo) stageRenderAsset(path string) (string, tl.MediaID, error) {
+	return stageRenderAssetIn(context.Background(), path, r.S.Path("tmp"), 0)
+}
+
+func stageRenderAssetIn(ctx context.Context, path, dir string, expectedSize int64) (string, tl.MediaID, error) {
 	info, err := os.Stat(path)
 	if err != nil {
 		return "", "", err
@@ -229,18 +305,22 @@ func (r *Repo) stageRenderAsset(path string) (string, tl.MediaID, error) {
 	if !info.Mode().IsRegular() {
 		return "", "", fmt.Errorf("app render %q is not a regular file", path)
 	}
+	if expectedSize != 0 && info.Size() != expectedSize {
+		return "", "", errors.New("render byte length does not match the verified receipt")
+	}
 	src, err := os.Open(path)
 	if err != nil {
 		return "", "", err
 	}
 	defer src.Close()
-	dst, err := os.CreateTemp(r.S.Path("tmp"), "render-*")
+	dst, err := os.CreateTemp(dir, "render-*")
 	if err != nil {
 		return "", "", err
 	}
 	name := dst.Name()
 	hash := sha256.New()
-	n, err := io.Copy(io.MultiWriter(dst, hash), src)
+	reader := contextReader{ctx: ctx, r: src}
+	n, err := io.Copy(io.MultiWriter(dst, hash), io.LimitReader(reader, info.Size()+1))
 	if err == nil {
 		after, statErr := src.Stat()
 		switch {
@@ -274,7 +354,7 @@ func (r *Repo) publishRenderAsset(staged string, id tl.MediaID) error {
 		return err
 	}
 	if _, err := os.Lstat(path); err == nil {
-		if _, err := r.Media.Locate(id); err == nil {
+		if err := r.Media.VerifyRenderAsset(id); err == nil {
 			return nil
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {

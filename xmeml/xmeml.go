@@ -50,13 +50,14 @@ type opaque struct {
 }
 
 type sourceFile struct {
-	ID       string  `xml:"id,attr,omitempty" json:",omitempty"`
-	Name     string  `xml:"name,omitempty" json:",omitempty"`
-	Path     string  `xml:"pathurl,omitempty" json:",omitempty"`
-	Rate     *rate   `xml:"rate,omitempty" json:",omitempty"`
-	Duration int64   `xml:"duration,omitempty" json:",omitempty"`
-	Timecode *opaque `xml:"timecode,omitempty" json:",omitempty"`
-	Media    *opaque `xml:"media,omitempty" json:",omitempty"`
+	ID       string   `xml:"id,attr,omitempty" json:",omitempty"`
+	Name     string   `xml:"name,omitempty" json:",omitempty"`
+	Path     string   `xml:"pathurl,omitempty" json:",omitempty"`
+	Rate     *rate    `xml:"rate,omitempty" json:",omitempty"`
+	Duration int64    `xml:"duration,omitempty" json:",omitempty"`
+	Timecode *opaque  `xml:"timecode,omitempty" json:",omitempty"`
+	Media    *opaque  `xml:"media,omitempty" json:",omitempty"`
+	Extra    []opaque `xml:",any" json:",omitempty"`
 }
 
 type audioSource struct {
@@ -111,8 +112,9 @@ type sequence struct {
 	Duration int64      `xml:"duration"`
 	Rate     rate       `xml:"rate"`
 	Media    struct {
-		Video *tracks `xml:"video,omitempty"`
-		Audio *tracks `xml:"audio,omitempty"`
+		Video *tracks  `xml:"video,omitempty"`
+		Audio *tracks  `xml:"audio,omitempty"`
+		Extra []opaque `xml:",any"`
 	} `xml:"media"`
 	Extra []opaque `xml:",any"`
 }
@@ -132,10 +134,19 @@ type trackMeta struct {
 }
 
 type clipMeta struct {
-	Attrs []xml.Attr   `json:",omitempty"`
-	File  *sourceFile  `json:",omitempty"`
-	Audio *audioSource `json:",omitempty"`
-	Extra []opaque     `json:",omitempty"`
+	Attrs      []xml.Attr   `json:",omitempty"`
+	File       *sourceFile  `json:",omitempty"`
+	Audio      *audioSource `json:",omitempty"`
+	Extra      []opaque     `json:",omitempty"`
+	RoundedOut *roundedOut  `json:",omitempty"`
+}
+
+// roundedOut records the source-frame boundary Premiere chose for a mixed-rate
+// edit. The engine uses exact sequence duration; only reuse this boundary if
+// the item has not been trimmed or conformed to a different rate.
+type roundedOut struct {
+	In, Out        int64
+	Duration, Rate tl.Rat
 }
 
 func meta(v any) map[string]any { return map[string]any{"xmeml": v} }

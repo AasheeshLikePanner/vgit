@@ -231,6 +231,15 @@ func fmtDur(d tl.Rat) string { return fmt.Sprintf("%.2fs", d.Float()) }
 
 // ---- the editing app <-> vgit ----
 
+// ValidateTimelinePath keeps Premiere's native project outside the interchange
+// workflow, even when an explicit checkout requests force-overwrite.
+func ValidateTimelinePath(path string) error {
+	if strings.EqualFold(filepath.Ext(path), ".prproj") {
+		return errors.New("native Premiere Pro projects (.prproj) cannot be read or written by VGit; export a sequence as Final Cut Pro XML (.xml) in Premiere and use that file")
+	}
+	return nil
+}
+
 // ReadOTIO imports an editor export against the current branch (so clip ids
 // survive apps that drop metadata) and registers its media.
 func (r *Repo) ReadOTIO(path string) (*tl.Timeline, error) {
@@ -242,6 +251,9 @@ func (r *Repo) ReadOTIO(path string) (*tl.Timeline, error) {
 }
 
 func (r *Repo) readOTIO(path string, prev *tl.Timeline) (*tl.Timeline, error) {
+	if err := ValidateTimelinePath(path); err != nil {
+		return nil, err
+	}
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -374,6 +386,9 @@ func hashBytes(b []byte) string {
 // to overwrite a file vgit did not write, or one changed since vgit wrote
 // it (unsaved work in the app), unless force is set.
 func (r *Repo) Export(rev, path string, force bool) error {
+	if err := ValidateTimelinePath(path); err != nil {
+		return err
+	}
 	t, _, err := r.Load(rev)
 	if err != nil {
 		return err

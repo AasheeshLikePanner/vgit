@@ -18,6 +18,14 @@ VGit is an independent prototype inspired by [Cardboard's Hard Problem #10](http
 - Guard branch updates against stale writes; expose editing operations over HTTP and MCP.
 - Import and export OpenTimelineIO (OTIO) and supported Premiere XML timelines.
 
+## Premiere Pro development preview
+
+- Merge supported cuts from Premiere's Final Cut Pro XML exports.
+- Snapshot and restore saved `.prproj` files byte-for-byte. This preserves a saved project; it does not merge native effects.
+- The [UXP developer panel](integrations/premiere-uxp/README.md) can request an export inside Premiere Pro 26.2+ without Media Encoder. Checking for a file does not verify the export.
+
+Verified on Linux: the Go suite, 63 packaged panel checks using Adobe host mocks, and 81 exact restores of public projects. Native Premiere and Media Encoder execution, full effect rendering, and editable native roundtrips have not been verified. This is not a signed Premiere plug-in release. Use a disposable project copy.
+
 ## Quick start
 
 Requires Go 1.25.4+, FFmpeg and FFprobe.
@@ -42,6 +50,8 @@ vgit serve
 ```
 
 Open http://localhost:7878 to browse history, compare branches and preview a merge. Run `vgit help` for the full command list.
+
+**Premiere XML:** [Try an inspection, two-branch merge, and render without Premiere](docs/premiere-xml-quickstart.md).
 
 ## How it works
 

@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>VGit Interchange</title>
+  <link rel="stylesheet" href="panel.css">
+</head>
+<body>
+  <main id="interchange">
+    <header>
+      <h1>VGit Interchange</h1>
+      <p>Version a Premiere timeline, then open the result in a separate project.</p>
+    </header>
+    <section class="selection-card" aria-labelledby="selection-title">
+      <h2 id="selection-title">Active sequence</h2>
+      <div id="selection" role="status" aria-atomic="true">Open a Premiere project and select a timeline.</div>
+      <div id="tracks"></div>
+      <p id="selection-identity" class="note identity"></p>
+      <div class="actions selection-actions">
+        <sp-button id="refresh" variant="secondary">Refresh</sp-button>
+        <sp-button id="effects" variant="secondary" disabled>Save clip effect inventory</sp-button>
+      </div>
+    </section>
+    <section aria-label="Timeline interchange">
+      <h2>Round trip</h2>
+      <p>Export Final Cut Pro 7 XML, merge the edits with the VGit CLI, then import the returned XML here.</p>
+      <div class="actions">
+        <sp-button id="export" variant="accent" disabled>Export active sequence</sp-button>
+        <sp-button id="import" variant="secondary">Import into new project</sp-button>
+      </div>
+      <p class="note">XML is an interchange format, not a native Premiere backup. Review Premiere’s translation report and any relink or fidelity warnings before editing the result.</p>
+    </section>
+    <p id="status" class="operation-status" role="status" aria-atomic="true"></p>
+    <section class="review" aria-label="Review video">
+      <h2>Review video</h2>
+      <p>Export the active sequence with your .epr video preset.</p>
+      <div class="actions">
+        <sp-button id="render" variant="secondary" disabled>Queue in Media Encoder</sp-button>
+        <sp-button id="render-direct" variant="secondary" disabled>Request in Premiere</sp-button>
+      </div>
+      <p id="render-support" class="note"></p>
+      <p id="render-status" class="operation-status" role="status" aria-atomic="true"></p>
+      <p id="render-direct-support" class="note"></p>
+      <p id="render-direct-status" class="operation-status" role="status" aria-atomic="true"></p>
+      <div class="actions">
+        <sp-button id="inspect-direct" variant="secondary" disabled>Check Premiere output</sp-button>
+        <sp-button id="release-direct" variant="secondary" disabled>Allow another render</sp-button>
+      </div>
+    </section>
+  </main>
+  <script src="panel.js"></script>
+</body>
+</html>

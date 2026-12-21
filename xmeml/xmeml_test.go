@@ -3,12 +3,133 @@ package xmeml
 import (
 	"bytes"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/AasheeshLikePanner/vgit/media"
 	tl "github.com/AasheeshLikePanner/vgit/timeline"
 )
+
+func fixture(t *testing.T, name string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("testdata", "otio-fcp-adapter", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func TestPremiereExportFixtureRoundTrip(t *testing.T) {
+	data := fixture(t, "premiere_enable_property.xml")
+	report, err := Inspect(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !report.Compatible || report.Clips != 16 || report.VideoTracks+report.AudioTracks != 9 ||
+		report.FrameRate != "25" || report.DeclaredFrames != 256 || report.DisabledClips == 0 {
+		t.Fatalf("unexpected Adobe fixture report: %+v", report)
+	}
+	before, err := Import(data, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := Export(before, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := Import(encoded, before, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changes := tl.Diff(before, after); len(changes) != 0 {
+		t.Fatalf("real XML fixture round trip changed the cut: %+v", changes)
+	}
+	again, err := Export(after, nil)
+	if err != nil || !bytes.Equal(encoded, again) {
+		t.Fatalf("export changed on repeat: %v", err)
+	}
+}
+
+func TestPremiereFixtureReportsNestsAndTransitions(t *testing.T) {
+	data := fixture(t, "premiere_example.xml")
+	report, err := Inspect(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hits := map[string]int{}
+	for _, issue := range report.Blockers {
+		hits[issue.Feature]++
+	}
+	if report.Compatible || hits["transitionitem"] != 2 || hits["sequence"] != 3 {
+		t.Fatalf("expected all transitions and nests, got %+v", report)
+	}
+	if _, err := Import(data, nil, nil); err == nil || !strings.Contains(err.Error(), "premiere inspect") {
+		t.Fatalf("unsupported Adobe timeline was not rejected: %v", err)
+	}
+}
+
+func TestMixedNTSCExportKeepsPremiereBoundaryAndWindowsURL(t *testing.T) {
+	url := "file://localhost/D%3a/media/Take%20Two.mov"
+	input := []byte(strings.ReplaceAll(`<xmeml version="4"><sequence><name>30-ish</name><duration>30</duration>
+	<rate><timebase>30</timebase><ntsc>TRUE</ntsc></rate>
+	<media><video><track><clipitem id="first"><name>Take Two</name><start>0</start><end>30</end><in>10</in><out>36</out>
+	<rate><timebase>25</timebase><ntsc>FALSE</ntsc></rate>
+	<file id="camera"><name>Take Two.mov</name><duration>80</duration><pathurl>URL</pathurl></file>
+	</clipitem></track></video></media></sequence></xmeml>`, "URL", url))
+	before, err := Import(input, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := before.Items[before.Storyline[0]]
+	if !before.Rate.Eq(tl.R(30000, 1001)) || !first.Dur().Eq(tl.R(1001, 1000)) {
+		t.Fatalf("incorrect mixed-rate timing: %s fps, %s seconds", before.Rate, first.Dur())
+	}
+	out, err := Export(before, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), "<out>36</out>") || !strings.Contains(string(out), url) {
+		t.Fatalf("untrimmed export lost editor boundary or portable URL:\n%s", out)
+	}
+	after, err := Import(out, before, nil)
+	if err != nil || !bytes.Equal(tl.Canon(before), tl.Canon(after)) {
+		t.Fatalf("mixed-rate XML round trip changed timeline: %v", err)
+	}
+	first.Out = first.In.Add(tl.I(24).Div(before.Rate))
+	out, err = Export(before, nil)
+	if err != nil || !strings.Contains(string(out), "<out>30</out>") {
+		t.Fatalf("edited export carried stale boundary: %v\n%s", err, out)
+	}
+}
+
+func TestSparsePremiereLinksSurviveRoundTrip(t *testing.T) {
+	data := []byte(`<xmeml version="4"><sequence><name>Links</name><duration>25</duration>
+		<rate><timebase>25</timebase></rate><media><video><track>
+		<clipitem id="v"><name>Picture</name><start>0</start><end>25</end><in>0</in><out>25</out>
+		<file id="f"><pathurl>file:///source.mov</pathurl><duration>25</duration></file>
+		<link><linkclipref>a</linkclipref><mediatype>audio</mediatype><trackindex>1</trackindex><clipindex>1</clipindex></link>
+		</clipitem></track></video><audio><track>
+		<clipitem id="a"><name>Audio</name><start>0</start><end>25</end><in>0</in><out>25</out><file id="f"/></clipitem>
+		</track></audio></media></sequence></xmeml>`)
+	timeline, err := Import(data, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lead string
+	for _, item := range timeline.Items {
+		l := string(item.Props["xmeml.link"])
+		if l == "" || lead != "" && lead != l {
+			t.Fatalf("one-way link did not produce a shared group: %q vs %q", lead, l)
+		}
+		lead = l
+	}
+	encoded, err := Export(timeline, nil)
+	if err != nil || strings.Count(string(encoded), "<link>") != 4 {
+		t.Fatalf("did not write reciprocal links: %v\n%s", err, encoded)
+	}
+}
 
 func TestRoundTripSelfClosingFileReference(t *testing.T) {
 	input := []byte(`<xmeml version="4"><sequence>

@@ -21,6 +21,9 @@ type AppPiece struct {
 	Src       tl.Rat     `json:"s"`
 	App       string     `json:"app,omitempty"`
 	VideoOnly bool       `json:"video_only,omitempty"`
+	// PinnedOnly is set by validated full-sequence attachments. Never carry
+	// these to another revision just because some pieces happen to match.
+	PinnedOnly bool `json:"pinned_only,omitempty"`
 }
 
 // ContentHash identifies what a piece shows (its layers, not how vgit renders

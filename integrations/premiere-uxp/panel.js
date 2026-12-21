@@ -1,0 +1,262 @@
+"use strict";
+
+const ppro = require("premierepro");
+const { entrypoints, storage } = require("uxp");
+const { createWorkflow } = require("./workflow.js");
+const { createEffectInspector } = require("./effects.js");
+const { createRenderWorkflow } = require("./render.js");
+const { createDirectRenderWorkflow } = require("./render-direct.js");
+
+const workflow = createWorkflow(ppro, storage.localFileSystem);
+const inspectEffects = createEffectInspector(ppro, storage.localFileSystem);
+const rendererOptions = { binaryFormat: storage.formats?.binary };
+const renderer = createRenderWorkflow(ppro, storage.localFileSystem, rendererOptions);
+const directRenderer = createDirectRenderWorkflow(ppro, storage.localFileSystem, rendererOptions);
+let busy = false;
+let canExport = false;
+let displayedSelectionKey = null;
+let mounted = false;
+
+function wire() {
+  const refresh = document.getElementById("refresh");
+  const exportButton = document.getElementById("export");
+  const importButton = document.getElementById("import");
+  const effectsButton = document.getElementById("effects");
+  const renderButton = document.getElementById("render");
+  const renderSupportNote = document.getElementById("render-support");
+  const directButton = document.getElementById("render-direct");
+  const inspectButton = document.getElementById("inspect-direct");
+  const releaseButton = document.getElementById("release-direct");
+  const directSupportNote = document.getElementById("render-direct-support");
+  const directStatus = document.getElementById("render-direct-status");
+  const selection = document.getElementById("selection");
+  const tracks = document.getElementById("tracks");
+  const identity = document.getElementById("selection-identity");
+  const status = document.getElementById("status");
+  const renderStatus = document.getElementById("render-status");
+  if (!refresh || mounted) return null;
+  mounted = true;
+  let renderPending = false;
+  let refreshPending = false;
+  let renderUnavailable = "";
+  let directUnavailable = "";
+  let directRequest;
+
+  function directBlocksRender() {
+    return !!directRequest && !directRequest.released;
+  }
+
+  function setBusy(value) {
+    busy = value;
+    refresh.disabled = importButton.disabled = value;
+    effectsButton.disabled = exportButton.disabled = value || !canExport;
+    const renderBlocked = value || !canExport || renderPending || directBlocksRender();
+    renderButton.disabled = renderBlocked || !!renderUnavailable;
+    directButton.disabled = renderBlocked || !!directUnavailable;
+    inspectButton.disabled = value || !directRequest;
+    releaseButton.disabled = value || !directBlocksRender();
+  }
+
+  function setStatus(message, isError, target = status, phase = "") {
+    target.setAttribute("data-error", isError ? "true" : "false");
+    target.setAttribute("data-phase", phase);
+    if (target.textContent !== message) target.textContent = message;
+  }
+
+  async function refreshSelection() {
+    canExport = false;
+    displayedSelectionKey = null;
+    renderUnavailable = renderer.unavailableReason();
+    renderSupportNote.textContent = renderUnavailable;
+    directUnavailable = directRenderer.unavailableReason();
+    directSupportNote.textContent = directUnavailable;
+    // Hold the last visible metadata while disabled controls await a coherent refresh.
+    let current;
+    try {
+      current = await workflow.getMetadata();
+    } catch (error) {
+      selection.textContent = "Could not confirm the active sequence. Use Refresh.";
+      tracks.textContent = identity.textContent = "";
+      throw error;
+    }
+    canExport = current.state === "ready" && typeof current.selectionKey === "string";
+    if (canExport) displayedSelectionKey = current.selectionKey;
+    if (canExport) {
+      selection.textContent = `${current.project} / ${current.sequence}`;
+      tracks.textContent = `${current.video} video · ${current.audio} audio · ${current.captions} caption tracks`;
+      identity.textContent = `Project path reported by Premiere: ${current.projectPath || "not available"}\nSequence GUID: ${current.sequenceGuid}`;
+    } else {
+      tracks.textContent = identity.textContent = "";
+      if (current.state === "selection-changed") {
+        selection.textContent = "Could not confirm the active sequence. Use Refresh.";
+      } else {
+        selection.textContent = current.state === "no-project"
+          ? "Open a Premiere project to export."
+          : `Select a sequence in ${current.project}.`;
+      }
+    }
+  }
+
+  function invalidateSelectionIfStale(error) {
+    if (/active sequence (differs|changed)|sequence (duration|frame size or track counts) changed/i.test(error?.message || "")) {
+      canExport = false;
+      displayedSelectionKey = null;
+      selection.textContent = "The active sequence changed. Use Refresh.";
+      tracks.textContent = identity.textContent = "";
+    }
+  }
+
+  async function finishOperation() {
+    while (refreshPending) {
+      refreshPending = false;
+      try { await refreshSelection(); } catch (_) {
+        // Keep the original operation status and leave unverified actions disabled.
+      }
+    }
+    setBusy(false);
+  }
+
+  async function run(label, action, refreshAfter = false) {
+    if (busy) return;
+    setBusy(true);
+    setStatus(label, false);
+    try {
+      const result = await action();
+      if (result?.state === "exported") {
+        setStatus(`Exported ${result.name}:\n${result.path}\n\nOpen this XML in the VGit CLI.`, false);
+      } else if (result?.state === "effects-exported") {
+        setStatus(`Saved effect inventory for ${result.clips} clips:\n${result.path}\nThis is structure only, not a fidelity check.`, false);
+      } else if (result?.state === "imported") {
+        setStatus(`Saved a new review project:\n${result.path}\n\nSequences: ${result.names.join(", ")}\nCheck relinking and Premiere’s translation report.`, false);
+      } else if (result?.state === "cancelled") {
+        setStatus("Cancelled. No project changes made.", false);
+      } else {
+        setStatus("", false);
+      }
+      if (refreshAfter && result?.state === "imported") {
+        try { await refreshSelection(); } catch (_) {
+          selection.textContent = "Review project imported. Use Refresh to read its active sequence.";
+        }
+      }
+    } catch (error) {
+      invalidateSelectionIfStale(error);
+      setStatus(error.message || String(error), true);
+    } finally {
+      await finishOperation();
+    }
+  }
+
+  const refreshNow = async () => {
+    if (busy) {
+      refreshPending = true;
+      return;
+    }
+    setBusy(true);
+    selection.setAttribute("aria-busy", "true");
+    try {
+      await refreshSelection();
+    } catch (_) {
+      // The selection card itself already reports the failure.
+    } finally {
+      selection.setAttribute("aria-busy", "false");
+      await finishOperation();
+    }
+  };
+  refresh.addEventListener("click", refreshNow);
+  exportButton.addEventListener("click", () => run("Choose a folder for the new XML export…", () => workflow.exportSequence(displayedSelectionKey)));
+  effectsButton.addEventListener("click", () => run("Choose a folder for the clip effect inventory…", () => inspectEffects(displayedSelectionKey)));
+  importButton.addEventListener("click", () => run("Choose XML you trust, then a folder for a new review project…", workflow.importIntoNewProject, true));
+  renderButton.addEventListener("click", async () => {
+    if (busy || renderPending || directBlocksRender() || renderUnavailable || !canExport) return;
+    setBusy(true);
+    setStatus("Choose an Adobe Media Encoder .epr preset, then an output folder…", false, renderStatus);
+    try {
+      const result = await renderer.queueSequence(displayedSelectionKey);
+      if (result.state === "cancelled") {
+        setStatus("Cancelled. Nothing was queued.", false, renderStatus);
+        return;
+      }
+      renderPending = true;
+      setStatus(`Queued ${result.name} in Media Encoder. Start the render there if it hasn’t started.\n\n${result.path}`, false, renderStatus, "queued");
+      void result.completion.then((outcome) => {
+        renderPending = false;
+        if (outcome.state === "rendered") {
+          setStatus(`Render complete. Found the video (${outcome.size} bytes):\n${outcome.path}`, false, renderStatus, "artifact");
+        } else {
+          setStatus(`Render not verified. ${outcome.reason}\n\n${outcome.path}`, true, renderStatus, "unverified");
+        }
+        setBusy(busy);
+      });
+    } catch (error) {
+      invalidateSelectionIfStale(error);
+      setStatus(error.message || String(error), true, renderStatus);
+    } finally {
+      await finishOperation();
+    }
+  });
+  function showDirectRequest(extra = "", isError = false) {
+    const { result, observation, released } = directRequest;
+    const note = released
+      ? "You allowed another render. This did not complete or cancel the previous request."
+      : "Check Premiere before allowing another render.";
+    const details = [extra, `${result.reason} Completion is not verified. ${note}`, observation].filter(Boolean).join("\n");
+    setStatus(`${details}\n\n${result.path}`, isError || result.request === "declined", directStatus, "unverified");
+  }
+
+  directButton.addEventListener("click", async () => {
+    if (busy || renderPending || directBlocksRender() || directUnavailable || !canExport) return;
+    setBusy(true);
+    setStatus("Choose an .epr video preset, then an output folder. The request runs in Premiere, not Media Encoder.", false, directStatus);
+    try {
+      const result = await directRenderer.requestSequence(displayedSelectionKey);
+      if (result.state === "cancelled") {
+        if (!directRequest) setStatus("Cancelled. No export requested.", false, directStatus);
+        else showDirectRequest("No new export requested.");
+        return;
+      }
+      directRequest = { result, observation: "", released: false };
+      showDirectRequest();
+    } catch (error) {
+      invalidateSelectionIfStale(error);
+      const message = error.message || String(error);
+      if (directRequest) showDirectRequest(message, true);
+      else setStatus(message, true, directStatus);
+    } finally {
+      await finishOperation();
+    }
+  });
+
+  inspectButton.addEventListener("click", async () => {
+    if (busy || !directRequest) return;
+    setBusy(true);
+    try {
+      const { size, timedOut } = await directRequest.result.inspect();
+      if (timedOut) directRequest.observation = "The output check timed out. You can check again.";
+      else if (size === null) directRequest.observation = "No file could be read at the expected path yet.";
+      else directRequest.observation = `A file is present (${size} bytes). It may still be incomplete.`;
+      showDirectRequest();
+    } finally {
+      await finishOperation();
+    }
+  });
+
+  releaseButton.addEventListener("click", () => {
+    if (busy || !directBlocksRender()) return;
+    directRequest.released = true;
+    showDirectRequest();
+    setBusy(false);
+  });
+  return refreshNow;
+}
+
+let refreshPanel;
+entrypoints.setup({
+  panels: {
+    vgitInterchange: {
+      show() {
+        refreshPanel = refreshPanel || wire();
+        if (refreshPanel) void refreshPanel();
+      },
+    },
+  },
+});

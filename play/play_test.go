@@ -48,16 +48,29 @@ func TestFractionalRatePieceKeepsLastFrame(t *testing.T) {
 	}
 	rate := tl.R(24000, 1001)
 	dur := tl.I(48).Div(rate)
-	piece := &Piece{Rate: rate, Start: dur, Dur: dur, Layers: []Layer{
-		{Media: reg.ID(source), Video: true, Dur: dur},
-	}}
 	renderer := NewRenderer(filepath.Join(dir, "cache"), reg, media.NewProxies(filepath.Join(dir, "proxy"), reg, 1))
-	path, err := renderer.Render(context.Background(), piece, "ts")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := len(lumas(t, path)); got != 48 {
-		t.Fatalf("decoded %d frames, want 48", got)
+	for _, tc := range []struct {
+		name   string
+		freeze bool
+	}{{"normal", false}, {"freeze", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			piece := &Piece{Rate: rate, Start: dur, Dur: dur, Layers: []Layer{
+				{Media: reg.ID(source), Video: true, Dur: dur, Freeze: tc.freeze},
+			}}
+			path, err := renderer.Render(context.Background(), piece, "ts")
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := lumas(t, path)
+			if len(got) != 48 {
+				t.Fatalf("decoded %d frames, want 48", len(got))
+			}
+			for i, y := range got {
+				if y < 60 || y > 100 { // red is near 81; the black canvas is 16
+					t.Fatalf("frame %d luma %.1f, want red source picture", i, y)
+				}
+			}
+		})
 	}
 }
 
@@ -597,7 +610,9 @@ func TestProxyWindowFrameExact(t *testing.T) {
 	need(t)
 	d := t.TempDir()
 	src := filepath.Join(d, "long.mp4")
-	ff(t, "-f", "lavfi", "-i", `color=c=black:s=320x90:r=30000/1001:d=660,format=gray,geq=lum='255*mod(floor(N/pow(2\,floor(X/20)))\,2)'`,
+	// A 64x18 input keeps all 16 four-pixel bars and the same aspect ratio.
+	// The seek window and decoded frame checks do not need a large raster.
+	ff(t, "-f", "lavfi", "-i", `color=c=black:s=64x18:r=30000/1001:d=660,format=gray,geq=lum='255*mod(floor(N/pow(2\,floor(X/4)))\,2)'`,
 		"-c:v", "libx264", "-preset", "ultrafast", "-qp", "0", "-pix_fmt", "yuv420p", "-g", "300", src)
 	reg, _ := media.OpenRegistry(filepath.Join(d, "m.json"))
 	px := media.NewProxies(filepath.Join(d, "px"), reg, 2)

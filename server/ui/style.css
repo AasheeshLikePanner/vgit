@@ -75,7 +75,7 @@ select { padding-right: 24px; }
 #bar > div { min-width: 0; flex: 1; display: flex; align-items: baseline; gap: 10px; }
 #title { font: 400 24px/1.1 var(--serif); color: #fff; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex-shrink: 1; }
 #bar button { flex-shrink: 0; }
-#bar p { margin: 0; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#bar p { flex-shrink: 0; max-width: 65%; margin: 0; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #stage { padding: 8px 18px; min-height: 0; display: grid; place-items: center; }
 .screen {
   position: relative; background: #000; border-radius: var(--r-lg); overflow: hidden;

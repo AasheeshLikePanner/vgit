@@ -1,0 +1,136 @@
+package play
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os/exec"
+	"strconv"
+	"strings"
+
+	"github.com/AasheeshLikePanner/vgit/media"
+	tl "github.com/AasheeshLikePanner/vgit/timeline"
+)
+
+// OverlayPreviewInput describes a half-open frame range of a private local source snapshot.
+type OverlayPreviewInput struct {
+	File    string
+	In, Out int64
+}
+
+// RenderPremiereOverlayPreview is a narrow picture-only renderer, not Premiere.
+// It only accepts matched SDR 720p/24 mp4 video and a static pixel translation.
+func RenderPremiereOverlayPreview(ctx context.Context, output string, base []OverlayPreviewInput, upper OverlayPreviewInput, dx, dy int) error {
+	const w, h, fps = 1280, 720, 24
+	if len(base) == 0 || len(base) > 4 || dx != 0 || dy < -360 || dy > 360 || dy%2 != 0 ||
+		upper.In < 0 || upper.Out <= upper.In || upper.Out-upper.In > 240 {
+		return fmt.Errorf("unsupported static overlay preview geometry or range")
+	}
+	length := int64(0)
+	for _, s := range base {
+		if s.In < 0 || s.Out <= s.In || s.Out-s.In > 240 {
+			return fmt.Errorf("invalid lower source range")
+		}
+		length += s.Out - s.In
+	}
+	if length != upper.Out-upper.In {
+		return fmt.Errorf("overlay source ranges do not cover the same frames")
+	}
+	inputs := append(append([]OverlayPreviewInput(nil), base...), upper)
+	checked := map[string]int64{}
+	args := []string{"-hide_banner", "-v", "error", "-xerror", "-nostdin", "-y", "-filter_complex_threads", "1"}
+	var graph []string
+	var lower strings.Builder
+	for i, s := range inputs {
+		n, ok := checked[s.File]
+		if !ok {
+			var err error
+			n, err = overlayInputFrames(ctx, s.File)
+			if err != nil {
+				return fmt.Errorf("preview source %d: %w", i+1, err)
+			}
+			checked[s.File] = n
+		}
+		if s.Out > n {
+			return fmt.Errorf("preview source %d is shorter than frame %d", i+1, s.Out)
+		}
+		// FFmpeg otherwise sizes each input decoder for the full host.
+		args = append(args, "-protocol_whitelist", "file", "-f", "mov", "-enable_drefs", "0", "-use_absolute_path", "0", "-threads", "2", "-noautorotate", "-i", s.File)
+		graph = append(graph, fmt.Sprintf("[%d:v:0]trim=start_frame=%d:end_frame=%d,setpts=PTS-STARTPTS,format=gbrp[s%d]", i, s.In, s.Out, i))
+		if i < len(base) {
+			fmt.Fprintf(&lower, "[s%d]", i)
+		}
+	}
+	if len(base) > 1 {
+		graph = append(graph, fmt.Sprintf("%sconcat=n=%d:v=1:a=0[lower]", lower.String(), len(base)))
+	} else {
+		graph = append(graph, lower.String()+"null[lower]")
+	}
+	graph = append(graph,
+		"[lower]split=2[ground][back]",
+		fmt.Sprintf("[back]crop=%d:%d:0:%d[region]", w, h-absOverlay(dy), max(0, dy)),
+		fmt.Sprintf("[s%d]crop=%d:%d:0:%d[top]", len(base), w, h-absOverlay(dy), max(0, -dy)),
+		"[region][top]blend=all_mode=overlay:shortest=1[patch]",
+		fmt.Sprintf("[ground][patch]overlay=x=0:y=%d:format=gbrp:shortest=1,format=yuv420p,settb=1/24,setpts=N,fps=fps=24:eof_action=pass[out]", max(0, dy)),
+	)
+	args = append(args, "-filter_complex", strings.Join(graph, ";"), "-map", "[out]", "-an",
+		"-r", "24", "-fps_mode", "cfr", "-c:v", "libx264", "-threads", "2", "-preset", "fast", "-crf", "12",
+		"-movflags", "+faststart", "-f", "mp4", output)
+	b, err := exec.CommandContext(ctx, "ffmpeg", args...).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("render static overlay preview: %w: %s", err, strings.TrimSpace(string(b)))
+	}
+	_, err = media.ProbeReviewRender(ctx, output, media.ReviewProfile{Width: w, Height: h, Rate: tl.I(fps), Frames: length})
+	if err != nil {
+		return fmt.Errorf("verify picture-only preview: %w", err)
+	}
+	return nil
+}
+
+func absOverlay(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
+func overlayInputFrames(ctx context.Context, name string) (int64, error) {
+	b, err := exec.CommandContext(ctx, "ffprobe", "-v", "error", "-protocol_whitelist", "file", "-f", "mov",
+		"-enable_drefs", "0", "-use_absolute_path", "0", "-of", "json",
+		"-select_streams", "v:0", "-show_entries", "stream=nb_frames,sample_aspect_ratio,pix_fmt,color_range,color_space,color_primaries,color_transfer,field_order:stream_side_data", name).Output()
+	if err != nil {
+		return 0, fmt.Errorf("read local MP4 source: %w", err)
+	}
+	var data struct {
+		Streams []struct {
+			Count   string            `json:"nb_frames"`
+			SAR     string            `json:"sample_aspect_ratio"`
+			Pixel   string            `json:"pix_fmt"`
+			Range   string            `json:"color_range"`
+			Matrix  string            `json:"color_space"`
+			Primary string            `json:"color_primaries"`
+			Gamma   string            `json:"color_transfer"`
+			Field   string            `json:"field_order"`
+			Side    []json.RawMessage `json:"side_data_list"`
+		} `json:"streams"`
+	}
+	if err := json.Unmarshal(b, &data); err != nil {
+		return 0, err
+	}
+	if len(data.Streams) != 1 {
+		return 0, fmt.Errorf("the preview requires one timed video stream")
+	}
+	s := data.Streams[0]
+	n, nerr := strconv.ParseInt(s.Count, 10, 64)
+	// This first preview supports the untagged SDR profile of the verified
+	// producer samples. Explicit alternate profiles need independent evidence.
+	unknown := func(k string) bool { return k == "" || k == "unknown" }
+	if nerr != nil || n < 1 || n > 2880 || s.SAR != "1:1" || s.Pixel != "yuv420p" || s.Field != "progressive" ||
+		!unknown(s.Range) || !unknown(s.Matrix) || !unknown(s.Primary) || !unknown(s.Gamma) || len(s.Side) != 0 {
+		return 0, fmt.Errorf("expected untagged progressive square-pixel SDR video no longer than two minutes")
+	}
+	if _, err := media.ProbeReviewVideoSource(ctx, name, media.ReviewProfile{Width: 1280, Height: 720, Rate: tl.I(24), Frames: n}); err != nil {
+		return 0, err
+	}
+	return n, nil
+}

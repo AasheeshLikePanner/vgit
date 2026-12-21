@@ -221,7 +221,9 @@ func BenchmarkMatchTrimmedClips(b *testing.B) {
 		for j := range clips {
 			clips[j].ID = ""
 		}
-		assignIDs(pp, prev)
+		if err := assignIDs(pp, prev, false); err != nil {
+			b.Fatal(err)
+		}
 		if clips[size-1].ID != prev.Storyline[size-1] {
 			b.Fatal("trim lost its clip ID")
 		}
