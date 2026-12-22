@@ -14,14 +14,35 @@ Adobe references: [component parameter](https://developer.adobe.com/premiere/uxp
 
 ## Scratch edit / save and reopen exercise: static built-in Opacity
 
-This is a **manual native edit with read-only observations**, not an automated writer. In Premiere 26.2+, use an isolated disposable project with ordinary video and exactly one English-language static Opacity control. Do not use the only copy of a project. Keep the panel loaded. Make a separate physical copy named `VGit-scratch-<name>.prproj`, not a symlink. The panel cannot verify physical-file lineage.
+This is a **manual native edit with read-only observations**, not an automated writer. In Premiere 26.2+, use an isolated disposable project with ordinary video and exactly one English-language static Opacity control. Do not use the only copy of a project. Keep the panel loaded. Make a separate physical copy named `VGit-scratch-<name>.prproj`, not a symlink or hard link. The panel cannot verify physical-file lineage.
 
-1. Capture a nonzero Opacity in the original. Open the unchanged disposable copy and check the same selected clip. The reported project/sequence/source identifiers, track, bounds and component observations must match, except for the path. Changed copy GUIDs fail closed.
+1. Capture a nonzero Opacity in the original. Close the source without saving changes and wait for the matching source path/GUID close event. The exercise invalidates on a matching source reopen before the scratch reread. Open the unchanged disposable copy and check the same selected clip. The reported project/sequence/source identifiers, track, bounds and component observations must match, except for the path. Changed copy GUIDs fail closed.
 2. In Premiere, change **only that scratch clip’s Opacity to 0%**. Verify the change in the panel. Nonstatic, ambiguous, nonnumeric and unsupported target controls refuse. Other observable component/parameter data must remain unchanged.
 3. Save, close and reopen the scratch file. The panel must receive Adobe’s matching **CLOSED then OPENED** project events for this path and GUID. Switching tabs, re-reading the active timeline, and events for the source do not qualify. Select the same reopened clip and check it. Lastly select the original clip in its original project and confirm its observed baseline is unchanged. Reset clears all observations/listeners; it does **not** undo edits. If anything goes wrong, discard the disposable copy manually.
 4. A completed observation covers only this selected clip and scalar. Opaque effect data, file hashes, every dependency, visual output, merge and broad native editability are not verified. This exercise has only been validated with host mocks; no native execution is asserted.
 
 **Why no automatic write/rollback?** Adobe documents [Project.lockedAccess and executeTransaction](https://developer.adobe.com/premiere/uxp/ppro-reference/classes/project) with synchronous callbacks. The [ComponentParam](https://developer.adobe.com/premiere/uxp/ppro-reference/classes/componentparam) value read and selection APIs require asynchronous results. The static setter takes a new keyframe but no expected-old value. These documented interfaces alone do not establish an atomic target/value guard across the awaited reads and write. An unconditional rollback could overwrite another edit. This experiment never calls a transaction, undo, save, open, close, or filesystem API. Its own timeout limits reads, not human interaction between stages.
+
+**Independent file check (POSIX only):** Before opening the scratch copy run
+`python3 check-scratch-pair.py /abs/original.prproj /abs/VGit-scratch-copy.prproj`.
+Keep the emitted source hash. After saving and closing the scratch, run the same
+command with `--baseline-sha256 SOURCE_HASH`. It checks distinct regular files,
+rejects symlinks/hardlinks, requires identical initial bytes, and verifies the
+source bytes are unchanged and the saved scratch bytes differ at observation time.
+This is not a filesystem lock, an Adobe host check, or proof *what* changed; use
+the selected-clip observations above too. A different editor could still change
+either file after these checks. No automatic setter or rollback is authorized.
+
+**Reproducible transaction blocker:** With source closed, start an observed
+scratch clip at 75%. Let the UXP async value read finish, then have an editor
+change that same clip to 65% before the plugin enters the write lock. GUID, path,
+selection and parameter identity do not have to change. The synchronous transaction
+has no expected-old-value argument; setting zero would silently replace 65%.
+A post-write read returning zero cannot distinguish these histories. Awaiting a
+reread inside the callback is not a documented fix; Adobe's [ESLint guidance](https://blog.developer.adobe.com/en/publish/2026/08/new-eslint-plugin-catches-common-premiere-uxp-bugs)
+explicitly excludes asynchronous work there. A future writer needs an atomic
+expected-state operation or a separately enforced exclusive scratch editing
+session; a new filename, extra mock, or a second pre-read does not provide one.
 
 Lifecycle sources: [ProjectClosedEvent](https://developer.adobe.com/premiere/uxp/ppro-reference/events/projectclosedevent), [ProjectEvent](https://developer.adobe.com/premiere/uxp/ppro-reference/events/projectevent), [EventManager](https://developer.adobe.com/premiere/uxp/ppro-reference/classes/eventmanager). `node --test *.test.js` exercises both panels’ observation logic and the scalar workflow refusal paths.
 

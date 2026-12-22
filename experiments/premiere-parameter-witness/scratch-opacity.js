@@ -33,6 +33,8 @@ function createScratchExercise(ppro,onChange=()=>{},read=capture, targetName="op
   const subscriptions=[];
   const instructions={
     source:"Select one clip in the untouched source project. Its static "+spec.title+" must be nonzero.",
+    closeSource:"Close the untouched source project without saving changes. Waiting for its exact close event before scratch observations.",
+    invalid:"Source reopened during the scratch exercise. Discard the scratch result and reset.",
     scratch:"Open a separate disposable copy named VGit-scratch-….prproj. Select the same unchanged clip.",
     edit:"Only in that scratch copy, set the selected clip’s static "+spec.title+" to "+spec.zero+". Then check the edit.",
     close:"Save and close the named scratch project. Waiting for its close event.",
@@ -42,7 +44,7 @@ function createScratchExercise(ppro,onChange=()=>{},read=capture, targetName="op
     done:"Observed scratch "+spec.title+" at zero after matching close/open events; original selected clip retained its baseline. Not a renderer, merge, or full-effect test."
   };
   function view(){return {state,text:instructions[state]+scope,source:source?.path,scratch:scratch?.path,
-    baseline:sourceValue,waiting:state==="close" || state==="open" || state==="done"};}
+    baseline:sourceValue,waiting:state==="closeSource" || state==="invalid" || state==="close" || state==="open" || state==="done"};}
   function set(next){state=next;onChange(view());}
   function detach(){for(const [type,fn] of subscriptions.splice(0)){
     try {ppro.EventManager.removeGlobalEventListener(type,fn,false);}catch(_){/* epoch invalidates stale handlers */}
@@ -53,8 +55,15 @@ function createScratchExercise(ppro,onChange=()=>{},read=capture, targetName="op
     insist(typeof m?.addGlobalEventListener==="function" && typeof m?.removeGlobalEventListener==="function" &&
       typeof c?.CLOSED==="string" && typeof c?.OPENED==="string" && c.CLOSED!==c.OPENED,"Required Adobe project lifecycle events unavailable.");
     const wanted=e=>generation===epoch && e?.id===scratch?.identity.projectId && e?.path===scratch?.path;
-    const closed=e=>{if(wanted(e) && (state==="close" || state==="reread")){cycle++;set("open");}};
-    const opened=e=>{if(wanted(e) && state==="open"){cycle++;set("reread");}};
+    const sourceEvent=e=>generation===epoch && source && e?.id===source.identity.projectId && e?.path===source.path;
+    const closed=e=>{
+      if(sourceEvent(e) && state==="closeSource"){cycle++;set("scratch");return;}
+      if(wanted(e) && (state==="close" || state==="reread")){cycle++;set("open");}};
+    const opened=e=>{
+      if(spec===targets.opacity && sourceEvent(e) && ["scratch","edit","close","open","reread"].includes(state)){
+        cycle++;set("invalid");return;
+      }
+      if(wanted(e) && state==="open"){cycle++;set("reread");}};
     try {for(const [type,fn] of [[c.CLOSED,closed],[c.OPENED,opened]]) {
       subscriptions.push([type,fn]);m.addGlobalEventListener(type,fn,false);
     }}catch(error){epoch++;detach();throw error;}
@@ -69,7 +78,8 @@ function createScratchExercise(ppro,onChange=()=>{},read=capture, targetName="op
       const pos=targetSlot(snap,spec);
       if(stage==="source") {
         insist(pos.value!==0 && !/(^|[\\/])vgit-scratch-/i.test(snap.path),"Start on a nonzero "+spec.title+" in the original, not in the scratch copy.");
-        source=snap;sourceValue=pos.value;set("scratch");
+        source=snap;sourceValue=pos.value;
+        if(spec===targets.opacity){listen();set("closeSource");}else{set("scratch");}
       } else if(stage==="scratch") {
         insist(snap.path!==source.path && /(^|[\\/])vgit-scratch-[^\\/]+\.prproj$/i.test(snap.path),"Choose a separately named VGit-scratch-….prproj.");
         matchClip(source,snap);insist(same(source.components,snap.components),"Scratch baseline differs from source observations.");
@@ -78,7 +88,7 @@ function createScratchExercise(ppro,onChange=()=>{},read=capture, targetName="op
         sameFile(scratch,snap);const base=targetSlot(scratch,spec);
         insist(pos.value===0 && pos.i===base.i && pos.j===base.j && same(remainder(scratch,base),remainder(snap,pos)),
           "Need exactly the static "+spec.title+" change to zero; another observable changed or the edit is absent.");
-        listen();edited=snap;set("close");
+        if(spec!==targets.opacity)listen();edited=snap;set("close");
       } else if(stage==="reread") {
         sameFile(edited,snap);insist(same(edited.components,snap.components),"Reopened scratch does not retain the observed edit.");
         epoch++;detach();set("original");

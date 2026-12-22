@@ -16,7 +16,8 @@ function setup(){
  const e=createScratchExercise(ppro,()=>{},async()=>{reads++;return defer?defer():structuredClone(data);});
  return {e,ppro,events,saved,path:(p,v,o)=>{data=snap(p,v,o);},data:()=>data,delay:f=>{defer=f;},reads:()=>reads,
    fire:(type,event={id:ID,path:SCRATCH})=>{for(const cb of events[type])cb(event);},
-   async ready(){await e.next();data=snap(SCRATCH,75);await e.next();data=snap(SCRATCH,0);await e.next();}};
+   async closeSource(){await e.next();this.fire("closed",{id:ID,path:SOURCE});},
+   async ready(){await this.closeSource();data=snap(SCRATCH,75);await e.next();data=snap(SCRATCH,0);await e.next();}};
 }
 test("ordered scratch change plus host close/open, exact reread and untouched source",async()=>{
  const h=setup();await h.ready();assert.equal(h.e.view().state,"close");h.fire("closed");assert.equal(h.e.view().state,"open");
@@ -26,7 +27,7 @@ test("ordered scratch change plus host close/open, exact reread and untouched so
 test("repeated reads, opened before closed, wrong GUID or wrong path cannot substitute for a close event",async()=>{
  const h=setup();await h.ready();h.fire("opened");h.fire("closed",{id:"another",path:SCRATCH});h.fire("closed",{id:ID,path:SOURCE});
  await assert.rejects(h.e.next(),/native events/);assert.equal(h.reads(),3);
- h.fire("closed");h.fire("opened",{id:ID,path:SOURCE});await assert.rejects(h.e.next(),/native events/);
+ h.fire("closed");h.fire("opened",{id:"different",path:SOURCE});await assert.rejects(h.e.next(),/native events/);
 });
 test("unsupported, ambiguous, or already-zero opacity refuses before any experiment",async()=>{
  for(const mutate of [s=>s.components.shift(),s=>s.components.push(s.components[0]),
@@ -36,24 +37,24 @@ test("unsupported, ambiguous, or already-zero opacity refuses before any experim
  }
 });
 test("same original, renamed arbitrary project, wrong clip and stale scratch baseline refused",async()=>{
- const h=setup();await h.e.next();await assert.rejects(h.e.next(),/separately named/);
+ const h=setup();await h.closeSource();await assert.rejects(h.e.next(),/separately named/);
  h.path("/media/random.prproj",75);await assert.rejects(h.e.next(),/separately named/);
  h.path(SCRATCH,75);h.data().identity.sequence="other";await assert.rejects(h.e.next(),/Different/);
  h.path(SCRATCH,74);await assert.rejects(h.e.next(),/baseline differs/);
 });
 test("no-op, wrong amount, original retarget and a collateral changed scalar cannot arm",async()=>{
- const h=setup();await h.e.next();h.path(SCRATCH,75);await h.e.next();
+ const h=setup();await h.closeSource();h.path(SCRATCH,75);await h.e.next();
  for(const [path,val,collateral] of [[SCRATCH,75,20],[SCRATCH,2,20],[SOURCE,0,20],[SCRATCH,0,21]]){
   h.path(path,val,collateral);await assert.rejects(h.e.next());assert.equal(h.e.view().state,"edit");
  }
 });
 test("missing lifecycle or partial registration cannot pass and handlers are invalidated",async()=>{
- const h=setup();await h.e.next();h.path(SCRATCH,75);await h.e.next();h.path(SCRATCH,0);
+ const h=setup();
  delete h.ppro.Constants.ProjectEvent.OPENED;await assert.rejects(h.e.next(),/unavailable/);
  h.ppro.Constants.ProjectEvent.OPENED="opened";const register=h.ppro.EventManager.addGlobalEventListener;
  h.ppro.EventManager.addGlobalEventListener=(n,...args)=>{if(n==="opened")throw Error("host refused");register(n,...args);};
  await assert.rejects(h.e.next(),/refused/);assert.equal(h.events.closed.size,0);assert.equal(h.saved.length,1);
- h.saved[0]({id:ID,path:SCRATCH});assert.equal(h.e.view().state,"edit");
+ h.saved[0]({id:ID,path:SCRATCH});assert.equal(h.e.view().state,"source");
 });
 test("losing edit on reopen or changing original keeps exercise incomplete",async()=>{
  const h=setup();await h.ready();h.fire("closed");h.fire("opened");
@@ -83,9 +84,24 @@ test("real UI, real UXP-read adapter, and event handlers complete without any mu
    require:n=>{if(n==="premierepro")return ppro;if(n==="./scratch-opacity.js")return {createScratchExercise};throw Error(n);},
    document:{getElementById:id=>dom.get(id)}});
  const next=dom.get("scratch-next"),status=dom.get("scratch-status");
- await next.click();file=SCRATCH;await next.click();assert.match(status.textContent,/Only in that scratch copy/);
+ await next.click();assert.equal(next.disabled,true);listeners.get("closed")({id:ID,path:SOURCE});file=SCRATCH;await next.click();assert.match(status.textContent,/Only in that scratch copy/);
  value=0;await next.click();assert.equal(next.disabled,true);listeners.get("closed")({id:ID,path:file});
  listeners.get("opened")({id:ID,path:file});assert.equal(next.disabled,false);await next.click();
  file=SOURCE;value=0.75;await next.click();assert.match(status.textContent,/original selected clip retained/);
  assert.equal(next.disabled,true);assert.equal(listeners.size,0);dom.get("scratch-reset").click();assert.equal(next.disabled,false);
+});
+
+test("original must actually close before scratch; matching path alone or GUID alone never suffices",async()=>{
+ const h=setup();await h.e.next();h.path(SCRATCH,75);
+ for(const evt of [{id:ID,path:SCRATCH},{id:"different",path:SOURCE}])h.fire("closed",evt);
+ assert.equal(h.e.view().state,"closeSource");await assert.rejects(h.e.next(),/native events/);
+ h.fire("closed",{id:ID,path:SOURCE});assert.equal((await h.e.next()).state,"edit");
+});
+test("reopening source before edit or during a pending scratch reread invalidates the observation",async()=>{
+ const h=setup();await h.closeSource();h.fire("opened",{id:ID,path:SOURCE});
+ assert.equal(h.e.view().state,"invalid");await assert.rejects(h.e.next());
+ h.e.reset();await h.ready();h.fire("closed");h.fire("opened");
+ let resolve;h.delay(()=>new Promise(r=>{resolve=r;}));const observed=h.e.next();
+ h.fire("opened",{id:ID,path:SOURCE});resolve(snap(SCRATCH,0));await assert.rejects(observed,/changed during/);
+ assert.equal(h.e.view().state,"invalid");
 });

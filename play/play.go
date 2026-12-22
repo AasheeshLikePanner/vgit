@@ -575,11 +575,13 @@ type Renderer struct {
 }
 
 type flight struct {
-	done    chan struct{}
-	path    string
-	err     error
-	waiters int
-	cancel  context.CancelFunc
+	image    []byte
+	complete bool
+	done     chan struct{}
+	path     string
+	err      error
+	waiters  int
+	cancel   context.CancelFunc
 }
 
 func NewRenderer(dir string, reg *media.Registry, px *media.Proxies) *Renderer {
@@ -877,24 +879,37 @@ func (r *Renderer) Render(ctx context.Context, p *Piece, ext string) (string, er
 		touch(out)
 		return out, nil
 	}
+	f, err := r.share(ctx, out, func(ctx context.Context, f *flight) error {
+		var err error
+		f.path, err = r.run(ctx, p, out)
+		return err
+	})
+	if err != nil {
+		return "", err
+	}
+	return f.path, nil
+}
+
+// Cold segment and frame requests share only an identical output key. Cancel
+// the encoder when the last viewer leaves; one viewer must not cancel another.
+func (r *Renderer) share(ctx context.Context, key string, run func(context.Context, *flight) error) (*flight, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	r.mu.Lock()
-	f := r.inflight[out]
+	f := r.inflight[key]
 	// The last waiter cancels its encoder. It may still be reaping the
 	// process, but a new request must never join that canceled flight.
 	if f == nil || f.waiters == 0 {
 		fctx, cancel := context.WithCancel(context.Background())
 		f = &flight{done: make(chan struct{}), cancel: cancel}
-		r.inflight[out] = f
+		r.inflight[key] = f
 		go func() {
-			f.err = tl.Safe(func() error {
-				var err error
-				f.path, err = r.run(fctx, p, out)
-				return err
-			})
+			f.err = tl.Safe(func() error { return run(fctx, f) })
 			cancel()
 			r.mu.Lock()
-			if r.inflight[out] == f {
-				delete(r.inflight, out) // do not evict a newer retry
+			if r.inflight[key] == f {
+				delete(r.inflight, key) // do not evict a newer retry
 			}
 			r.mu.Unlock()
 			close(f.done)
@@ -904,7 +919,7 @@ func (r *Renderer) Render(ctx context.Context, p *Piece, ext string) (string, er
 	r.mu.Unlock()
 	select {
 	case <-f.done:
-		return f.path, f.err
+		return f, f.err
 	case <-ctx.Done():
 		r.mu.Lock()
 		f.waiters--
@@ -912,7 +927,7 @@ func (r *Renderer) Render(ctx context.Context, p *Piece, ext string) (string, er
 			f.cancel()
 		}
 		r.mu.Unlock()
-		return "", ctx.Err()
+		return nil, ctx.Err()
 	}
 }
 
@@ -1029,18 +1044,16 @@ func (r *Renderer) PreparedFrame(ctx context.Context, ps []*Piece, at tl.Rat) []
 	}
 	frame := at.Sub(p.Start).Frame(p.Rate)
 	cache := filepath.Join(r.Dir, fmt.Sprintf("%s.review-%d.jpg", p.Hash(), frame))
-	if data, err := os.ReadFile(cache); err == nil {
-		touch(cache)
-		return data
-	}
-	data, err := exec.CommandContext(ctx, "ffmpeg", "-hide_banner", "-loglevel", "error", "-i", path,
-		"-an", "-vf", fmt.Sprintf("select=eq(n\\,%d)", frame), "-frames:v", "1", "-q:v", "4", "-f", "mjpeg", "-").Output()
-	if err != nil || len(data) == 0 {
-		return nil
-	}
-	touch(path)
-	cacheFrame(cache, data)
-	return data
+	img, _, _ := r.sharedFrame(ctx, cache, func(ctx context.Context) ([]byte, bool, error) {
+		data, err := exec.CommandContext(ctx, "ffmpeg", "-hide_banner", "-loglevel", "error", "-i", path,
+			"-an", "-vf", fmt.Sprintf("select=eq(n\\,%d)", frame), "-frames:v", "1", "-q:v", "4", "-f", "mjpeg", "-").Output()
+		if err != nil || len(data) == 0 {
+			return nil, false, err
+		}
+		touch(path)
+		return data, true, nil
+	})
+	return img
 }
 
 func pieceAt(ps []*Piece, at tl.Rat) *Piece {
@@ -1082,10 +1095,10 @@ func (r *Renderer) FrameInWithStatus(ctx context.Context, ps []*Piece, rate tl.R
 	}
 	os.MkdirAll(r.Dir, 0o755)
 	cache := filepath.Join(r.Dir, pc.Hash()+".jpg")
-	if b, err := os.ReadFile(cache); err == nil {
-		touch(cache)
-		return b, true, nil
-	}
+	return r.sharedFrame(ctx, cache, func(ctx context.Context) ([]byte, bool, error) { return r.decodeFrame(ctx, pc) })
+}
+
+func (r *Renderer) decodeFrame(ctx context.Context, pc *Piece) ([]byte, bool, error) {
 	var out, stderr bytes.Buffer
 	probes, err := r.probes(ctx, pc)
 	if err != nil {
@@ -1093,7 +1106,6 @@ func (r *Renderer) FrameInWithStatus(ctx context.Context, ps []*Piece, rate tl.R
 	}
 	args, missing, seek := r.args(pc, "-", true, true, probes)
 	if image := videoToolboxFrame(ctx, args, seek); len(image) != 0 {
-		cacheFrame(cache, image)
 		return image, true, nil
 	}
 	run := func(args []string) error {
@@ -1113,12 +1125,39 @@ func (r *Renderer) FrameInWithStatus(ctx context.Context, ps []*Piece, rate tl.R
 	if err != nil {
 		return nil, false, fmt.Errorf("frame: %v: %s", err, strings.TrimSpace(stderr.String()))
 	}
-	if missing == "" {
-		// Readers only see a complete JPEG, even when several scrubs ask for
-		// the same cold frame at once. A cache-write failure only costs a hit.
-		cacheFrame(cache, out.Bytes())
-	}
 	return out.Bytes(), missing == "", nil
+}
+
+func (r *Renderer) sharedFrame(ctx context.Context, cache string, decode func(context.Context) ([]byte, bool, error)) ([]byte, bool, error) {
+	read := func() ([]byte, bool) {
+		data, err := os.ReadFile(cache)
+		if err == nil {
+			touch(cache)
+		}
+		return data, err == nil
+	}
+	if b, ok := read(); ok {
+		return b, true, nil
+	}
+	f, err := r.share(ctx, cache, func(ctx context.Context, f *flight) error {
+		// An earlier writer may have completed between the cache lookup
+		// and joining. Do not launch another decoder in that window.
+		if b, ok := read(); ok {
+			f.image, f.complete = b, true
+			return nil
+		}
+		var e error
+		f.image, f.complete, e = decode(ctx)
+		if e == nil && f.complete {
+			cacheFrame(cache, f.image)
+		}
+		return e
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	// Each caller owns the returned bytes, as it does on a disk cache hit.
+	return bytes.Clone(f.image), f.complete, nil
 }
 
 func cacheFrame(path string, data []byte) {
