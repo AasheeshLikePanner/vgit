@@ -45,7 +45,9 @@ func RenderPremiereOverlayPreview(ctx context.Context, output string, base []Ove
 func RenderPremiereOverlayAtRaster(ctx context.Context, output string, base []OverlayPreviewInput, upper OverlayPreviewInput, dx, dy int, raster PreviewRaster) error {
 	return RenderPremiereOverlayAtRate(ctx, output, base, upper, dx, dy, raster, tl.I(24))
 }
-func validPreviewRate(rate tl.Rat) bool { return rate == tl.I(24) || rate == tl.R(24000, 1001) }
+func validPreviewRate(rate tl.Rat) bool {
+	return rate == tl.I(24) || rate == tl.R(24000, 1001) || rate == tl.I(30) || rate == tl.R(30000, 1001)
+}
 
 // RenderPremiereOverlayAtRate composes only source frames on the same exact clock.
 func RenderPremiereOverlayAtRate(ctx context.Context, output string, base []OverlayPreviewInput, upper OverlayPreviewInput, dx, dy int, raster PreviewRaster, rate tl.Rat) error {
@@ -61,7 +63,7 @@ func RenderPremiereOverlayAtRate(ctx context.Context, output string, base []Over
 	}
 	length := int64(0)
 	for _, s := range base {
-		if s.In < 0 || s.Out <= s.In || s.Out-s.In > 240 {
+		if s.In < 0 || s.Out <= s.In || s.Out-s.In > 10*rate.N/rate.D {
 			return fmt.Errorf("invalid lower source range")
 		}
 		length += s.Out - s.In
@@ -114,7 +116,7 @@ func RenderPremiereOverlayAtRate(ctx context.Context, output string, base []Over
 	)
 	args = append(args, "-filter_complex", strings.Join(graph, ";"), "-map", "[out]", "-an",
 		"-r", fps, "-fps_mode", "cfr", "-c:v", "libx264", "-threads", "2", "-preset", "fast", "-crf", "12",
-		"-movie_timescale", "48000", "-video_track_timescale", "24000", "-movflags", "+faststart", "-f", "mp4", output)
+		"-movie_timescale", "240000", "-video_track_timescale", "120000", "-movflags", "+faststart", "-f", "mp4", output)
 	b, err := exec.CommandContext(ctx, "ffmpeg", args...).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("render static overlay preview: %w: %s", err, strings.TrimSpace(string(b)))

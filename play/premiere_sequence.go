@@ -53,6 +53,12 @@ func RenderPremiereSequenceAtRate(ctx context.Context, output string, steps []Se
 	if !raster.valid() || len(steps) < 2 || len(steps) > 16 || total < 3 || total > 60*rate.N/rate.D {
 		return errors.New("invalid sequence review recipe")
 	}
+	// Compute the complete cut on its exact rational grid, not per-frame samples.
+	samples := tl.R(total*48000*rate.D, rate.N)
+	if samples.D != 1 {
+		return errors.New("sequence end is not an integral 48 kHz sample boundary")
+	}
+	wantSamples := samples.N
 	args := []string{"-hide_banner", "-v", "error", "-xerror", "-nostdin", "-y", "-filter_complex_threads", "1"}
 	var graph []string
 	var labels strings.Builder
@@ -62,7 +68,7 @@ func RenderPremiereSequenceAtRate(ctx context.Context, output string, steps []Se
 	for j, step := range steps {
 		n := step.Frames
 		s := step.Input
-		if n < 1 || n > 1440 {
+		if n < 1 || n > total {
 			return errors.New("invalid step length")
 		}
 		sum += n
@@ -110,8 +116,11 @@ func RenderPremiereSequenceAtRate(ctx context.Context, output string, steps []Se
 	if sum != total || overs != 1 || blacks != 1 {
 		return errors.New("incomplete sequence review recipe")
 	}
-	graph = append(graph, fmt.Sprintf("%sconcat=n=%d:v=1:a=0,settb=%d/%d,setpts=N[v]", labels.String(), len(steps), rate.D, rate.N), fmt.Sprintf("anullsrc=r=48000:cl=stereo,atrim=end_sample=%d,asetpts=PTS-STARTPTS[a]", total*(48000*rate.D/rate.N)))
-	args = append(args, "-filter_complex", strings.Join(graph, ";"), "-map", "[v]", "-map", "[a]", "-r", rate.String(), "-fps_mode", "cfr", "-c:v", "libx264", "-threads:v", "2", "-preset", "fast", "-crf", "12", "-pix_fmt", "yuv420p", "-c:a", "aac", "-threads:a", "1", "-ar", "48000", "-ac", "2", "-movie_timescale", "48000", "-video_track_timescale", "24000", "-movflags", "+faststart", "-f", "mp4", output)
+	graph = append(graph, fmt.Sprintf("%sconcat=n=%d:v=1:a=0,settb=%d/%d,setpts=N[v]", labels.String(), len(steps), rate.D, rate.N), fmt.Sprintf("anullsrc=r=48000:cl=stereo,atrim=end_sample=%d,asetpts=PTS-STARTPTS[a]", wantSamples))
+	// Reset H.264 picture prediction at the exact cut to the generated black
+	// matte; otherwise a lossy inter-frame encoder can leave residual color.
+	firstBlack := total - steps[len(steps)-1].Frames
+	args = append(args, "-filter_complex", strings.Join(graph, ";"), "-map", "[v]", "-map", "[a]", "-r", rate.String(), "-fps_mode", "cfr", "-c:v", "libx264", "-threads:v", "2", "-preset", "fast", "-crf", "12", "-force_key_frames", fmt.Sprintf("expr:eq(n,%d)", firstBlack), "-forced-idr", "1", "-pix_fmt", "yuv420p", "-c:a", "aac", "-threads:a", "1", "-ar", "48000", "-ac", "2", "-movie_timescale", "240000", "-video_track_timescale", "120000", "-movflags", "+faststart", "-f", "mp4", output)
 	b, err := exec.CommandContext(ctx, "ffmpeg", args...).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("render sequence review: %w: %s", err, strings.TrimSpace(string(b)))
@@ -121,7 +130,6 @@ func RenderPremiereSequenceAtRate(ctx context.Context, output string, steps []Se
 		return fmt.Errorf("verify sequence timing/coverage: %w", err)
 	}
 	want := tl.R(total*rate.D, rate.N)
-	wantSamples := total * (48000 * rate.D / rate.N)
 	if !probe.AudioStreamDuration.Eq(want) || probe.DecodedAudioSamples < wantSamples || probe.DecodedAudioSamples-wantSamples >= 1024 {
 		return errors.New("silent AAC coverage does not exactly span the sequence")
 	}

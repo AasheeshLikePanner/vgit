@@ -107,8 +107,8 @@ func PlanSequenceReview(data []byte) (SequenceReview, error) {
 	vid := m.one("video")
 	tracks := vid.list("track")
 	total, ok := oi(seq.val("duration"))
-	if !ok || total < 3 || total > 1440 || len(tracks) < 2 || len(tracks) > 4 || !noSequenceAudio(m) {
-		return fail("requires a bounded 24 or 24000/1001 fps sequence with no authored audio")
+	if !ok || total < 3 || total > 1800 || len(tracks) < 2 || len(tracks) > 4 || !noSequenceAudio(m) {
+		return fail("requires a bounded supported-rate sequence with no authored audio")
 	}
 	lower := tracks[0]
 	upper := tracks[1]
@@ -167,7 +167,7 @@ func PlanSequenceReview(data []byte) (SequenceReview, error) {
 			}
 		}
 	}
-	if active == nil || uhi > matte || uhi-ulo > 240 {
+	if active == nil || uhi > matte || uhi-ulo > 300 {
 		return fail("one upper Overlay must lie before the final black tail")
 	}
 	// Whole XML audit: a source/master effect or another blocker cannot be
@@ -195,6 +195,10 @@ func PlanSequenceReview(data []byte) (SequenceReview, error) {
 	}
 	if total*overlay.Rate.D > 60*overlay.Rate.N || (uhi-ulo)*overlay.Rate.D > 10*overlay.Rate.N {
 		return fail("sequence or Overlay exceeds time limit")
+	}
+	// 30000/1001 requires a five-frame multiple to end on a whole sample.
+	if (total*48000*overlay.Rate.D)%overlay.Rate.N != 0 {
+		return fail("sequence end is not an integral 48 kHz sample boundary")
 	}
 	if len(overlay.Base) > 4 {
 		return fail("too many lower sources under Overlay")

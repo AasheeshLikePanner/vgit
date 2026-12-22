@@ -197,3 +197,11 @@ For mono, values are raw saved scalars, not dB. A stale reviewed hash refuses.
 Listing never executes the proposed command, writes a project, or uses Adobe.
 The edit operation and independent verification remain separate steps. Testing:
 `python3 scripts/test-premiere-list-scratch-controls.py CREATOR_ROOT MODEL_ROOT WORKSPACE_SCRATCH`.
+
+The exact Barbershop Audio lesson also exposes **one track-owned control**:
+A2 stereo panner Balance, saved raw value 0.5 (eligible targets 0.25 and 0.75).
+This row has `ownerKind: track` and a track UID; there is deliberately no clip
+ID or clip slot. Editing and verification use the track-specific writer.
+The Color lesson's similar-looking panner, other tracks, and animated Essential
+Sound Left controls are not offered. All previously supported clip controls
+remain labeled `ownerKind: clip`.

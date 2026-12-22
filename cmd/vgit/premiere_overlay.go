@@ -29,7 +29,7 @@ func cmdPremiereOverlayPreview(args []string) error {
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
-	if fs.NArg() != 0 || *start < 0 || *end <= *start || *end-*start > 240 || *mediaDir == "" ||
+	if fs.NArg() != 0 || *start < 0 || *end <= *start || *end-*start > 300 || *mediaDir == "" ||
 		!strings.EqualFold(filepath.Ext(*out), ".mp4") {
 		return fmt.Errorf("%s", usage)
 	}

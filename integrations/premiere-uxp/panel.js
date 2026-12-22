@@ -45,6 +45,12 @@ function wire() {
   let directUnavailable = "";
   let directRequest;
   let ameHold;
+  let displayedRenderOrigin = "";
+  const writeText = (node, text) => {
+    if (node.textContent !== text) node.textContent = text;
+  };
+  const renderNote = (message, origin, path) => `${message}\n\n${origin}\n\n${path}`;
+
 
   function directBlocksRender() {
     return !!directRequest && !directRequest.released;
@@ -65,7 +71,7 @@ function wire() {
   function setStatus(message, isError, target = status, phase = "") {
     target.setAttribute("data-error", isError ? "true" : "false");
     target.setAttribute("data-phase", phase);
-    if (target.textContent !== message) target.textContent = message;
+    writeText(target, message);
   }
 
   async function refreshSelection() {
@@ -73,9 +79,9 @@ function wire() {
     canExport = false;
     displayedSelectionKey = null;
     renderUnavailable = renderer.unavailableReason();
-    renderSupportNote.textContent = renderUnavailable;
+    writeText(renderSupportNote, renderUnavailable);
     directUnavailable = directRenderer.unavailableReason();
-    directSupportNote.textContent = directUnavailable;
+    writeText(directSupportNote, directUnavailable);
     // Hold the last visible metadata while disabled controls await a coherent refresh.
     let current;
     try {
@@ -88,9 +94,12 @@ function wire() {
     canExport = current.state === "ready" && typeof current.selectionKey === "string";
     if (canExport) displayedSelectionKey = current.selectionKey;
     if (canExport) {
-      selection.textContent = `${current.project} / ${current.sequence}`;
-      tracks.textContent = `${current.video} video · ${current.audio} audio · ${current.captions} caption tracks`;
-      identity.textContent = `Project path reported by Premiere: ${current.projectPath || "not available"}\nSequence GUID: ${current.sequenceGuid}`;
+      const label = `${current.project} / ${current.sequence}`;
+      const location = `Project path reported by Premiere: ${current.projectPath || "not available"}\nSequence GUID: ${current.sequenceGuid}`;
+      displayedRenderOrigin = `Requested for: ${label}\n${location}`;
+      writeText(selection, label);
+      writeText(tracks, `${current.video} video · ${current.audio} audio · ${current.captions} caption tracks`);
+      writeText(identity, location);
     } else {
       tracks.textContent = identity.textContent = "";
       if (current.state === "deadline") {
@@ -185,12 +194,21 @@ function wire() {
         invalidateSelectionIfStale(new Error("The active sequence changed."));
         setStatus("Sequence changed. Refresh and check again.", true, mediaStatus);
       } else if (r.state === "observed" || r.state === "partial") {
-        setStatus("Premiere reports " + r.offline + " offline among " + r.checked + " checked clip references." +
-          (r.examples.length ? " " + r.examples.join(", ") + "." : "") +
-          " Not checked: " + r.nested + " nested/multicam/merged, " + r.unknown + " unknown. Not a media identity or render check.",
-          r.offline > 0 || r.state === "partial", mediaStatus);
+        const result = !r.clips ? "No direct video or audio clips to check."
+          : !r.checked ? "No clip could be confirmed online or offline."
+          : `Premiere reports ${r.offline} offline among ${r.checked} checked clip references.`;
+        const location = r.examples.length ? " " + r.examples.join(", ") + "." : "";
+        const relink = r.offline ? " Use Link Media in Premiere, then run this check again." : "";
+        const skipped = r.nested || r.unknown
+          ? ` Not checked: ${r.nested} nested/multicam/merged, ${r.unknown} unknown. Inspect those clips in Premiere.`
+          : "";
+        setStatus(result + location + relink + skipped + " Not a media identity or render check.",
+          r.offline > 0 || (r.clips > 0 && r.state === "partial"), mediaStatus);
       } else {
-        setStatus(r.state === "deadline" ? "Media check timed out. No result." : "Could not check these clips. No result.", true, mediaStatus);
+        const message = r.state === "deadline" ? "Media check timed out. No result. Try the check again when Premiere is ready."
+          : r.state === "unavailable" ? "This Premiere build cannot report offline status here. No result. Check the clips in Premiere."
+          : "Could not inspect this selection. No result. Check the clips in Premiere.";
+        setStatus(message, true, mediaStatus);
       }
     } catch (_) { setStatus("Premiere could not complete the media check. No result.", true, mediaStatus); }
     finally { await finishOperation(); }
@@ -198,6 +216,7 @@ function wire() {
   renderButton.addEventListener("click", async () => {
     if (busy || renderPending || directBlocksRender() || !!ameHold || renderUnavailable || !canExport) return;
     setBusy(true);
+    const origin = displayedRenderOrigin; // Keep the submitted cut, not whichever cut is active later.
     setStatus("Choose an Adobe Media Encoder .epr preset, then an output folder…", false, renderStatus);
     try {
       const result = await renderer.queueSequence(displayedSelectionKey);
@@ -206,19 +225,20 @@ function wire() {
         return;
       }
       if (result.state === "submission-unknown") {
-        ameHold = result;
-        setStatus(`${result.reason} Check Media Encoder before allowing another render.\n\n${result.path}`, true, renderStatus, "unverified");
+        ameHold = { path: result.path, origin };
+        setStatus(renderNote(`${result.reason} Check Media Encoder before allowing another render.`, origin, result.path), true, renderStatus, "unverified");
         return;
       }
       renderPending = true;
-      setStatus(`Queued ${result.name} in Media Encoder. Start the render there if it hasn’t started.\n\n${result.path}`, false, renderStatus, "queued");
+      setStatus(renderNote(`Queued ${result.name} in Media Encoder. Start the render there if it hasn’t started.`, origin, result.path), false, renderStatus, "queued");
       void result.completion.then((outcome) => {
         renderPending = false;
         if (outcome.state === "file-observed") {
-          setStatus(`Media Encoder reported completion. File found (${outcome.size} bytes); content not verified:\n${outcome.path}`, false, renderStatus, "artifact");
+          setStatus(renderNote(`Media Encoder reported completion. File found (${outcome.size} bytes); content not verified.`, origin, outcome.path), false, renderStatus, "artifact");
         } else {
-          if (outcome.mayStillBeActive) ameHold = outcome;
-          setStatus(`Render not verified. ${outcome.reason}\n\n${outcome.path}`, true, renderStatus, "unverified");
+          if (outcome.mayStillBeActive) ameHold = { path: outcome.path, origin };
+          const next = outcome.mayStillBeActive ? " Check Media Encoder before choosing Allow another render." : "";
+          setStatus(renderNote(`Render not verified. ${outcome.reason}${next}`, origin, outcome.path), true, renderStatus, "unverified");
         }
         setBusy(busy);
       });
@@ -230,17 +250,18 @@ function wire() {
     }
   });
   function showDirectRequest(extra = "", isError = false) {
-    const { result, observation, released } = directRequest;
+    const { result, observation, released, origin } = directRequest;
     const note = released
       ? "You allowed another render. This did not complete or cancel the previous request."
       : "Check Premiere before allowing another render.";
     const details = [extra, `${result.reason} Completion is not verified. ${note}`, observation].filter(Boolean).join("\n");
-    setStatus(`${details}\n\n${result.path}`, isError || result.request === "declined", directStatus, "unverified");
+    setStatus(renderNote(details, origin, result.path), isError || result.request === "declined", directStatus, "unverified");
   }
 
   directButton.addEventListener("click", async () => {
     if (busy || renderPending || directBlocksRender() || !!ameHold || directUnavailable || !canExport) return;
     setBusy(true);
+    const origin = displayedRenderOrigin;
     setStatus("Choose an .epr video preset, then an output folder. The request runs in Premiere, not Media Encoder.", false, directStatus);
     try {
       const result = await directRenderer.requestSequence(displayedSelectionKey);
@@ -249,7 +270,7 @@ function wire() {
         else showDirectRequest("No new export requested.");
         return;
       }
-      directRequest = { result, observation: "", released: false };
+      directRequest = { result, origin, observation: "", released: false };
       showDirectRequest();
     } catch (error) {
       invalidateSelectionIfStale(error);
@@ -278,9 +299,9 @@ function wire() {
   releaseButton.addEventListener("click", () => {
     if (busy || (!directBlocksRender() && !ameHold)) return;
     if (ameHold) {
-      const path = ameHold.path;
+      const { path, origin } = ameHold;
       ameHold = null;
-      setStatus(`You allowed another render. The prior request is not cancelled or verified.\n\n${path}`, false, renderStatus, "unverified");
+      setStatus(renderNote("You allowed another render. The prior request is not cancelled or verified.", origin, path), false, renderStatus, "unverified");
     }
     if (directBlocksRender()) {
       directRequest.released = true;

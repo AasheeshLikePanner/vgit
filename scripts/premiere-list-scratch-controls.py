@@ -18,6 +18,7 @@ M=runpy.run_path(str(base/"premiere-motion-scalar-scratch.py"))
 O=M["S"]
 E=runpy.run_path(str(base/"premiere-exposure-scratch.py"))
 A=runpy.run_path(str(base/"premiere-mono-level-scratch.py"))
+B=runpy.run_path(str(base/"premiere-track-balance-scratch.py"))
 need=O["valid"]
 
 
@@ -79,6 +80,20 @@ def discover(path,reviewed=None):
     need(sum(1 for _ in root.iter())<=85000,"too many XML elements for bounded discovery")
     owner=index_graph(root);rows=[];rejected=work=0
     out="<NEW_SIBLING_VGit-scratch-NAME.prproj>"
+    # This panner belongs directly to an AudioTrack, not a clip or the track
+    # fader chain. Never discover Balance/Left by name or from similar stages.
+    if pin==B["SOURCE"]:
+        B["check"](xml,B["TRACK"],"0.5")
+        t=root.find("AudioClipTrack[@ObjectUID='"+B["TRACK"]+"']")
+        need([v.text for v in t.findall("ClipTrack/Track/IsLocked")] in ([],["false"]),"locked or unknown track")
+        row={"ownerKind":"track","sequenceUID":B["SEQ"],"sequenceName":"Barbershop Promo",
+             "trackUID":B["TRACK"],"trackIndex":1,"component":"StereoToStereoPanProcessor",
+             "componentObjectID":"420","parameter":"Balance","parameterObjectID":"465",
+             "savedValue":"0.5","savedCurrentValue":"0.5","allowedTargets":list(B["TARGETS"])}
+        if reviewed:
+            row["scratchArgvTemplate"]=["python3","scripts/premiere-track-balance-scratch.py","edit",str(path),
+                  "--track-uid",B["TRACK"],"--expect","0.5","--set","<NEW_RAW_BALANCE>","--scratch",out]
+        rows.append(row)
     for fx in root:
         match=fx.findtext("MatchName") if fx.tag=="VideoFilterComponent" else (fx.findtext("FilterMatchName") if fx.tag=="AudioFilterComponent" else None)
         if match=="AE.ADBE Motion":names=[*M["SPEC"],*M["POINT_SLOTS"]]
@@ -109,7 +124,7 @@ def discover(path,reviewed=None):
                     need((clip,comp)==("99","151"),"wrong pinned clip");A["placement"](xml,A["ORIGINAL"])
                     script="premiere-mono-level-scratch.py";param,val="172",A["ORIGINAL"][0]
                     args=["edit",str(path),"--set","<NEW_RAW_LEVEL>","--scratch",out];extra["allowedTargets"]=list(A["TARGETS"]);extra["savedCurrentValue"]=A["ORIGINAL"][1]
-                row={**place,"component":match,"parameter":name,"parameterObjectID":param,"savedValue":val,**extra}
+                row={**place,"ownerKind":"clip","component":match,"parameter":name,"parameterObjectID":param,"savedValue":val,**extra}
                 if reviewed:row["scratchArgvTemplate"]=["python3","scripts/"+script,*args]
                 rows.append(row)
             except ValueError:rejected+=1

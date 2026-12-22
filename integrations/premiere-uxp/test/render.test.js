@@ -932,3 +932,59 @@ test("hung direct output lookup or metadata releases inspection busy without rel
     assert.equal(h.calls.length, 1);
   }
 });
+
+test("render status keeps its original project and sequence after switching timelines", async () => {
+  for (const mode of ["render", "render-direct"]) {
+    const h = fixture();
+    const { nodes, refreshView } = await mountRenderPanel(h);
+    await nodes.get(mode).callbacks[0]();
+    const path = h.calls[0][2];
+    // Both saved cuts have the same display names. Paths and GUIDs distinguish them.
+    const other = { ...h.project, guid: "project-v2", path: "D:\\Cuts\\Studio.prproj",
+      getActiveSequence: async () => ({ ...h.sequence, guid: "sequence-v2" }) };
+    h.ppro.Project.getActiveProject = async () => other;
+    refreshView(); await new Promise(setImmediate);
+    assert.match(nodes.get("selection-identity").textContent, /sequence-v2/);
+    h.write(path, 312);
+    if (mode === "render") {
+      h.emit({ outputFiles:[path] }); await new Promise(setImmediate);
+    } else {
+      await nodes.get("inspect-direct").callbacks[0]();
+    }
+    const status = nodes.get(mode === "render" ? "render-status" : "render-direct-status");
+    assert.match(status.textContent, /Studio \/ The Final Edit/);
+    assert.ok(status.textContent.includes(h.project.path));
+    assert.match(status.textContent, /Sequence GUID: sequence(?:\n|$)/);
+    assert.ok(status.textContent.endsWith(path));
+    assert.ok(!status.textContent.includes("sequence-v2"));
+    assert.match(status.textContent, /not verified/);
+    assert.equal(h.calls.length, 1);
+  }
+});
+
+test("offline checks distinguish no evidence from offline media and explain the next action", async () => {
+  const h = fixture();
+  h.ppro.Constants.TrackItemType = { CLIP: 1 };
+  h.ppro.ClipProjectItem = { cast: item => item };
+  const clip = (nested) => ({ getProjectItem: async () => ({
+    isSequence: () => nested, isMulticamClip: () => false, isMergedClip: () => false,
+    isOffline: () => { assert.equal(nested, false); return true; },
+  }) });
+  let items = [];
+  h.sequence.getVideoTrackCount = () => 1;
+  h.sequence.getAudioTrackCount = () => 0;
+  h.sequence.getVideoTrack = () => ({ getTrackItems: () => items });
+  const { nodes } = await mountRenderPanel(h);
+  const check = nodes.get("check-offline-media").callbacks[0], status = nodes.get("offline-media-status");
+  await check();
+  assert.match(status.textContent, /No direct video or audio clips/);
+  assert.doesNotMatch(status.textContent, /0 offline/);
+  assert.equal(status.attributes["data-error"], "false");
+  items = [clip(true)]; await check();
+  assert.match(status.textContent, /No clip could be confirmed/);
+  assert.match(status.textContent, /1 nested.*Inspect those clips/);
+  assert.doesNotMatch(status.textContent, /0 offline/);
+  items = [clip(false)]; await check();
+  assert.match(status.textContent, /1 offline.*V1 clip 1.*Link Media.*again/);
+  assert.equal(h.calls.length, 0);
+});

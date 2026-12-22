@@ -2,7 +2,7 @@
 
     vgit premiere preview-sequence cut.xml -media-dir /path/to/source-clips -o new-review.mp4
 
-This read-only command renders **one** same-size 720p or 1080p H.264 MP4 at exact 24 or 24000/1001 fps with a silent 48 kHz
+This read-only command renders **one** same-size 720p or 1080p H.264 MP4 at exact 24, 24000/1001, 30 or 30000/1001 fps with a silent 48 kHz
 stereo AAC track. No checkout, repo, Adobe app, intermediate timeline export
 or changes to the supplied XML. It refuses an existing destination. This is
 offline **review**, not native Premiere export or an editable import.
@@ -23,7 +23,7 @@ It accepts only this combination:
   audio. Missing music, sound effects or other authored audio are not simulated.
 * 1–12 ordinary source clips, a sequence of at most 60 s, an Overlay of at
   most 10 s, ≤4 lower source segments under it, progressive untagged square-pixel
-  720p or 1080p SDR media at 24 or 24000/1001. All sources and the sequence must agree; no resizing or frame-rate conversion. Other effect/track/source blockers are refused, **including
+  720p or 1080p SDR media on any of the four supported clocks. All sources and the sequence must agree; no resizing or frame-rate conversion. Other effect/track/source blockers are refused, **including
   those outside the Overlay interval**.
 
 Supply the correct local media directory. The XML names do not contain content
@@ -99,3 +99,37 @@ This control builds its **own** NTSC XML test edit using those inputs, validates
 the source file digests, and compares against independently decoded source
 pixels. It does not render that author's native Premiere project, validate
 authored audio, or introduce a second Adobe reference.
+
+## Exact 30 and 30000/1001 offline review
+
+    python3 scripts/test-premiere-sequence-1080.py ./vgit --base 30
+    python3 scripts/test-premiere-sequence-1080.py ./vgit --base 30 --ntsc
+
+Add --720p for the 1280×720 controls. Integer 30 uses 8,467,200,000 Adobe ticks
+and 1,600 stereo samples per picture. At 30000/1001 each picture lasts exactly
+8,475,667,200 ticks. Five pictures span exactly 8,008 stereo samples at 48 kHz.
+A cut may change source on **any frame**; the full silent review must finish on
+a multiple of five frames. A 14-frame cut needs 22,422.4 samples: the command
+refuses it rather than silently rounding. A 15-frame cut has exactly 24,024
+presented samples. Standalone picture-only previews do not require an audio boundary.
+
+Both clocks require exact source-clock agreement, zero-origin non-drop timecode
+when present, both declared source tick offsets, and the same restricted layer,
+effect and media profile as the earlier controls. Drop-frame metadata, audio
+edits and mixed media rates remain unsupported. These tests check the decoded
+moving frame and exact timestamps, not just the nominal stream rate.
+
+An optional test uses the SHA-256-pinned clip-c-720p2997.mp4 from the
+[KyleTryon test media](https://github.com/KyleTryon/adobe-project-skills/tree/032f88de7fdf0372475e963fb9fd8cbd89b11587/fixtures/premiere-pro/media).
+Its original picture has a burned-in counter and 300 frames. The test generates
+a new XML control with several different source trims and a moving Overlay:
+
+    python3 scripts/test-premiere-sequence-1080.py ./vgit --720p --base 30 --ntsc --public-2997-file /path/to/clip-c-720p2997.mp4
+
+The generator starts on an independent H.264 picture. With a high-detail
+published input, predicting from the preceding image left tiny colored residuals
+in the black tail; the independent picture boundary eliminated them without
+loosening the pixel test.
+
+Neither test uses an Adobe-exported 30/29.97 result. The single 720p/24
+published Adobe comparison remains a separate test.

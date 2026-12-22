@@ -1,6 +1,7 @@
 package xmeml
 
 import (
+	"fmt"
 	"os"
 	"reflect"
 	"strings"
@@ -134,6 +135,39 @@ func TestSequenceReviewFractionalClockRequiresExactAdobeTicks(t *testing.T) {
 		}
 		if _, e := PlanSequenceReview([]byte(bad)); e == nil {
 			t.Fatal("admitted incompatible clock or tick pair")
+		}
+	}
+}
+
+func TestThirtyTimebasesAndExactAudioEnd(t *testing.T) {
+	b, err := os.ReadFile("testdata/workflow-showcase/premiere-synthetic.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		ntsc  bool
+		ticks int64
+	}{{false, 8467200000}, {true, 8475667200}} {
+		doc := strings.ReplaceAll(string(b), "<timebase>24</timebase>", "<timebase>30</timebase>")
+		if tc.ntsc {
+			doc = strings.ReplaceAll(doc, "<ntsc>FALSE</ntsc>", "<ntsc>TRUE</ntsc>")
+		}
+		doc = strings.NewReplacer("<pproTicksOut>762048000000</pproTicksOut>", fmt.Sprintf("<pproTicksOut>%d</pproTicksOut>", 72*tc.ticks), "<pproTicksOut>254016000000</pproTicksOut>", fmt.Sprintf("<pproTicksOut>%d</pproTicksOut>", 24*tc.ticks)).Replace(doc)
+		for frames := 311; frames <= 320; frames++ {
+			s := strings.NewReplacer("<duration>312</duration>", fmt.Sprintf("<duration>%d</duration>", frames), "<end>312</end>", fmt.Sprintf("<end>%d</end>", frames), "<out>86424</out>", fmt.Sprintf("<out>%d</out>", 86424+frames-312)).Replace(doc)
+			p, e := PlanSequenceReview([]byte(s))
+			if tc.ntsc && frames%5 != 0 {
+				if e == nil || !strings.Contains(e.Error(), "integral 48 kHz") {
+					t.Fatalf("%d wrong refusal %v", frames, e)
+				}
+				continue
+			}
+			if e != nil || p.Overlay.FPS != 30 || p.Frames != int64(frames) {
+				t.Fatalf("%d %v %v", frames, p, e)
+			}
+			if tc.ntsc && (p.Overlay.Rate.N != 30000 || p.Overlay.Rate.D != 1001) || !tc.ntsc && (p.Overlay.Rate.N != 30 || p.Overlay.Rate.D != 1) {
+				t.Fatalf("incorrect clock %v", p.Overlay.Rate)
+			}
 		}
 	}
 }

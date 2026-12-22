@@ -34,18 +34,18 @@
     <section class="review" aria-label="Review video">
       <h2>Review video</h2>
       <p>Export the active sequence with your .epr video preset.</p>
-      <div class="actions"><sp-button id="check-offline-media" variant="secondary" disabled>Check for offline media</sp-button></div>
+      <div class="actions"><sp-button id="check-offline-media" aria-describedby="offline-media-status" variant="secondary" disabled>Check for offline media</sp-button></div>
       <p id="offline-media-status" class="operation-status" role="status" aria-atomic="true"></p>
       <div class="actions">
-        <sp-button id="render" variant="secondary" disabled>Queue in Media Encoder</sp-button>
-        <sp-button id="render-direct" variant="secondary" disabled>Request in Premiere</sp-button>
+        <sp-button id="render" aria-describedby="render-support render-status" variant="secondary" disabled>Queue in Media Encoder</sp-button>
+        <sp-button id="render-direct" aria-describedby="render-direct-support render-direct-status" variant="secondary" disabled>Request in Premiere</sp-button>
       </div>
       <p id="render-support" class="note"></p>
       <p id="render-status" class="operation-status" role="status" aria-atomic="true"></p>
       <p id="render-direct-support" class="note"></p>
       <p id="render-direct-status" class="operation-status" role="status" aria-atomic="true"></p>
       <div class="actions">
-        <sp-button id="inspect-direct" variant="secondary" disabled>Check Premiere output</sp-button>
+        <sp-button id="inspect-direct" aria-describedby="render-direct-status" variant="secondary" disabled>Check Premiere output</sp-button>
         <sp-button id="release-direct" variant="secondary" disabled>Allow another render</sp-button>
       </div>
     </section>

@@ -31,7 +31,8 @@ def make_xml():
     tree = ET.parse(XML)
     seq = tree.find("sequence")
     for r in seq.iter("rate"):
-        setv(r,"ntsc","TRUE" if RATE==Fraction(24000,1001) else "FALSE")
+        setv(r,"ntsc","TRUE" if RATE.denominator==1001 else "FALSE")
+        setv(r,"timebase",round(RATE))
     ticks=Fraction(TICKS_PER_SECOND)/RATE
     require(ticks.denominator==1,"nonintegral Premiere clock")
     setv(seq, "duration", 15)
@@ -54,7 +55,7 @@ def ff(*args):
 def make_media(d):
     x=np.arange(W)[None,:]; y=np.arange(H)[:,None]
     for k,name in enumerate(SOURCES):
-        cmd=["ffmpeg","-loglevel","error","-nostdin","-filter_threads","1","-f","rawvideo","-pix_fmt","rgb24","-s",f"{W}x{H}","-framerate",str(RATE),"-i","pipe:0","-vf","setsar=1","-c:v","libx264","-threads","1","-pix_fmt","yuv420p","-preset","ultrafast","-crf","0","-movie_timescale","48000","-video_track_timescale","24000",str(d/(name+".mp4"))]
+        cmd=["ffmpeg","-loglevel","error","-nostdin","-filter_threads","1","-f","rawvideo","-pix_fmt","rgb24","-s",f"{W}x{H}","-framerate",str(RATE),"-i","pipe:0","-vf","setsar=1","-c:v","libx264","-threads","1","-pix_fmt","yuv420p","-preset","ultrafast","-crf","0","-movie_timescale","240000","-video_track_timescale","120000",str(d/(name+".mp4"))]
         with subprocess.Popen(cmd,stdin=subprocess.PIPE) as p:
             for n in range(5):
                 # Both Overlay branches, colored edges, frame-specific texture.
@@ -78,7 +79,7 @@ def overlay(base,top,dy):
     result[i:i+n]=np.round(v).clip(0,255).astype(np.uint8)
     return result
 
-def check_output(path,d,real_sources=False):
+def check_output(path,d,real_sources=False,public_pattern=None):
     info=json.loads(subprocess.check_output(["ffprobe","-v","error","-show_entries","stream=index,codec_type,width,height,time_base,duration_ts,sample_rate,channels:frame=stream_index,best_effort_timestamp,nb_samples","-of","json",str(path)]))
     video,audio=info["streams"]
     require((video["width"],video["height"],audio["sample_rate"],audio["channels"])==(W,H,"48000",2),"unexpected streams")
@@ -95,27 +96,31 @@ def check_output(path,d,real_sources=False):
     require(want<=samples<want+1024 and pcm.size==2*samples and not np.any(pcm),"missing audio coverage or nonsilence")
     errors=[];wrong=[]
     cuts=CUTS
-    if real_sources:
+    if real_sources or public_pattern:
         cuts=[(0,24),(0,25),(0,26),(1,48),(1,49),(1,50),(0,72),(0,73),(0,74),(1,96),(1,97),(1,98)]
     for t in range(15):
         out=rgb(path,t)
         if t>=12:
             require(not np.any(out),"not black");continue
-        k,n=cuts[t];base=rgb(d/(SOURCES[k]+".mp4"),n)
+        k,n=cuts[t];base=rgb(public_pattern or d/(SOURCES[k]+".mp4"),n)
         expected=base
         if 2<=t<5:
-            up=rgb(d/"clip-a.mp4",120+t-2) if real_sources else rgb(d/"overlay-d.mp4",t-1)
+            up=rgb(public_pattern or d/"clip-a.mp4",120+t-2) if (real_sources or public_pattern) else rgb(d/"overlay-d.mp4",t-1)
             offset=-114 if H==1080 else -76
             expected=overlay(base,up,offset)
             # A two-pixel geometry mistake must not pass as a good render.
-            shifted=overlay(rgb(d/(SOURCES[1-k]+".mp4"),n),up,offset) if real_sources else overlay(base,up,offset+2)
+            if public_pattern:
+                shifted=overlay(rgb(public_pattern,n+100),up,offset)
+            elif real_sources:
+                shifted=overlay(rgb(d/(SOURCES[1-k]+".mp4"),n),up,offset)
+            else:shifted=overlay(base,up,offset+2)
             wrong.append(np.mean(np.abs(out.astype('int16')-shifted)))
         delta=np.abs(out.astype('int16')-expected)
         errors.append(float(delta.mean()))
         require(errors[-1]<4.0, f"frame {t} mean RGB error {errors[-1]:.4f}")
     require(min(wrong)>5.0,"missed wrong Overlay")
-    source_kind="published inputs / generated XML" if real_sources else "synthetic"
-    wrong_kind="lower source swap" if real_sources else "2px shift"
+    source_kind="published inputs / generated XML" if (real_sources or public_pattern) else "synthetic"
+    wrong_kind="100-frame lower slip" if public_pattern else ("lower source swap" if real_sources else "2px shift")
     print(f"{H}p {RATE} {source_kind}: 15/15 frame times; 12 nonblack frames worst RGB MAE {max(errors):.4f}/255; wrong {wrong_kind} min {min(wrong):.4f}; 3 exact black; {want} exact presented stereo samples, {samples} decoded including AAC padding")
 
 def public_case(exe,folder,d):
@@ -148,18 +153,40 @@ def public_case(exe,folder,d):
     subprocess.run([exe,"premiere","preview-sequence",str(path),"-media-dir",str(d),"-o",str(out)],check=True)
     check_output(out,d,real_sources=True)
 
+def public_2997_case(exe,source,d):
+    """Repeated cuts use different frames from the ONE actual, pinned 300-frame file."""
+    require(source.stat().st_size==1232752 and hashlib.sha256(source.read_bytes()).hexdigest()=="71f9f9e5d889bcf2c5bca91cbfef998bdb3ba03b312de51f3a49c517787f5dae","wrong public 720p/2997 input")
+    name="clip-c-720p2997.mp4";target=d/name;shutil.copyfile(source,target)
+    root=ET.fromstring(make_xml());tracks=root.findall("sequence/media/video/track")
+    clips=tracks[0].findall("clipitem")+tracks[1].findall("clipitem")
+    for j,(c,i) in enumerate(zip(clips,[24,48,72,96,120,0],strict=True)):
+        if j==5:continue
+        n=int(c.findtext("end"))-int(c.findtext("start"))
+        for key,val in (("in",i),("out",i+n),("pproTicksIn",i*8475667200),("pproTicksOut",(i+n)*8475667200),("duration",300),("name",name)):setv(c,key,val)
+        f=c.find("file")
+        if j==0:
+            setv(f,"duration",300);setv(f,"name",name);setv(f,"pathurl","file://localhost/public/"+name)
+        else:f.clear();f.set("id","file-7")
+    path=d/"generated.xml";path.write_bytes(ET.tostring(root));out=d/"control.mp4"
+    subprocess.run([exe,"premiere","preview-sequence",str(path),"-media-dir",str(d),"-o",str(out)],check=True)
+    check_output(out,d,public_pattern=target)
+
 def main():
     global W,H,RATE
     p=argparse.ArgumentParser(description=__doc__);p.add_argument("vgit",type=Path)
-    p.add_argument("--ntsc",action="store_true");p.add_argument("--720p",action="store_true",dest="small")
+    p.add_argument("--base",type=int,choices=(24,30),default=24);p.add_argument("--ntsc",action="store_true");p.add_argument("--720p",action="store_true",dest="small")
+    p.add_argument("--public-2997-file",type=Path,help="optional 300-frame public 720p 29.97 source")
     p.add_argument("--public-ntsc-media",type=Path,help="optional local directory with the two verified KyleTryon source clips")
     args=p.parse_args();exe=str(args.vgit.resolve(strict=True))
-    if args.ntsc: RATE=Fraction(24000,1001)
+    RATE=Fraction(args.base*1000,1001) if args.ntsc else Fraction(args.base)
     if args.small: W,H=1280,720
     with tempfile.TemporaryDirectory() as tmp:
         d=Path(tmp)
+        if args.public_2997_file:
+            require(RATE==Fraction(30000,1001) and args.small and not args.public_ntsc_media,"public 29.97 file requires --720p --base 30 --ntsc")
+            public_2997_case(exe,args.public_2997_file,d);return
         if args.public_ntsc_media:
-            require(args.ntsc and not args.small,"public inputs require --ntsc and 1080p")
+            require(RATE==Fraction(24000,1001) and not args.small,"public inputs require --ntsc and 1080p")
             public_case(exe,args.public_ntsc_media,d);return
         make_media(d);xml=make_xml()
         def run(doc,name,ok,needle=None):
@@ -177,17 +204,28 @@ def main():
             require(old in xml,"control mutation absent")
             run(xml.replace(old,new,1),label,False)
         run(xml.replace(width,altw).replace(height,alth),"media-mismatch",False)
-        if args.ntsc:
-            ticks=10594584000
-            for label,old,new in [("mixed-clock",b"<ntsc>TRUE</ntsc>",b"<ntsc>FALSE</ntsc>"),
+        if args.ntsc or args.base==30:
+            ticks=int(Fraction(TICKS_PER_SECOND)/RATE)
+            other_rate=Fraction(args.base) if args.ntsc else Fraction(args.base*1000,1001)
+            ticks_other=int(Fraction(TICKS_PER_SECOND)/other_rate)
+            old_ntsc=b"<ntsc>TRUE</ntsc>" if args.ntsc else b"<ntsc>FALSE</ntsc>"
+            new_ntsc=b"<ntsc>FALSE</ntsc>" if args.ntsc else b"<ntsc>TRUE</ntsc>"
+            for label,old,new in [("mixed-clock",old_ntsc,new_ntsc),
+                                ("incorrect-timecode",b"<displayformat>NDF</displayformat>",b"<displayformat>DF</displayformat>"),
                                 ("wrong-tick",f"<pproTicksOut>{3*ticks}</pproTicksOut>".encode(),f"<pproTicksOut>{3*ticks-1}</pproTicksOut>".encode())]:
                 require(old in xml,"missing bad-clock control")
                 run(xml.replace(old,new,1),label,False)
-            # A complete but incorrect 24fps description is still refused by
-            # probing the actual source timing rather than trusting XML.
-            doc=xml.replace(b"<ntsc>TRUE</ntsc>",b"<ntsc>FALSE</ntsc>")
-            for frames in range(1,6):doc=doc.replace(str(frames*ticks).encode(),str(frames*10584000000).encode())
-            run(doc,"wrong-physical-clock",False,b"video average frame rate 24000/1001, expected 24")
-            print("Rejected one-tick trim discrepancy, mixed nominal/NTSC XML, and 24fps XML over true NTSC media.")
+            # A coherent but incorrect description must get far enough to be
+            # refused by actual input probing, not by an inconsistent XML field.
+            doc=xml.replace(old_ntsc,new_ntsc)
+            for frames in range(1,6):doc=doc.replace(str(frames*ticks).encode(),str(frames*ticks_other).encode())
+            run(doc,"wrong-physical-clock",False,f"video average frame rate {RATE.numerator}/{RATE.denominator}, expected {other_rate}".encode())
+            print("Rejected a one-tick discrepancy, mixed XML clocks, drop-frame metadata and incorrect physical rate.")
+        if RATE==Fraction(30000,1001):
+            # Shorten just the tail: no edit, frame rate or source changes.
+            odd=ET.fromstring(xml);seq=odd.find("sequence");setv(seq,"duration",14)
+            matte=seq.find("media/video/track/generatoritem");setv(matte,"end",14);setv(matte,"out",86402)
+            run(ET.tostring(odd),"fractional-audio-endpoint",False,b"not an integral 48 kHz sample boundary")
+            print("Refused 14 frames (22,422.4 presented samples); no output file.")
         print("Rejected mixed XML sizes, odd-pixel offset and same-rate wrong-size decoded source.")
 if __name__=="__main__":main()
