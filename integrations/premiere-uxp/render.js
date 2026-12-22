@@ -1,6 +1,6 @@
 "use strict";
 
-const { createOutputFolder, currentSelection, nativeJoin, stableSelectionKey } = require("./workflow.js");
+const { createOutputFolder, currentSelection, nativeJoin, stableSelectionKey, observedRenderShape, sameRenderShape, createRenderPreparation } = require("./workflow.js");
 
 const { readPreset, samePreset } = require("./preset.js");
 
@@ -64,11 +64,13 @@ function completionFor(host, folder, filename, path, timeoutMs, delay) {
       if (settled) return;
       try {
         const file = await folder.getEntry(filename);
+        if (settled) return;
         const expectedEntry = file?.isFile && typeof file.nativePath === "string" &&
           normalizeOutputPath(file.nativePath) === normalizeOutputPath(path);
         const size = expectedEntry ? (await file.getMetadata()).size : 0;
+        if (settled) return;
         if (Number.isSafeInteger(size) && size > 0) {
-          settle({ state: "rendered", size });
+          settle({ state: "file-observed", size });
           return;
         }
       } catch (_) {
@@ -92,10 +94,14 @@ function completionFor(host, folder, filename, path, timeoutMs, delay) {
     promise,
     accept() {
       accepted = true;
-      timer = setTimeout(() => settle({
-        state: "unverified",
-        reason: "VGit did not receive matching completion before tracking timed out. Check the job in Media Encoder. It may still be queued or running.",
-      }), timeoutMs);
+      timer = setTimeout(() => {
+        if (completePathSeen) {
+          settle({ state: "unverified", reason: "Media Encoder reported completion, but the output check timed out. File contents are unverified." });
+        } else {
+          settle({ state: "unverified", mayStillBeActive: true,
+            reason: "VGit did not receive matching completion before tracking timed out. The job may still be queued or running." });
+        }
+      }, timeoutMs);
       void checkArtifact();
     },
     abandon() { settle({ state: "unverified", reason: "The queue request was not confirmed." }); },
@@ -108,6 +114,7 @@ function createRenderWorkflow(ppro, fs, options = {}) {
     now = () => new Date(),
     timeoutMs = 30 * 60 * 1000,
     submissionTimeoutMs = 30_000,
+    preparationTimeoutMs = 15_000,
     delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   } = options;
   return {
@@ -115,42 +122,43 @@ function createRenderWorkflow(ppro, fs, options = {}) {
     async queueSequence(expectedKey) {
       const host = nativeSupport(ppro);
       if (host.reason) throw new Error(host.reason);
-      const before = await currentSelection(ppro);
+      const prep = createRenderPreparation(preparationTimeoutMs, "No review was queued.");
+      const before = await currentSelection(ppro, prep.read);
       const key = stableSelectionKey(before);
       if (before.state === "selection-changed" || (expectedKey !== undefined && key !== expectedKey)) {
         throw new Error("The active sequence differs from what is shown. Refresh the panel before rendering.");
       }
       if (!key) throw new Error("Open a project with an active sequence first.");
 
-      async function endTicks(sequence) {
-        const value = (await sequence.getEndTime())?.ticks;
-        if (typeof value !== "string" || !/^[0-9]{1,24}$/.test(value)) {
-          throw new Error("Premiere did not report the exact sequence end. No review was queued.");
-        }
-        return value;
-      }
-      const expectedEnd = await endTicks(before.sequence);
+      let lastSelection;
+      const expected = await observedRenderShape(before.sequence, "No review was queued.", prep.read);
       await sameSelection();
       const preset = await fs.getFileForOpening({ types: ["epr"], allowMultiple: false });
       if (!preset) return { state: "cancelled" };
+      prep.restart();
       if (!preset.isFile || !preset.nativePath || !/\.epr$/i.test(preset.name)) {
         throw new Error("Choose an Adobe Media Encoder preset file (.epr).");
       }
       const presetPath = preset.nativePath;
-      const inspectedPreset = await readPreset(preset, binaryFormat);
+      const inspectedPreset = await readPreset(preset, binaryFormat, prep.read);
 
       async function sameSelection() {
-        const selection = await currentSelection(ppro);
+        const selection = await currentSelection(ppro, prep.read);
         if (stableSelectionKey(selection) !== key) {
           throw new Error("The active sequence changed. Refresh the panel and start the review render again.");
         }
+        lastSelection = selection;
         return selection.sequence;
       }
 
       async function confirmRenderInput() {
         const seq = await sameSelection();
-        if (await endTicks(seq) !== expectedEnd) {
+        const observed = await observedRenderShape(seq, "No review was queued.", prep.read);
+        if (observed.ticks !== expected.ticks) {
           throw new Error("The sequence duration changed. Refresh the panel and start the review render again.");
+        }
+        if (!sameRenderShape(expected, observed)) {
+          throw new Error("The sequence frame size or track counts changed. Refresh the panel and start the review render again.");
         }
         const current = await sameSelection();
         if (preset.nativePath !== presetPath) throw new Error("The preset path changed. Choose it again.");
@@ -158,35 +166,51 @@ function createRenderWorkflow(ppro, fs, options = {}) {
       }
 
       const pickedSequence = await confirmRenderInput();
-      const rawExtension = await host.manager.getExportFileExtension(pickedSequence, presetPath);
+      const rawExtension = await prep.read(() => host.manager.getExportFileExtension(pickedSequence, presetPath));
       const extension = typeof rawExtension === "string" ? rawExtension.replace(/^\./, "").toLowerCase() : "";
       if (!VIDEO_EXTENSIONS.has(extension)) {
         throw new Error("Choose an MP4 or MOV video preset for VGit review. Use Premiere’s Export workspace for other formats.");
       }
       const parent = await fs.getFolder();
       if (!parent) return { state: "cancelled" };
+      prep.restart();
       await confirmRenderInput();
-      const folder = await createOutputFolder(parent, "render", now());
+      const folder = await createOutputFolder(parent, "render", now(), prep.read);
       const filename = `review.${extension}`;
-      const path = nativeJoin(folder.nativePath, filename);
+      const folderPath = folder.nativePath;
+      const path = nativeJoin(folderPath, filename);
+      function confirmDispatchIdentity() {
+        if (folder.nativePath !== folderPath || preset.nativePath !== presetPath || stableSelectionKey(lastSelection) !== key) {
+          throw new Error("The observed export folder, preset or sequence changed during preparation. No review was queued.");
+        }
+      }
       let tracking;
+      let submissionAttempted = false;
+      let accepted;
       try {
         // Adobe receives a filename, not immutable bytes. Compare after the
         // folder picker and revalidate the sequence after the async disk read.
-        const finalPreset = await readPreset(preset, binaryFormat);
+        const finalPreset = await readPreset(preset, binaryFormat, prep.read);
         if (!samePreset(inspectedPreset, finalPreset)) {
           throw new Error("The selected preset changed during setup. Choose it again; no review was queued.");
         }
         const sequence = await confirmRenderInput();
+        if ((await prep.read(() => folder.getEntries())).length !== 0) {
+          throw new Error("The export folder is no longer empty. No review was queued.");
+        }
+        confirmDispatchIdentity();
+        prep.assertFresh();
         tracking = completionFor(host, folder, filename, path, timeoutMs, delay);
         let submissionTimer;
-        let accepted;
         try {
           const deadline = new Promise((_, reject) => {
             submissionTimer = setTimeout(() => reject(new Error(
               "Media Encoder queue confirmation timed out; the job may still be queued."
             )), submissionTimeoutMs);
           });
+          confirmDispatchIdentity();
+          prep.assertFresh();
+          submissionAttempted = true;
           accepted = await Promise.race([
             host.encoder.exportSequence(sequence, host.type, path, presetPath, true),
             deadline,
@@ -204,6 +228,10 @@ function createRenderWorkflow(ppro, fs, options = {}) {
         return { state: "queued", path, name: sequence.name, completion: tracking.promise };
       } catch (error) {
         tracking?.abandon();
+        if (submissionAttempted && accepted !== false) {
+          return { state: "submission-unknown", path,
+            reason: `Queue status is unknown. ${error?.message || error}` };
+        }
         throw new Error(`${error?.message || error} Check Media Encoder and ${folder.nativePath} before retrying.`);
       }
     },

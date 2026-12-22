@@ -86,6 +86,7 @@ func exportXML(t *tl.Timeline, locate func(tl.MediaID) (string, error)) ([]byte,
 	}
 	positions := map[tl.ItemID]position{}
 	fileIDs := map[string]string{}
+	hasDissolve := false
 	for _, lane := range lanes {
 		l := t.Lanes[lane]
 		var tm trackMeta
@@ -115,7 +116,8 @@ func exportXML(t *tl.Timeline, locate func(tl.MediaID) (string, error)) ([]byte,
 			})
 		}
 		end := int64(0)
-		for _, id := range ids {
+		transitionCut := int64(-1)
+		for ix, id := range ids {
 			item := t.Items[id]
 			span := spans[id]
 			s, err := exactFrame(span.Start, t.Rate)
@@ -125,6 +127,10 @@ func exportXML(t *tl.Timeline, locate func(tl.MediaID) (string, error)) ([]byte,
 			e, err := exactFrame(span.End, t.Rate)
 			if err != nil {
 				return nil, fmt.Errorf("clip %q: %w", item.Name, err)
+			}
+			if item.Kind == tl.KTransition && lane == 0 && kind == "video" && len(lanes) == 1 && len(ids) == 3 && ix == 1 && string(item.Props[dissolveProp]) == "true" {
+				transitionCut = s
+				continue
 			}
 			if item.Kind == tl.KGap {
 				seq.Duration = max(seq.Duration, e)
@@ -137,6 +143,11 @@ func exportXML(t *tl.Timeline, locate func(tl.MediaID) (string, error)) ([]byte,
 			if err != nil {
 				return nil, fmt.Errorf("clip %q: %w", item.Name, err)
 			}
+			if hasAudioLevelFilter(c.Extra) {
+				if _, ok := clipLevel(c, tr, kind, metaMedia(item)); !ok || len(item.Props["xmeml.link"]) != 0 {
+					return nil, fmt.Errorf("clip %q: unsupported audio level layout on export", item.Name)
+				}
+			}
 			tr.Clips = append(tr.Clips, c)
 			p := position{link: link{Ref: c.ID, Kind: kind, Track: len((*dst).Tracks) + 1, Clip: len(tr.Clips)}}
 			if json.Unmarshal(item.Props["xmeml.group"], &p.Group) != nil && kind == "audio" && tr.Output > 0 {
@@ -145,6 +156,12 @@ func exportXML(t *tl.Timeline, locate func(tl.MediaID) (string, error)) ([]byte,
 			positions[id] = p
 			end = e
 			seq.Duration = max(seq.Duration, e)
+		}
+		if transitionCut >= 0 {
+			if err := exportDissolve(t, ids, &tr, transitionCut); err != nil {
+				return nil, err
+			}
+			hasDissolve = true
 		}
 		(*dst).Tracks = append((*dst).Tracks, tr)
 	}
@@ -211,6 +228,12 @@ func exportXML(t *tl.Timeline, locate func(tl.MediaID) (string, error)) ([]byte,
 		return nil, err
 	}
 	out.WriteByte('\n')
+	if hasDissolve {
+		round, _, err := parseXML(out.Bytes())
+		if err != nil || round.Media.Video == nil || len(round.Media.Video.Tracks) != 1 || !round.Media.Video.Tracks[0].Dissolve {
+			return nil, errors.New("cannot encode centered dissolve without losing its calibrated XML shape")
+		}
+	}
 	return out.Bytes(), nil
 }
 
@@ -303,8 +326,19 @@ func exportClip(t *tl.Timeline, item *tl.Item, start, end int64, kind string, lo
 		f = sourceFile{ID: id}
 	}
 	audio := meta.Audio
-	if audio == nil && kind == "audio" {
+	// Preserve absent XML source routes; synthesize only for other formats.
+	if audio == nil && kind == "audio" && meta.File == nil {
 		audio = &audioSource{Kind: "audio", Index: 1}
+	}
+	if v, err := tl.XMLOpacity(item); err != nil {
+		return c, err
+	} else if v != nil {
+		extra := append(append([]opaque(nil), meta.Extra...), opacityXML(*v))
+		probe := clip{File: &f, Audio: audio, Attrs: meta.Attrs, Extra: extra}
+		if i, _ := staticOpacity(probe, kind); i < 0 {
+			return c, errors.New("static XML Opacity requires one normal video clip filter")
+		}
+		meta.Extra = extra
 	}
 	return clip{ID: "vgit-" + string(item.ID), Attrs: meta.Attrs, Name: item.Name,
 		Enabled: boolXML(notDisabled(item.Props["otio.enabled"])), Duration: out - in, Rate: &r,

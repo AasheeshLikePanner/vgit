@@ -118,6 +118,17 @@ func (t *Timeline) Check() []Problem {
 		if it.Anchor == nil && !seen[id] {
 			bad(id, "storyline item missing from storyline")
 		}
+		if v, err := XMLOpacity(it); err != nil {
+			bad(id, "%s", err)
+		} else if v != nil {
+			lane := 0
+			if it.Anchor != nil {
+				lane = it.Anchor.Lane
+			}
+			if it.Kind != KClip || strings.EqualFold(t.Lanes[lane].Kind, "audio") || t.Lanes[lane].Kind == "" && lane < 0 {
+				bad(id, "static XML Opacity requires a video clip")
+			}
+		}
 		switch it.Kind {
 		case KClip:
 			if it.Media == "" {

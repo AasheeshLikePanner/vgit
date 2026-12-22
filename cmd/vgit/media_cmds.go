@@ -182,7 +182,7 @@ func cmdRender(r *repo.Repo, fs *flag.FlagSet, args []string) error {
 	errs := make([]error, len(ps))
 	var wg sync.WaitGroup
 	var mu sync.Mutex
-	done := 0
+	done, ready := 0, 0
 	gate := make(chan struct{}, runtime.NumCPU()) // Renderer caps ffmpeg itself; this just bounds goroutines
 	for i, p := range ps {
 		wg.Add(1)
@@ -192,8 +192,17 @@ func cmdRender(r *repo.Repo, fs *flag.FlagSet, args []string) error {
 			files[i], errs[i] = rd.Render(context.Background(), p, "mov")
 			mu.Lock()
 			done++
+			// A cached or freshly rendered full piece is ready; an offline
+			// review slate or a failed render is not an exportable piece.
+			if errs[i] == nil && files[i] == rd.Path(p, "mov") {
+				ready++
+			}
 			if done%max(1, len(ps)/10) == 0 || done == len(ps) {
-				fmt.Fprintf(os.Stderr, "  rendered %d/%d pieces\n", done, len(ps))
+				fmt.Fprintf(os.Stderr, "  ready %d/%d pieces", ready, len(ps))
+				if failed := done - ready; failed > 0 {
+					fmt.Fprintf(os.Stderr, " (%d unavailable)", failed)
+				}
+				fmt.Fprintln(os.Stderr)
 			}
 			mu.Unlock()
 		}()

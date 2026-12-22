@@ -1,0 +1,9 @@
+{
+  "manifestVersion": 5,
+  "id": "com.vgit.premiere-param-witness",
+  "name": "VGit parameter witness (experimental)",
+  "version": "0.1.0",
+  "main": "index.html",
+  "host": { "app": "premierepro", "minVersion": "26.2.0" },
+  "entrypoints": [{ "type": "panel", "id": "parameterWitness", "label": { "default": "VGit parameter witness" } }]
+}

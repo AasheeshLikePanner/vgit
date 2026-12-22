@@ -121,6 +121,10 @@ func parseXML(data []byte) (*sequence, map[string]*sourceFile, error) {
 	if seq == nil {
 		return nil, nil, errors.New("xmeml: no sequence in the document")
 	}
+	if err := validateAudioLevelStructure(data, seq, files); err != nil {
+		return nil, nil, fmt.Errorf("xmeml: %w", err)
+	}
+	recognizeDissolve(data, seq)
 	return seq, files, nil
 }
 
@@ -252,11 +256,14 @@ func importTrack(kind string, index int, tr track, files map[string]*sourceFile,
 		}
 	}
 	sort.SliceStable(tr.Clips, func(i, j int) bool { return *tr.Clips[i].Start < *tr.Clips[j].Start })
-	for _, c := range tr.Clips {
+	for ci, c := range tr.Clips {
+		if tr.Dissolve && ci == 1 {
+			kids = append(kids, dissolveItem(seqRate))
+		}
 		if start := *c.Start; start > end {
 			kids = append(kids, gap(start-end, seqRate))
 		}
-		item, err := importClip(c, files, seqRate, end, tr.Output, intAttr(tr.Attrs, "totalExplodedTrackCount"))
+		item, err := importClip(c, strings.ToLower(kind), files, seqRate, end, tr.Output, intAttr(tr.Attrs, "totalExplodedTrackCount"))
 		if err != nil {
 			return nil, 0, fmt.Errorf("%q: %w", c.Name, err)
 		}
@@ -271,7 +278,7 @@ func importTrack(kind string, index int, tr track, files map[string]*sourceFile,
 		"metadata": meta(trackMeta{Attrs: tr.Attrs, Locked: tr.Locked, Output: tr.Output, Extra: tr.Extra}), "children": kids}, end, nil
 }
 
-func importClip(c clip, files map[string]*sourceFile, seqRate tl.Rat, prevEnd int64, output, split int) (itemMap, error) {
+func importClip(c clip, kind string, files map[string]*sourceFile, seqRate tl.Rat, prevEnd int64, output, split int) (itemMap, error) {
 	if *c.Start < prevEnd || *c.End <= *c.Start {
 		return nil, errors.New("clip overlaps its predecessor or needs a transition")
 	}
@@ -311,7 +318,11 @@ func importClip(c clip, files map[string]*sourceFile, seqRate tl.Rat, prevEnd in
 	if !delta.IsZero() && *c.Out != *c.In+sourceFrames.Frame(tl.I(1)) {
 		cm.RoundedOut = &roundedOut{In: *c.In, Out: *c.Out, Duration: tl.I(duration).Div(seqRate), Rate: sourceRate}
 	}
-	for _, e := range c.Extra {
+	opacityIdx, opacity := staticOpacity(c, kind)
+	for i, e := range c.Extra {
+		if i == opacityIdx {
+			continue
+		}
 		switch e.XMLName.Local {
 		case "masterclipid", "pproTicksIn", "pproTicksOut":
 			// Derived indexes and ticks would describe the old cut after an edit.
@@ -325,6 +336,9 @@ func importClip(c clip, files map[string]*sourceFile, seqRate tl.Rat, prevEnd in
 		vgit["id"] = id
 	}
 	props := itemMap{}
+	if opacityIdx >= 0 {
+		props[tl.XMLOpacityProp] = opacity
+	}
 	if split > 1 && c.Audio != nil && c.Audio.Index > 0 && output > 0 {
 		if c.Audio.Index > 2 {
 			return nil, errors.New("only stereo split-channel XML audio is supported")

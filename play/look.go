@@ -371,9 +371,16 @@ func (l Layer) placement(fw, fh, rate float64, fmtOut string, keepAlpha bool) (f
 
 // gain is the audio filter for a layer's clip volume and fade handles (nothing when unset).
 func (l Layer) gain(rate float64) string {
+	prefix := ""
+	if l.StaticAudioLevel != "" {
+		v, err := strconv.ParseFloat(l.StaticAudioLevel, 64)
+		if err == nil {
+			prefix = "volume=" + strconv.FormatFloat(v, 'f', -1, 64) + ":precision=double,"
+		}
+	}
 	lk := l.Look
 	if lk == nil || lk.GainDB == nil && lk.AFadeIn+lk.AFadeOut == 0 {
-		return ""
+		return prefix
 	}
 	n := int(math.Ceil(l.Dur.Float()*rate)) + 1
 	f0, clipN := l.ClipAt.Float()*rate, l.ClipLen.Float()*rate
@@ -384,9 +391,9 @@ func (l Layer) gain(rate float64) string {
 	}
 	e := sampled(vals, "t", 0, rate)
 	if !strings.HasPrefix(e, "if") {
-		return fmt.Sprintf("volume=%s,", e)
+		return prefix + fmt.Sprintf("volume=%s,", e)
 	}
-	return fmt.Sprintf("volume='%s':eval=frame,", e)
+	return prefix + fmt.Sprintf("volume='%s':eval=frame,", e)
 }
 
 func even(x float64) int {

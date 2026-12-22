@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Check decoded equality for two same-preset review renders. Not a native receipt."""
 import argparse
+from fractions import Fraction
 from itertools import zip_longest
+import math
+import os
 import json
 from pathlib import Path
 import re
@@ -43,7 +46,7 @@ def metadata(path, timeout=60):
     # match cannot make an HDR pair safe for this SDR-oriented preview screen.
     if vid[0].get("color_transfer") in {"smpte2084", "arib-std-b67"}:
         raise ValueError("HDR PQ/HLG requires a separate presentation comparison")
-    return [{k: s.get(k) for k in ("codec_type " + TIMING + " " + fields).split()}
+    return [{k: s.get(k) for k in ("codec_type codec_name profile " + TIMING + " " + fields).split()}
             for s, fields in [(vid[0], VIDEO)] + ([(aud[0], AUDIO)] if aud else [])]
 
 
@@ -112,28 +115,92 @@ def reject_first_frame(reference, candidate, timeout, require_audio=False):
                 reference=left[-1], candidate=right[-1])
 
 
-def compare(reference, candidate, timeout, require_audio=False):
-    a, b = metadata(reference), metadata(candidate)
+def reference_signal(path, timeout):
+    """Meter decoded reference PCM independently of container metadata / stream presence."""
+    # Clear input frame metadata so fields in this channel come from the meter.
+    # astats reset=0 yields a cumulative reading at the LAST frame; disk-backed
+    # output means large projects need not accumulate one report per frame in RAM.
+    filters = ("ametadata=mode=delete,aformat=sample_fmts=dbl,"
+               "astats=metadata=1:reset=0:measure_perchannel=none:"
+               "measure_overall=Peak_level+RMS_level+Number_of_NaNs+Number_of_Infs+Number_of_samples,"
+               "ametadata=mode=print:file=-")
+    cmd = ["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-threads", "2",
+           *local_demux(path), "-i", str(path), "-map", "0:a:0", "-af", filters,
+           "-f", "null", "-"]
+    with tempfile.TemporaryFile() as tmp:
+        subprocess.run(cmd, stdout=tmp, stderr=subprocess.PIPE, check=True, timeout=timeout)
+        length = tmp.tell()
+        tmp.seek(max(0, length - 4096), os.SEEK_SET)
+        lines = tmp.read().decode("ascii").splitlines()
+    starts = [i for i, text in enumerate(lines) if text.startswith("frame:")]
+    if not starts:
+        raise ValueError("no complete decoded audio measurement")
+    fields = {}
+    for text in lines[starts[-1]+1:]:
+        key, sep, val = text.partition("=")
+        if not sep or key in fields:
+            raise ValueError("invalid audio meter result")
+        fields[key] = float(val)
+    peak = fields["lavfi.astats.Overall.Peak_level"]
+    rms = fields["lavfi.astats.Overall.RMS_level"]
+    samples = fields["lavfi.astats.Overall.Number_of_samples"]
+    if (not math.isfinite(samples) or not samples.is_integer() or samples < 1
+            or fields["lavfi.astats.Number of NaNs"] != 0 or fields["lavfi.astats.Number of Infs"] != 0
+            or any(not math.isfinite(x) and x != -math.inf for x in (peak, rms))):
+        raise ValueError("invalid or nonfinite PCM in reference audio")
+    # Silence is policy-dependent. This optional check uses a defined whole-track
+    # RMS floor, not the subjective audibility of speech or every individual cue.
+    return dict(samples_per_channel=int(samples), rms_dbfs=rms if math.isfinite(rms) else None,
+                peak_dbfs=peak if math.isfinite(peak) else None, rms_floor_dbfs=-60,
+                meets_floor=rms >= -60)
+
+
+def decoded_start(pts, timebase):
+    if not re.fullmatch(r"-?[0-9]+", pts) or not timebase or timebase <= 0:
+        raise ValueError("no exact presentation timestamp for decoded payload")
+    return int(pts) * timebase
+
+
+def compare(reference, candidate, timeout, require_audio=False, require_audible=False):
+    require_audio = require_audio or require_audible
+    a, b = metadata(reference, timeout), metadata(candidate, timeout)
     if require_audio and (len(a) != 2 or len(b) != 2):
         return dict(equal=False, reason="an audio stream is required in both exports",
                     reference_has_audio=len(a) == 2, candidate_has_audio=len(b) == 2)
     if a != b:
-        return dict(equal=False, reason="stream geometry, color, layout, or timing differs",
+        return dict(equal=False, reason="stream codec, profile, geometry, color, layout, or timing differs",
                     reference=a, candidate=b)
     matches = {}
+    starts = {}
     for kind, label in [("v", "picture"), ("a", "audio")][:len(a)]:
         with hash_packets(reference, a, kind, timeout) as f, \
              hash_packets(candidate, b, kind, timeout) as g:
             n = 0
+            tb = None
             for x, y in zip_longest(records(f), records(g)):
                 if x != y:
                     return dict(equal=False, reason="decoded packet difference", stream=label, packet_index=n,
                                 reference=x, candidate=y)
+                if require_audible:
+                    if isinstance(x, str) and x.startswith("#tb 0: "):
+                        tb = Fraction(x[len("#tb 0: "):])
+                    elif isinstance(x, tuple) and n == 0:
+                        starts[label] = decoded_start(x[2], tb)
                 n += isinstance(x, tuple)
             if not n:
                 raise ValueError(f"{label} stream produced no decoded packets")
             matches[label] = n
-    return dict(equal=True, decoded_packets=matches,
+    measured = {}
+    if require_audible:
+        signal = reference_signal(reference, timeout)
+        # We already required byte-identical PCM packets, timestamps and layouts.
+        # Do not label mere stream presence, silence or inaudibly low levels as passing.
+        delta = starts["audio"] - starts["picture"]
+        measured = dict(reference_audio=signal, audio_minus_picture_start_seconds=str(delta),
+                        audio_minus_picture_start_samples=str(delta * int(a[1]["sample_rate"])))
+        if not signal["meets_floor"]:
+            return dict(equal=False, reason="reference decoded audio below required RMS floor", **measured)
+    return dict(equal=True, decoded_packets=matches, **measured,
                 scope="strict_same_profile_check_not_native_provenance_or_effect_coverage")
 
 
@@ -149,6 +216,8 @@ def main():
     parser.add_argument("--timeout", type=int, default=1800, help="seconds allowed for each decode")
     parser.add_argument("--require-audio", action="store_true",
                         help="reject picture-only exports, even if both match")
+    parser.add_argument("--require-audible", "--require-audible-audio", action="store_true",
+                        help="require identical decoded audio with reference whole-track RMS >= -60 dBFS")
     parser.add_argument("--distinct-files", action="store_true",
                         help="reject the same file used as both inputs, including aliases")
     parser.add_argument("--fast-reject", action="store_true",
@@ -166,12 +235,12 @@ def main():
             raise ValueError("reference and candidate point to the same file; use separate exports")
         out = None
         if args.fast_reject:
-            out = reject_first_frame(*paths, args.timeout, require_audio=args.require_audio)
+            out = reject_first_frame(*paths, args.timeout, require_audio=args.require_audio or args.require_audible)
         if out is None:
-            out = compare(*paths, args.timeout, require_audio=args.require_audio)
+            out = compare(*paths, args.timeout, require_audio=args.require_audio, require_audible=args.require_audible)
         if [stamp(p) for p in paths] != before:
             raise ValueError("a render changed during comparison; wait for the export to finish")
-    except (OSError, TypeError, ValueError, subprocess.SubprocessError) as exc:
+    except (OSError, KeyError, TypeError, ValueError, ZeroDivisionError, subprocess.SubprocessError) as exc:
         print(f"review comparison could not complete: {exc}", file=sys.stderr)
         return 2
     print(json.dumps(out, indent=2))

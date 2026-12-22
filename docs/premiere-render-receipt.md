@@ -87,3 +87,20 @@ decoded HDR samples can carry different mastering information, which raw
 picture hashes do not compare. Untagged acceptance is not a certification of
 the input's color intent. Use a separately validated HDR workflow rather than
 removing the tags to make this check pass.
+
+### When a review export is expected to contain audible sound
+
+Run `python3 scripts/compare-premiere-review.py --distinct-files --require-audible original.mov reopened.mov`.
+The comparator requires the same observed video/audio codec and profile, stream metadata, and matching timestamped decoded picture and PCM packets. After equality it meters the reference’s decoded PCM. A whole-track RMS level below −60 dBFS fails (including digital silence); the candidate has already had to match that same PCM. The result includes the exact first decoded audio presentation time minus first decoded picture presentation time, expressed both in seconds and samples as rational strings. Nonzero offsets are allowed when the reference contains the same offset; an unmatched offset is not.
+
+The RMS floor is a test policy, not a hearing model. It is not evidence of correct dialogue, individual effects, both channels carrying sound, or every cue being audible. Intentionally quiet/silent sequences should instead use `--require-audio` (stream required; no level requirement). Differently packetized/timed exports may be conservatively rejected. None of these file comparisons proves the source media, Adobe host, or independent original/reopened export provenance. Local controls: `python3 -B scripts/test-premiere-audible.py`.
+
+### Optional: pin the explicitly staged inputs
+
+From a trusted Linux/macOS staging machine:
+```sh
+python3 scripts/premiere-media-lock.py --root ./stage --file media/clip.mov --file audio/mix.wav > before.json
+python3 scripts/premiere-media-lock.py --root ./stage --file media/clip.mov --file audio/mix.wav --verify before.json
+```
+
+Keep the manifest outside the stage, and name the same inputs in both commands (order does not matter). Only selected relative paths, byte counts and hashes are emitted, not absolute paths or media content. A change yields exit 1 with changed paths; missing inputs, unsafe paths, symlinks, aliases, or unstable reads yield exit 2 with no verified result. Each member is opened directory-relative without following links; platforms without these semantics refuse the operation. Recheck before and after the export. This binds selected file bytes, **not** every project dependency, actual host relinks, a simultaneous filesystem snapshot, or native Adobe output. A file changed and restored between checks is not detected.

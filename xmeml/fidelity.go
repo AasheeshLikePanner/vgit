@@ -84,6 +84,7 @@ func (a *featureAudit) sequence(seq *sequence, whereSeq string) {
 		a.element(whereSeq, "", e)
 	}
 	seen := map[string]string{}
+	leveled := map[string]bool{}
 	var references []struct{ where, id string }
 	for _, group := range []struct {
 		kind   string
@@ -100,6 +101,9 @@ func (a *featureAudit) sequence(seq *sequence, whereSeq string) {
 			for _, e := range tr.Extra {
 				a.element(where, group.kind, e)
 			}
+			if tr.Dissolve {
+				a.add(where, "transitionitem", "transition", cutModel, "centered Cross Dissolve: 12/13 frames at 30 fps (XML review, not native parity)", nil)
+			}
 			a.trackSettings(where, group.kind, tr)
 			for ci, c := range tr.Clips {
 				pos := fmt.Sprintf("%s clip %d %q", where, ci+1, c.Name)
@@ -115,7 +119,22 @@ func (a *featureAudit) sequence(seq *sequence, whereSeq string) {
 					references = append(references, struct{ where, id string }{pos, l.Ref})
 				}
 				a.clipSettings(pos, group.kind, c, tr, seq.Rate)
-				for _, e := range c.Extra {
+				opacityIndex, percentage := staticOpacity(c, group.kind)
+				level, hasLevel := clipLevel(c, tr, group.kind, a.resolveFile(c.File))
+				if hasLevel {
+					leveled[c.ID] = true
+				}
+				for i, e := range c.Extra {
+					if i == opacityIndex {
+						fx := describeEffect(e)
+						a.add(pos, "filter", "motion/compositing", cutModel, fmt.Sprintf("static normal Opacity %g%%", percentage), &fx)
+						continue
+					}
+					if e.XMLName.Local == "filter" && hasLevel {
+						fx := describeEffect(e)
+						a.add(pos, "filter", "audio effect", cutModel, "static stereo level "+level, &fx)
+						continue
+					}
 					a.element(pos, group.kind, e)
 				}
 				a.source(pos, c.File)
@@ -123,6 +142,9 @@ func (a *featureAudit) sequence(seq *sequence, whereSeq string) {
 		}
 	}
 	for _, ref := range references {
+		if leveled[ref.id] {
+			a.deny(ref.where, "link", "audio effect", "linked stereo Audio Levels is not supported")
+		}
 		if ref.id == "" || seen[ref.id] == "" {
 			a.deny(ref.where, "unresolved clip link", "clip identity", ref.id)
 		}

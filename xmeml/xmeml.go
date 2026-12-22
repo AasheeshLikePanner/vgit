@@ -91,12 +91,13 @@ type clip struct {
 }
 
 type track struct {
-	Attrs   []xml.Attr `xml:",any,attr"`
-	Enabled string     `xml:"enabled,omitempty"`
-	Locked  string     `xml:"locked,omitempty"`
-	Output  int        `xml:"outputchannelindex,omitempty"`
-	Clips   []clip     `xml:"clipitem"`
-	Extra   []opaque   `xml:",any"`
+	Dissolve bool       `xml:"-"`
+	Attrs    []xml.Attr `xml:",any,attr"`
+	Enabled  string     `xml:"enabled,omitempty"`
+	Locked   string     `xml:"locked,omitempty"`
+	Output   int        `xml:"outputchannelindex,omitempty"`
+	Clips    []clip     `xml:"clipitem"`
+	Extra    []opaque   `xml:",any"`
 }
 
 type tracks struct {

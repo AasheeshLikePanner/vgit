@@ -182,6 +182,7 @@ func Merge(base, ours, theirs *Timeline) *MergeResult {
 
 	// Anchors whose parent is gone become floating, with a conflict.
 	spO, spT := ours.Derive(), theirs.Derive()
+	rebaseXMLAudio(m, base, ours, theirs, out, spO, spT)
 	for _, id := range out.SortedIDs() {
 		it := out.Items[id]
 		if it.Anchor == nil || it.Anchor.Parent == "" {

@@ -27,14 +27,14 @@ func TestRenderRefusesIncompleteOfflinePieces(t *testing.T) {
 	if err := os.WriteFile(out, []byte(sentinel), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if msg, err := s.try("render", "-o", out); err == nil || !strings.Contains(msg, "offline footage") {
+	if msg, err := s.try("render", "-o", out); err == nil || !strings.Contains(msg, "offline footage") || !strings.Contains(msg, "ready 0/1 pieces (1 unavailable)") {
 		t.Fatalf("incomplete export should refuse, got %s (%v)", msg, err)
 	}
 	if b, err := os.ReadFile(out); err != nil || string(b) != sentinel {
 		t.Fatalf("incomplete export modified the existing destination: %v", err)
 	}
 	newName := filepath.Join(dir, "new.mp4")
-	if msg, err := s.try("render", "-o", newName); err == nil || !strings.Contains(msg, "offline footage") {
+	if msg, err := s.try("render", "-o", newName); err == nil || !strings.Contains(msg, "offline footage") || !strings.Contains(msg, "ready 0/1 pieces (1 unavailable)") {
 		t.Fatalf("reused partial cache should also refuse, got %s (%v)", msg, err)
 	}
 	if _, err := os.Stat(newName); !os.IsNotExist(err) {
@@ -43,7 +43,9 @@ func TestRenderRefusesIncompleteOfflinePieces(t *testing.T) {
 	if err := os.Rename(moved, source); err != nil {
 		t.Fatal(err)
 	}
-	s.vgit("render", "-o", newName)
+	if msg := s.vgit("render", "-o", newName); !strings.Contains(msg, "ready 1/1 pieces") || strings.Contains(msg, "unavailable") {
+		t.Fatalf("complete render reported incorrect progress: %s", msg)
+	}
 	b, err := os.ReadFile(newName)
 	if err != nil || len(b) < 64 || string(b[4:8]) != "ftyp" {
 		t.Fatalf("restored source should render an MP4: %v", err)

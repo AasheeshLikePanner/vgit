@@ -41,6 +41,7 @@ function wire() {
   let renderUnavailable = "";
   let directUnavailable = "";
   let directRequest;
+  let ameHold;
 
   function directBlocksRender() {
     return !!directRequest && !directRequest.released;
@@ -50,11 +51,11 @@ function wire() {
     busy = value;
     refresh.disabled = importButton.disabled = value;
     effectsButton.disabled = exportButton.disabled = value || !canExport;
-    const renderBlocked = value || !canExport || renderPending || directBlocksRender();
+    const renderBlocked = value || !canExport || renderPending || directBlocksRender() || !!ameHold;
     renderButton.disabled = renderBlocked || !!renderUnavailable;
     directButton.disabled = renderBlocked || !!directUnavailable;
     inspectButton.disabled = value || !directRequest;
-    releaseButton.disabled = value || !directBlocksRender();
+    releaseButton.disabled = value || (!directBlocksRender() && !ameHold);
   }
 
   function setStatus(message, isError, target = status, phase = "") {
@@ -167,7 +168,7 @@ function wire() {
   effectsButton.addEventListener("click", () => run("Choose a folder for the clip effect inventory…", () => inspectEffects(displayedSelectionKey)));
   importButton.addEventListener("click", () => run("Choose XML you trust, then a folder for a new review project…", workflow.importIntoNewProject, true));
   renderButton.addEventListener("click", async () => {
-    if (busy || renderPending || directBlocksRender() || renderUnavailable || !canExport) return;
+    if (busy || renderPending || directBlocksRender() || !!ameHold || renderUnavailable || !canExport) return;
     setBusy(true);
     setStatus("Choose an Adobe Media Encoder .epr preset, then an output folder…", false, renderStatus);
     try {
@@ -176,13 +177,19 @@ function wire() {
         setStatus("Cancelled. Nothing was queued.", false, renderStatus);
         return;
       }
+      if (result.state === "submission-unknown") {
+        ameHold = result;
+        setStatus(`${result.reason} Check Media Encoder before allowing another render.\n\n${result.path}`, true, renderStatus, "unverified");
+        return;
+      }
       renderPending = true;
       setStatus(`Queued ${result.name} in Media Encoder. Start the render there if it hasn’t started.\n\n${result.path}`, false, renderStatus, "queued");
       void result.completion.then((outcome) => {
         renderPending = false;
-        if (outcome.state === "rendered") {
-          setStatus(`Render complete. Found the video (${outcome.size} bytes):\n${outcome.path}`, false, renderStatus, "artifact");
+        if (outcome.state === "file-observed") {
+          setStatus(`Media Encoder reported completion. File found (${outcome.size} bytes); content not verified:\n${outcome.path}`, false, renderStatus, "artifact");
         } else {
+          if (outcome.mayStillBeActive) ameHold = outcome;
           setStatus(`Render not verified. ${outcome.reason}\n\n${outcome.path}`, true, renderStatus, "unverified");
         }
         setBusy(busy);
@@ -204,7 +211,7 @@ function wire() {
   }
 
   directButton.addEventListener("click", async () => {
-    if (busy || renderPending || directBlocksRender() || directUnavailable || !canExport) return;
+    if (busy || renderPending || directBlocksRender() || !!ameHold || directUnavailable || !canExport) return;
     setBusy(true);
     setStatus("Choose an .epr video preset, then an output folder. The request runs in Premiere, not Media Encoder.", false, directStatus);
     try {
@@ -241,9 +248,16 @@ function wire() {
   });
 
   releaseButton.addEventListener("click", () => {
-    if (busy || !directBlocksRender()) return;
-    directRequest.released = true;
-    showDirectRequest();
+    if (busy || (!directBlocksRender() && !ameHold)) return;
+    if (ameHold) {
+      const path = ameHold.path;
+      ameHold = null;
+      setStatus(`You allowed another render. The prior request is not cancelled or verified.\n\n${path}`, false, renderStatus, "unverified");
+    }
+    if (directBlocksRender()) {
+      directRequest.released = true;
+      showDirectRequest();
+    }
     setBusy(false);
   });
   return refreshNow;

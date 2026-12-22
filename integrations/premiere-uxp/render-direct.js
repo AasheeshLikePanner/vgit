@@ -1,6 +1,6 @@
 "use strict";
 
-const { createOutputFolder, currentSelection, nativeJoin, stableSelectionKey } = require("./workflow.js");
+const { createOutputFolder, currentSelection, nativeJoin, stableSelectionKey, observedRenderShape, sameRenderShape, createRenderPreparation } = require("./workflow.js");
 
 const { readPreset, samePreset } = require("./preset.js");
 
@@ -59,74 +59,49 @@ async function inspectOutput(folder, filename, path, timeoutMs) {
 }
 
 function createDirectRenderWorkflow(ppro, fs, {
-  now = () => new Date(), binaryFormat, submissionTimeoutMs = 30_000, inspectionTimeoutMs = 5000,
+  now = () => new Date(), binaryFormat, submissionTimeoutMs = 30_000, inspectionTimeoutMs = 5000, preparationTimeoutMs = 15_000,
 } = {}) {
   return {
     unavailableReason: () => support(ppro).reason || "",
     async requestSequence(expectedKey) {
       const host = support(ppro);
       if (host.reason) throw new Error(host.reason);
-      const before = await currentSelection(ppro);
+      const prep = createRenderPreparation(preparationTimeoutMs, "No export was requested.");
+      const before = await currentSelection(ppro, prep.read);
       const key = stableSelectionKey(before);
       if (before.state === "selection-changed" || (expectedKey !== undefined && key !== expectedKey)) {
         throw new Error("The active sequence differs from what is shown. Refresh the panel before exporting.");
       }
       if (!key) throw new Error("Open a project with an active sequence first.");
-      async function observedShape(sequence) {
-        // Native UXP getters reveal selected structural changes, not clip,
-        // effect, or unsaved content identity. Keep only scalar observations.
-        let observed;
-        try {
-          observed = await Promise.all([
-            sequence.getEndTime(),
-            sequence.getFrameSize(),
-            sequence.getVideoTrackCount(),
-            sequence.getAudioTrackCount(),
-            sequence.getCaptionTrackCount(),
-          ]);
-        } catch (_) {
-          throw new Error("Premiere could not read the sequence’s duration, frame size, or track counts. No export was requested.");
-        }
-        const [end, frame, ...tracks] = observed;
-        const ticks = end?.ticks;
-        if (typeof ticks !== "string" || !/^[0-9]{1,24}$/.test(ticks)) {
-          throw new Error("Premiere did not report the exact sequence end. No export was requested.");
-        }
-        const width = frame?.width;
-        const height = frame?.height;
-        if (![width, height].every((n) => Number.isSafeInteger(n) && n > 0) ||
-            !tracks.every((n) => Number.isSafeInteger(n) && n >= 0)) {
-          throw new Error("Premiere did not report valid frame size and track counts. No export was requested.");
-        }
-        return { ticks, width, height, tracks };
-      }
+      let lastSelection;
       async function sameSelection() {
-        const selection = await currentSelection(ppro);
+        const selection = await currentSelection(ppro, prep.read);
         if (stableSelectionKey(selection) !== key) {
           throw new Error("The active sequence changed. Refresh the panel and request the export again.");
         }
+        lastSelection = selection;
         return selection.sequence;
       }
-      const expected = await observedShape(before.sequence);
+      const expected = await observedRenderShape(before.sequence, "No export was requested.", prep.read);
       await sameSelection();
       const preset = await fs.getFileForOpening({ types: ["epr"], allowMultiple: false });
       if (!preset) return { state: "cancelled" };
+      prep.restart();
       const presetPath = preset.nativePath;
       if (!preset.isFile || typeof presetPath !== "string" || !presetPath || !/\.epr$/i.test(preset.name || "")) {
         throw new Error("Choose an Adobe video preset file (.epr).");
       }
-      const picked = await readPreset(preset, binaryFormat);
+      const picked = await readPreset(preset, binaryFormat, prep.read);
 
       async function confirmInput() {
-        if (!samePreset(picked, await readPreset(preset, binaryFormat))) {
+        if (!samePreset(picked, await readPreset(preset, binaryFormat, prep.read))) {
           throw new Error("The selected preset changed during preparation. Re-select it.");
         }
-        const observed = await observedShape(await sameSelection());
+        const observed = await observedRenderShape(await sameSelection(), "No export was requested.", prep.read);
         if (observed.ticks !== expected.ticks) {
           throw new Error("The sequence duration changed. Refresh the panel and request the export again.");
         }
-        if (observed.width !== expected.width || observed.height !== expected.height ||
-            observed.tracks.some((count, index) => count !== expected.tracks[index])) {
+        if (!sameRenderShape(expected, observed)) {
           throw new Error("The sequence frame size or track counts changed. Refresh the panel and request the export again.");
         }
         const current = await sameSelection();
@@ -137,15 +112,16 @@ function createDirectRenderWorkflow(ppro, fs, {
       }
 
       const sequenceForPreset = await confirmInput();
-      const rawExtension = await host.manager.getExportFileExtension(sequenceForPreset, presetPath);
+      const rawExtension = await prep.read(() => host.manager.getExportFileExtension(sequenceForPreset, presetPath));
       const extension = typeof rawExtension === "string" ? rawExtension.replace(/^\./, "").toLowerCase() : "";
       if (!VIDEO_EXTENSIONS.has(extension)) {
         throw new Error("Choose an MP4 or MOV video preset for VGit review. Use Premiere’s Export workspace for other formats.");
       }
       const parent = await fs.getFolder();
       if (!parent) return { state: "cancelled" };
+      prep.restart();
       await confirmInput();
-      const folder = await createOutputFolder(parent, "premiere-export", now());
+      const folder = await createOutputFolder(parent, "premiere-export", now(), prep.read);
       const filename = `review.${extension}`;
       const folderPath = folder.nativePath;
       const path = nativeJoin(folderPath, filename);
@@ -154,12 +130,20 @@ function createDirectRenderWorkflow(ppro, fs, {
           throw new Error("The export folder changed during preparation. No export was requested.");
         }
       }
-      if ((await folder.getEntries()).length !== 0) {
+      if ((await prep.read(() => folder.getEntries())).length !== 0) {
         throw new Error("The export folder is no longer empty. No export was requested.");
       }
       confirmFolderPath();
       const sequence = await confirmInput();
       confirmFolderPath();
+      if ((await prep.read(() => folder.getEntries())).length !== 0) {
+        throw new Error("The export folder is no longer empty. No export was requested.");
+      }
+      confirmFolderPath();
+      if (preset.nativePath !== presetPath || stableSelectionKey(lastSelection) !== key) {
+        throw new Error("The observed preset or sequence changed during preparation. No export was requested.");
+      }
+      prep.assertFresh();
 
       // Adobe's in-app EXPORT_MEDIA_COMPLETE is a global notification with no
       // documented output identity. Neither it, a boolean, nor file presence

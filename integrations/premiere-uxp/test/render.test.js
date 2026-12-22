@@ -113,7 +113,7 @@ test("Adobe queue acceptance is not completion, and confirmation needs its exact
   await new Promise(setImmediate);
   assert.equal(settled, false);
   h.emit({ jobID: "right", outputFiles: [queued.path.replace(/\\/g, "/")] });
-  assert.deepEqual(await queued.completion, { state: "rendered", path: queued.path, size: 412 });
+  assert.deepEqual(await queued.completion, { state: "file-observed", path: queued.path, size: 412 });
   assert.equal(h.listeners.size, 0);
 });
 
@@ -124,7 +124,9 @@ test("stalled Adobe submission leaves no listener and does not adopt late succes
     h.calls.push(args);
     return new Promise((resolve) => { finish = resolve; });
   };
-  await assert.rejects(h.renderer.queueSequence(), /queue confirmation timed out.*may still be queued/);
+  const unknown = await h.renderer.queueSequence();
+  assert.equal(unknown.state, "submission-unknown");
+  assert.match(unknown.reason, /queue confirmation timed out.*may still be queued/);
   assert.equal(h.listeners.size, 0);
   const path = h.calls[0][2];
   h.write(path, 412);
@@ -189,7 +191,7 @@ test("a callback before Adobe resolves submission is correlated only after accep
   };
   const result = await h.renderer.queueSequence();
   assert.equal(result.state, "queued");
-  assert.deepEqual(await result.completion, { state: "rendered", path: result.path, size: 8192 });
+  assert.deepEqual(await result.completion, { state: "file-observed", path: result.path, size: 8192 });
 });
 
 test("callback without a readable nonempty video is not counted as success", async () => {
@@ -221,7 +223,7 @@ test("completion retries bounded filesystem visibility, not an unrelated host ev
   const queued = await h.renderer.queueSequence();
   makeVisible = () => h.write(queued.path, 200);
   h.emit({ outputFiles: [queued.path] });
-  assert.deepEqual(await queued.completion, { state: "rendered", path: queued.path, size: 200 });
+  assert.deepEqual(await queued.completion, { state: "file-observed", path: queued.path, size: 200 });
 });
 
 test("a present file without an Adobe completion event remains unverified", async () => {
@@ -243,7 +245,8 @@ test("declined or thrown Adobe submission releases tracking even after an early 
       if (throws) throw new Error("Encoder disconnected");
       return false;
     };
-    await assert.rejects(h.renderer.queueSequence(), throws ? /Encoder disconnected.*Check Media Encoder/ : /did not accept.*Check Media Encoder/);
+    if (throws) { const result = await h.renderer.queueSequence(); assert.equal(result.state, "submission-unknown"); assert.match(result.reason, /Encoder disconnected/); }
+    else await assert.rejects(h.renderer.queueSequence(), /did not accept.*Check Media Encoder/);
     assert.equal(h.listeners.size, 0);
   }
 });
@@ -257,7 +260,9 @@ test("malformed queue acknowledgment cannot adopt an early completion", async ()
       h.emit({ outputFiles: [path] });
       return acknowledgment;
     };
-    await assert.rejects(h.renderer.queueSequence(), /invalid queue confirmation.*may still be queued.*Check Media Encoder/);
+    const result = await h.renderer.queueSequence();
+    assert.equal(result.state, "submission-unknown");
+    assert.match(result.reason, /invalid queue confirmation.*may still be queued/);
     assert.equal(h.calls.length, 1);
     assert.equal(h.listeners.size, 0);
   }
@@ -409,7 +414,7 @@ test("real panel entrypoint keeps queue status separate from interchange and sup
   h.write(path, 10);
   h.emit({ outputFiles: [path] });
   await new Promise(setImmediate);
-  assert.match(status.textContent, /^Render complete. Found the video \(10 bytes\)/);
+  assert.match(status.textContent, /^Media Encoder reported completion. File found \(10 bytes\)/);
   assert.equal(button.disabled, false);
 
   let resumePicker;
@@ -609,6 +614,77 @@ test("in-app export refuses undocumented frame dimensions or an unreadable track
     assert.deepEqual(h.calls, []);
   }
 });
+
+for (const mode of ["direct", "ame"]) {
+  function request(h) {
+    return mode === "direct" ? createDirectRenderWorkflow(h.ppro, h.uxp, h.settings).requestSequence()
+      : h.renderer.queueSequence();
+  }
+  test(`${mode} refuses same-duration frame or track changes`, async () => {
+    for (const [getter, value] of [
+      ["getFrameSize", { width: 1080, height: 1920 }],
+      ["getVideoTrackCount", 3], ["getAudioTrackCount", 1], ["getCaptionTrackCount", 1],
+    ]) {
+      const h = fixture();
+      const pick = h.uxp.getFolder;
+      h.uxp.getFolder = async () => { h.sequence[getter] = async () => value; return pick(); };
+      await assert.rejects(request(h), /frame size or track counts changed/);
+      assert.deepEqual(h.calls, []); assert.equal(h.listeners.size, 0);
+    }
+  });
+  test(`${mode} refuses a late occupant during final host reads`, async () => {
+    const h = fixture();
+    const create = h.parent.createFolder.bind(h.parent);
+    h.parent.createFolder = async (name) => {
+      const child = await create(name);
+      let added = false;
+      const getter = h.sequence.getFrameSize;
+      h.sequence.getFrameSize = async () => {
+        if (!added) { child.entries.push(file(nativeJoin(child.nativePath, "review.mp4"), 350)); added = true; }
+        return getter();
+      };
+      return child;
+    };
+    await assert.rejects(request(h), /no longer empty/);
+    assert.deepEqual(h.calls, []); assert.equal(h.listeners.size, 0);
+    assert.equal((await h.parent.entries[0].entries[0].getMetadata()).size, 350);
+  });
+  test(`${mode} bounds preparation but not the interactive pickers`, async () => {
+    const h = fixture({ preparationTimeoutMs: 25 });
+    let late, nextReads = 0;
+    h.ppro.Project.getActiveProject = () => new Promise((resolve) => { late = resolve; });
+    h.project.getActiveSequence = async () => { nextReads++; return h.sequence; };
+    await assert.rejects(request(h), /preparation timed out/i);
+    late(h.project); await new Promise(setImmediate);
+    assert.equal(nextReads, 0); assert.deepEqual(h.calls, []); assert.equal(h.listeners.size, 0);
+    const retry = fixture({ preparationTimeoutMs: 25 });
+    const preset = retry.uxp.getFileForOpening;
+    const folder = retry.uxp.getFolder;
+    retry.uxp.getFileForOpening = async (...args) => { await new Promise(r => setTimeout(r, 60)); return preset(...args); };
+    retry.uxp.getFolder = async (...args) => { await new Promise(r => setTimeout(r, 60)); return folder(...args); };
+    const result = await request(retry);
+    assert.equal(retry.calls.length, 1);
+    if (mode === "ame") {
+      retry.write(result.path, 412);
+      retry.emit({ outputFiles: [result.path] });
+      assert.equal((await result.completion).size, 412);
+    } else assert.equal(result.request, "acknowledged");
+  });
+  test(`${mode} final folder lookup timing out cannot dispatch after recovering`, async () => {
+    const h = fixture({ preparationTimeoutMs: 25 });
+    const create = h.parent.createFolder.bind(h.parent);
+    let late;
+    h.parent.createFolder = async (name) => {
+      const child = await create(name), get = child.getEntries.bind(child);
+      let checks = 0;
+      child.getEntries = () => ++checks === (mode === "direct" ? 3 : 2) ? new Promise(resolve => { late = resolve; }) : get();
+      return child;
+    };
+    await assert.rejects(request(h), /preparation timed out/i);
+    late([]); await new Promise(setImmediate);
+    assert.deepEqual(h.calls, []); assert.equal(h.listeners.size, 0);
+  });
+}
 
 test("an output folder retargeted during final host reads cannot receive a request", async () => {
   const h = fixture();

@@ -47,6 +47,9 @@ func Inspect(data []byte) (result *Inspection, err error) {
 		result = &Inspection{Sequence: seq.Name, DeclaredFrames: seq.Duration,
 			Blockers: audit.blockers, Features: audit.features,
 			Scope: "XML cuts only. Native Premiere fidelity, omitted features, and media availability are not checked."}
+		if seq.Media.Video != nil && len(seq.Media.Video.Tracks) == 1 && seq.Media.Video.Tracks[0].Dissolve {
+			result.Scope = "Bounded XML review: centered 25-frame video Cross Dissolve at 30 fps. Native Adobe fidelity and media availability are not checked."
+		}
 		if rate, err := seq.Rate.value(); err == nil {
 			result.FrameRate = rate.String()
 		}

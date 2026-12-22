@@ -22,12 +22,14 @@ import (
 	"runtime"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/AasheeshLikePanner/vgit/media"
 	tl "github.com/AasheeshLikePanner/vgit/timeline"
+	"github.com/AasheeshLikePanner/vgit/xmeml"
 )
 
 // PieceLen is the length of one playable piece.
@@ -39,16 +41,18 @@ const (
 
 // Layer is one clip's contribution to one piece.
 type Layer struct {
-	Media    tl.MediaID `json:"m"`
-	Src      tl.Rat     `json:"s"` // seconds into the media file
-	Dur      tl.Rat     `json:"d"`
-	At       tl.Rat     `json:"a"` // seconds into the piece
-	Lane     int        `json:"l"`
-	Video    bool       `json:"v,omitempty"`
-	Audio    bool       `json:"au,omitempty"`
-	AudioIn  int        `json:"ai,omitempty"` // one-based split-channel source
-	AudioOut int        `json:"ao,omitempty"` // one-based stereo destination
-	Fades    []Fade     `json:"f,omitempty"`
+	Media            tl.MediaID `json:"m"`
+	Src              tl.Rat     `json:"s"` // seconds into the media file
+	Dur              tl.Rat     `json:"d"`
+	At               tl.Rat     `json:"a"` // seconds into the piece
+	Lane             int        `json:"l"`
+	Video            bool       `json:"v,omitempty"`
+	Audio            bool       `json:"au,omitempty"`
+	AudioIn          int        `json:"ai,omitempty"` // one-based split-channel source
+	AudioOut         int        `json:"ao,omitempty"` // one-based stereo destination
+	XMLOpacity       *float64   `json:"xo,omitempty"`
+	StaticAudioLevel string     `json:"xml_level,omitempty"`
+	Fades            []Fade     `json:"f,omitempty"`
 	// Fx fingerprints the clip's effects, including ones only the editing app
 	// can draw (grades, plug-ins): two versions that differ only there must
 	// not share an app render.
@@ -358,12 +362,19 @@ func Pieces(t *tl.Timeline) []*Piece {
 		}
 	}
 	isAudio, synced := heard(t, sp)
+	// FCP7 XML lists the audio placements explicitly. A video clip must not
+	// pull in its embedded audio when that audio was not placed on the cut.
+	// The importer preserves the xmeml sequence metadata through save/checkout.
+	var sourceMeta map[string]json.RawMessage
+	_ = json.Unmarshal(t.Extra["otio.metadata"], &sourceMeta)
+	_, explicitAudio := sourceMeta["xmeml"]
 	type span struct {
-		id    tl.ItemID
-		s, e  tl.Rat
-		lane  int
-		in    tl.Rat // source time at s
-		fades []Fade
+		audioLevel string
+		id         tl.ItemID
+		s, e       tl.Rat
+		lane       int
+		in         tl.Rat // source time at s
+		fades      []Fade
 	}
 	idx := map[tl.ItemID]int{}
 	var all []span
@@ -380,7 +391,15 @@ func Pieces(t *tl.Timeline) []*Piece {
 			continue
 		}
 		idx[id] = len(all)
-		all = append(all, span{id: id, s: s.Start, e: s.End, lane: lane, in: it.In})
+		level := ""
+		if raw := it.Props["otio.metadata"]; bytes.Contains(raw, []byte("filter")) {
+			var err error
+			level, err = xmeml.ItemAudioLevel(raw)
+			if err != nil {
+				level = "invalid"
+			}
+		}
+		all = append(all, span{id: id, s: s.Start, e: s.End, lane: lane, in: it.In, audioLevel: level})
 	}
 	// transitions: clip A runs on past the cut by out_offset, clip B starts
 	// in_offset early and dissolves in over A; sound crossfades.
@@ -480,14 +499,14 @@ func Pieces(t *tl.Timeline) []*Piece {
 				continue
 			}
 			it := t.Items[a.id]
-			v, au := !isAudio(a.lane), isAudio(a.lane) || !synced[a.id]
+			v, au := !isAudio(a.lane), isAudio(a.lane) || (!explicitAudio && !synced[a.id])
 			var fades []Fade
 			for _, f := range a.fades {
 				if f.St.Less(e) && s.Less(f.St.Add(f.D)) { // only fades that touch this piece
 					fades = append(fades, f)
 				}
 			}
-			L := Layer{Media: it.Media, Dur: e.Sub(s), At: s.Sub(p0), Lane: a.lane, Video: v, Audio: au, Fades: fades}
+			L := Layer{StaticAudioLevel: a.audioLevel, Media: it.Media, Dur: e.Sub(s), At: s.Sub(p0), Lane: a.lane, Video: v, Audio: au, Fades: fades}
 			if fx := it.Props["otio.effects"]; len(fx) > 0 {
 				h := sha256.Sum256(fx)
 				L.Fx = hex.EncodeToString(h[:8])
@@ -496,6 +515,7 @@ func Pieces(t *tl.Timeline) []*Piece {
 				_ = json.Unmarshal(it.Props["xmeml.audio_input"], &L.AudioIn)
 				_ = json.Unmarshal(it.Props["xmeml.audio_output"], &L.AudioOut)
 			}
+			L.XMLOpacity, _ = tl.XMLOpacity(it) // validated on admission
 			if L.Look = lookOf(it); L.Look != nil {
 				L.ClipAt, L.ClipLen = s.Sub(a.s), a.e.Sub(a.s)
 			}
@@ -656,7 +676,7 @@ func (r *Renderer) args(p *Piece, out string, frameOnly, indexedSeek bool, probe
 	covered := -1
 	for li, l := range p.Layers {
 		pr := probes[l.Media]
-		if l.Video && (pr == nil || pr.Video) && l.Look == nil && len(l.Fades) == 0 && !pr.HasAlpha() &&
+		if l.Video && (pr == nil || pr.Video) && l.Look == nil && l.XMLOpacity == nil && len(l.Fades) == 0 && !pr.HasAlpha() &&
 			l.At.IsZero() && l.Dur.Eq(p.Dur) && holdFor(l, pr) == 0 {
 			covered = li
 		}
@@ -709,7 +729,10 @@ func (r *Renderer) args(p *Piece, out string, frameOnly, indexedSeek bool, probe
 			}
 			warp := l.videoWarp(p.Rate)
 			fw, fh := fitted(pr)
-			alpha := pr.HasAlpha()
+			alpha := pr.HasAlpha() || l.XMLOpacity != nil
+			if l.XMLOpacity != nil {
+				norm += "format=yuva420p,"
+			} // allocate alpha before padding
 			if (l.Look != nil || alpha) && fmtOut == "format=yuv420p" {
 				fmtOut = "format=yuva420p" // a placed or transparent picture leaves the rest of the frame to the layers below
 			}
@@ -722,16 +745,20 @@ func (r *Renderer) args(p *Piece, out string, frameOnly, indexedSeek bool, probe
 					fc += "setpts=PTS-STARTPTS,"
 				}
 			}
+			alphaFilter := ""
+			if l.XMLOpacity != nil && *l.XMLOpacity != 100 {
+				alphaFilter = fmt.Sprintf(",lutyuv=a='round(val*%s/100)'", strconv.FormatFloat(*l.XMLOpacity, 'f', -1, 64))
+			}
 			if fc != "" {
 				fmtOut = "format=yuva420p"
 				fg = append(fg, fmt.Sprintf("%s%s%snull[f%d]", vin, warp, fc, li))
 				place, _ := l.placement(fw, fh, p.Rate.Float(), fmtOut, true)
 				fg = append(fg, fmt.Sprintf("[f%d]%ssetpts=PTS-STARTPTS+%s/TB,%s[v%d]",
-					li, norm, secs(l.At), place, li))
+					li, norm, secs(l.At), place+alphaFilter, li))
 			} else {
 				place, _ := l.placement(fw, fh, p.Rate.Float(), fmtOut, alpha)
 				fg = append(fg, fmt.Sprintf("%s%s%ssetpts=PTS-STARTPTS+%s/TB,%s[v%d]",
-					vin, warp, norm, secs(l.At), place, li))
+					vin, warp, norm, secs(l.At), place+alphaFilter, li))
 			}
 			_, at := l.placement(fw, fh, p.Rate.Float(), fmtOut, true)
 			fg = append(fg, fmt.Sprintf("%s[v%d]overlay=eof_action=pass:repeatlast=0%s[o%d]", vlast, li, at, li))
@@ -889,7 +916,6 @@ func (r *Renderer) run(ctx context.Context, p *Piece, out string) (string, error
 		return out, nil
 	}
 	os.MkdirAll(r.Dir, 0o755) // survive the cache being cleared while serving
-	tmp := fmt.Sprintf("%s.%d.part", out, os.Getpid())
 	var stderr bytes.Buffer
 	probes, err := r.probes(ctx, p)
 	if err != nil {
@@ -899,6 +925,13 @@ func (r *Renderer) run(ctx context.Context, p *Piece, out string) (string, error
 		return "", err
 	}
 	for _, l := range p.Layers {
+		if l.StaticAudioLevel != "" {
+			pr := probes[l.Media]
+			v, err := strconv.ParseFloat(l.StaticAudioLevel, 64)
+			if err != nil || math.IsNaN(v) || v < 0 || v > 3.98109 || !l.Audio || l.Video || l.Freeze || l.hasSplitAudioRoute() || pr == nil || !pr.Audio || pr.AStreams != 1 || pr.Channels != 2 {
+				return "", fmt.Errorf("piece %d: static Premiere Audio Levels requires one unmapped stereo stream", p.Index)
+			}
+		}
 		if !l.hasSplitAudioRoute() {
 			continue
 		}
@@ -909,7 +942,7 @@ func (r *Renderer) run(ctx context.Context, p *Piece, out string) (string, error
 			return "", fmt.Errorf("piece %d, lane %d: split audio source %s: %w", p.Index, l.Lane, l.Media, err)
 		}
 	}
-	args, missing, _ := r.args(p, tmp, false, false, probes)
+	args, missing, _ := r.args(p, out, false, false, probes)
 	if missing != "" {
 		// A partial render never occupies the key for the full piece. Resolve
 		// sources again on the next request so it recovers when they return.
@@ -921,17 +954,29 @@ func (r *Renderer) run(ctx context.Context, p *Piece, out string) (string, error
 			return out, nil
 		}
 	}
+	// Renderers coalesce requests per instance, but preview and export can
+	// use independent instances in the same process and cache directory.
+	// Reserve a private file on the destination filesystem before encoding;
+	// one writer must never truncate or remove another writer's output.
+	part, err := os.CreateTemp(r.Dir, filepath.Base(out)+".*.part")
+	if err != nil {
+		return "", err
+	}
+	tmp := part.Name()
+	defer os.Remove(tmp)
+	if err := part.Close(); err != nil {
+		return "", err
+	}
+	args[len(args)-1] = tmp
 	cmd := exec.CommandContext(ctx, "ffmpeg", args...)
 	debugCmd(cmd)
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		os.Remove(tmp)
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
 		return "", fmt.Errorf("render piece %d: %v: %s", p.Index, err, strings.TrimSpace(stderr.String()))
 	}
-	defer os.Remove(tmp)
 	if err := os.Rename(tmp, out); err != nil {
 		return "", err
 	}

@@ -8,16 +8,16 @@ function guidString(value) {
   return value?.toString() || "";
 }
 
-async function currentSelection(ppro) {
-  const project = await ppro.Project.getActiveProject();
+async function currentSelection(ppro, read = (operation) => operation()) {
+  const project = await read(() => ppro.Project.getActiveProject());
   if (!project) return { project: null, sequence: null };
   const projectGuid = guidString(project.guid);
   const projectPath = project.path;
-  const sequence = await project.getActiveSequence();
+  const sequence = await read(() => project.getActiveSequence());
   // The old wrapper can still return its sequence after a different project
   // becomes active. Query the application again; equal host identities may
   // come from distinct JS wrappers. These are observations, not a lock.
-  const active = await ppro.Project.getActiveProject();
+  const active = await read(() => ppro.Project.getActiveProject());
   if (!projectGuid || !active || guidString(active.guid) !== projectGuid || active.path !== projectPath ||
       guidString(project.guid) !== projectGuid || project.path !== projectPath) {
     return { state: "selection-changed" };
@@ -54,13 +54,13 @@ function nativeJoin(directory, name) {
 
 // A new directory avoids both conversion into an existing file and filenames
 // derived from user-controlled sequence/media names. Never retry unknown I/O errors.
-async function createOutputFolder(parent, purpose, now) {
+async function createOutputFolder(parent, purpose, now, read = (operation) => operation()) {
   const stem = `VGit-${purpose}-${now.toISOString().replace(/[:.]/g, "-")}`;
-  const entries = new Set((await parent.getEntries()).map((entry) => entry.name.toLowerCase()));
+  const entries = new Set((await read(() => parent.getEntries())).map((entry) => entry.name.toLowerCase()));
   let name = stem;
   for (let i = 2; entries.has(name.toLowerCase()); i++) name = `${stem}-${i}`;
-  const folder = await parent.createFolder(name);
-  if (!folder?.isFolder || !folder.nativePath || (await folder.getEntries()).length !== 0) {
+  const folder = await read(() => parent.createFolder(name));
+  if (!folder?.isFolder || !folder.nativePath || (await read(() => folder.getEntries())).length !== 0) {
     throw new Error("Could not verify a new, empty VGit output directory.");
   }
   return folder;
@@ -185,4 +185,62 @@ function createWorkflow(ppro, fs, now = () => new Date()) {
   };
 }
 
-module.exports = { createOutputFolder, createWorkflow, currentSelection, isXmeml, nativeJoin, stableSelectionKey };
+class RenderPreparationTimeout extends Error {}
+
+function createRenderPreparation(timeoutMs, failure) {
+  let expiresAt;
+  function restart() { expiresAt = Date.now() + timeoutMs; }
+  function timeoutError() {
+    return new RenderPreparationTimeout(`Export preparation timed out. ${failure} A new empty output folder may remain.`);
+  }
+  function assertFresh() {
+    if (Date.now() >= expiresAt) throw timeoutError();
+  }
+  async function read(operation) {
+    assertFresh();
+    let timer;
+    try {
+      const timeout = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(timeoutError()), Math.max(0, expiresAt - Date.now()));
+      });
+      const value = await Promise.race([
+        Promise.resolve().then(() => { assertFresh(); return operation(); }), timeout,
+      ]);
+      assertFresh();
+      return value;
+    } finally { clearTimeout(timer); }
+  }
+  restart();
+  return { read, restart, assertFresh };
+}
+
+async function observedRenderShape(sequence, failure, read = (operation) => operation()) {
+  let observed;
+  try {
+    const getters = ["getEndTime", "getFrameSize", "getVideoTrackCount",
+      "getAudioTrackCount", "getCaptionTrackCount"];
+    observed = await Promise.all(getters.map((name) =>
+      Promise.resolve().then(() => read(() => sequence[name]()))));
+  } catch (error) {
+    if (error instanceof RenderPreparationTimeout) throw error;
+    throw new Error(`Premiere could not read the sequence’s duration, frame size, or track counts. ${failure}`);
+  }
+  const [end, frame, ...tracks] = observed;
+  const ticks = end?.ticks;
+  if (typeof ticks !== "string" || !/^[0-9]{1,24}$/.test(ticks)) {
+    throw new Error(`Premiere did not report the exact sequence end. ${failure}`);
+  }
+  const width = frame?.width, height = frame?.height;
+  if (![width, height].every((n) => Number.isSafeInteger(n) && n > 0) ||
+      !tracks.every((n) => Number.isSafeInteger(n) && n >= 0)) {
+    throw new Error(`Premiere did not report valid frame size and track counts. ${failure}`);
+  }
+  return { ticks, width, height, tracks };
+}
+
+function sameRenderShape(a, b) {
+  return a.width === b.width && a.height === b.height &&
+    a.tracks.every((count, index) => count === b.tracks[index]);
+}
+
+module.exports = { createOutputFolder, createWorkflow, currentSelection, isXmeml, nativeJoin, stableSelectionKey, observedRenderShape, sameRenderShape, createRenderPreparation };

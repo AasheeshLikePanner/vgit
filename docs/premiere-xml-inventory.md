@@ -24,7 +24,7 @@ compatible report means **the exported cuts can be imported**, not that all
 Premiere features transferred, that media are available, or that native playback
 matches. Keep the original project and use a fresh XML filename for checkout.
 
-Known blockers include nests, multicam, titles, generators, transitions, captions,
+Known blockers include nests, multicam, titles, generators, transitions outside the [calibrated centered dissolve](premiere-dissolve-calibration.md), captions,
 filters, active LUT/color metadata, non-neutral audio pan/balance, and audio
 routing outside mono/stereo. A nested definition stays blocked; its contents are
 inventoried for up to four nested levels. This is not a way to merge native
@@ -35,3 +35,12 @@ The regression gallery uses [published Premiere XML fixtures](../xmeml/testdata/
 including a graphic filter, a color generator, a Time Remap filter with keyframes,
 cross-dissolves, nests, disabled clips, and split stereo. The fixtures do not
 include the associated media or validate reopening inside Premiere.
+
+### Static Opacity on a normal video clip
+
+One Premiere-authored FCP7 video `opacity` filter with a constant percentage
+(0–100) can be imported, merged, checked out, and drawn in the review renderer.
+An independent trim can merge with opacity; competing opacity edits conflict.
+This applies to normal compositing on a regular clip with no other filter.
+Animated opacity, masks, alternate blend modes, bypassed filters, and unknown
+parameters still block import. XML interchange is not a native Premiere test.
