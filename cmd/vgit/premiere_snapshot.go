@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -317,14 +318,27 @@ func restorePremiereProject(ctx context.Context, binding, rev, output string) (r
 	if err := checkPremiereSnapshotDirectory(binding); err != nil {
 		return zero, err
 	}
-	if _, err := os.Lstat(output); !os.IsNotExist(err) {
-		return zero, errors.New("restored Premiere destination must not exist")
-	}
-	f, err := os.CreateTemp(filepath.Dir(output), ".vgit-project-*")
+	// Keep staging, cleanup and the final non-overwriting link in the same
+	// directory even if the editor reorganizes its export folders.
+	dir, dest := filepath.Dir(output), filepath.Base(output)
+	parent, err := os.OpenRoot(dir)
 	if err != nil {
 		return zero, err
 	}
-	defer os.Remove(f.Name())
+	defer parent.Close()
+	startDir, err := parent.Stat(".")
+	if err != nil {
+		return zero, err
+	}
+	if _, err := parent.Lstat(dest); !os.IsNotExist(err) {
+		return zero, errors.New("restored Premiere destination must not exist")
+	}
+	tmp := ".vgit-project-" + rand.Text()
+	f, err := parent.OpenFile(tmp, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return zero, err
+	}
+	defer parent.Remove(tmp)
 	defer f.Close()
 	d, err := readPremiereSnapshot(ctx, binding, rev, f)
 	if err != nil {
@@ -345,7 +359,10 @@ func restorePremiereProject(ctx context.Context, binding, rev, output string) (r
 	if err := ctx.Err(); err != nil {
 		return zero, err
 	}
-	if err := os.Link(f.Name(), output); err != nil {
+	if now, err := os.Stat(dir); err != nil || !os.SameFile(startDir, now) {
+		return zero, errors.New("restore destination directory changed; choose the current folder and retry")
+	}
+	if err := parent.Link(tmp, dest); err != nil {
 		return zero, fmt.Errorf("publish a new Premiere project copy: %w", err)
 	}
 	return d, nil

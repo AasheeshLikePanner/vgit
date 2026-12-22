@@ -149,3 +149,53 @@ Use `verify` instead of `edit` for read-only verification. The inverse starts
 from the tail file's SHA-256
 `a3d8a88e2514026f956059779aefcc8da6313bb7d4f56582478fc4827c150f8c`
 with `--expect tail`.
+
+### Trim or extend one nested video clip without shifting its linked audio
+
+`scripts/premiere-nested-trim-pair.py` accepts only the
+[author's pinned Premiere saves](https://github.com/Pouf/py-premiere/tree/fa267d0e381dd6394f7030e5b813871afbcd2a91/samples/models/minimal)
+`44_slide.prproj` and `45_move.prproj`. The file names describe the examples,
+not a general-purpose slide or move command. The actual difference on Seq B V1
+is a 10-frame change to the end of a nested Seq A clip: frame 70 vs. frame 60.
+Timeline item 95's End and video clip 144's source OutPoint change together.
+The linked audio still ends at frame 60; the following video still starts at
+70. In one direction that opens a 10-frame video gap; the inverse closes it.
+This is not a ripple trim, overwrite or render verification.
+
+```sh
+python3 scripts/premiere-nested-trim-pair.py edit 44_slide.prproj \
+  --reference 45_move.prproj --scratch VGit-scratch-short.prproj \
+  --reviewed-sha256 85fa22f44e1b9770eaee2af9c165143fe704e671b4e260d82d45f9cdeaf20e8f --expect-end-frame 70
+```
+
+Repeat with `verify` for read-only verification. To test the other direction,
+use the 45 file as source with digest
+`b5d28adfc75c192b68298b115ada4e5d060e7f46684cfd9dd71e3bb62b83ad0f`
+and `--expect-end-frame 60`. All bytes outside the two decimal values must stay
+unchanged. The target sequence, all video/audio records, link memberships and
+subclip objects must match the independent donor save.
+
+### Compare a real audio automation pair and restore the earlier static Level
+
+The fixture author identifies model 10 as the static source for model 63's
+two-key automation in [the pinned round-trip tests](https://github.com/Pouf/py-premiere/blob/fa267d0e381dd6394f7030e5b813871afbcd2a91/tests/roundtrip/test_keyframe_write.py).
+Their separate API dumps identify the same Seq A / Audio 1 / tone clip /
+Internal Volume Mono / Level in both. The current scalar remains about 0.35:
+comparing it alone would miss the entire change. Only the second save has
+the two raw keys, at 1 and 2 seconds, while the source trim ends at 0.967633 s.
+
+```sh
+python3 scripts/premiere-level-automation-pair.py compare 63_audio_keyframes.prproj \
+  --reference 10_audio_volume.prproj \
+  --reviewed-sha256 bea6f5656304081739cbb3becbdcb0c7dad2308558178f37dc8e37ece2ac9ea2
+```
+
+Comparison works in either direction and does not write. To roll back only
+the known Level parameter, use the same files and digest, replacing
+`compare` with `restore-static` and adding `--scratch VGit-scratch-static.prproj`.
+Use `verify-static` with identical arguments for exact readback. It preserves
+the newer project's other XML bytes, including differences from the older
+save. Forward animation transfer is deliberately unsupported: the keyed
+parameter has a session timestamp, and neither a new timestamp nor a curve
+is inferred. No audio render, re-open, interpolation law, or general
+animation editing has been validated here.

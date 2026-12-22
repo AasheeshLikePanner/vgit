@@ -401,3 +401,63 @@ func TestPremiereCaptureRefusesResaveAfterReadingBeforePublishing(t *testing.T) 
 		})
 	}
 }
+
+func TestPremiereRestoreMovedParentCleansOriginalDirectory(t *testing.T) {
+	d := t.TempDir()
+	dest, moved := filepath.Join(d, "exports"), filepath.Join(d, "archived")
+	if err := os.Mkdir(dest, 0700); err != nil {
+		t.Fatal(err)
+	}
+	src, binding := filepath.Join(d, "source.prproj"), filepath.Join(d, "saved.snapshot")
+	expected := makeSnapshotProject(t, src, "<PremiereData><Bin/></PremiereData>")
+	if _, err := capturePremiereProject(context.Background(), src, binding, snapshotTestRev); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(dest, "copy.prproj")
+	const claimed = "a separately claimed output"
+	renamed := false
+	var renameErr error
+	ctx := snapshotCheckpoint{context.Background(), func() {
+		if renamed || renameErr != nil {
+			return
+		}
+		stages, err := filepath.Glob(filepath.Join(dest, ".vgit-project-*"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(stages) != 1 {
+			return
+		}
+		if renameErr = os.Rename(dest, moved); renameErr != nil {
+			return
+		}
+		renamed = true
+		if err := os.Mkdir(dest, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(out, []byte(claimed), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}}
+	_, err := restorePremiereProject(ctx, binding, snapshotTestRev, out)
+	if renameErr != nil && runtime.GOOS == "windows" {
+		t.Skipf("volume prevents renaming open output directory: %v", renameErr)
+	}
+	if !renamed || err == nil || !strings.Contains(err.Error(), "destination directory changed") {
+		t.Fatalf("rename=%v, restore=%v", renameErr, err)
+	}
+	entries, e := os.ReadDir(moved)
+	if e != nil || len(entries) != 0 {
+		t.Fatalf("unexpected file in moved folder: %v, %v", entries, e)
+	}
+	if b, e := os.ReadFile(out); e != nil || string(b) != claimed {
+		t.Fatalf("overwrote unrelated output: %v", e)
+	}
+	retry := filepath.Join(dest, "retry.prproj")
+	if _, e := restorePremiereProject(context.Background(), binding, snapshotTestRev, retry); e != nil {
+		t.Fatal(e)
+	}
+	if b, e := os.ReadFile(retry); e != nil || !bytes.Equal(b, expected) {
+		t.Fatalf("restored wrong bytes: %v", e)
+	}
+}

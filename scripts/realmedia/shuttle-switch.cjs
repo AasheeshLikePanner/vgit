@@ -7,7 +7,7 @@ const fs = require("node:fs");
 const http = require("node:http");
 const path = require("node:path");
 const vm = require("node:vm");
-const { spawn } = require("node:child_process");
+const { spawn, execFileSync } = require("node:child_process");
 const hash = data => createHash("sha256").update(data).digest("hex");
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 async function until(f, message) {
@@ -27,16 +27,19 @@ async function main() {
   const timers = new Set();
   try {
     await until(async () => {try { return (await fetch(base+"/api/status")).ok; } catch {return false;}}, "server unavailable");
-    const expected = {};
+    const expected = {}, firstSegment = {};
     for (const h of [a,b]) {
       const p = await (await fetch(base+"/api/play/"+h+"/pieces.json")).json();
       assert(p.pieces[0].end >= 1.6,"fixture needs a long first segment");
-      expected[h] = hash(fs.readFileSync(path.resolve(repo,".vgit","cache",p.pieces[0].hash+".mp4")));
+      firstSegment[h] = path.resolve(repo,".vgit","cache",p.pieces[0].hash+".mp4");
+      expected[h] = hash(fs.readFileSync(firstSegment[h]));
     }
     assert.notEqual(expected[a], expected[b],"choose two revisions with different first-segment media");
     class Node extends EventTarget {
       children=[]; dataset={}; style={}; hidden=true; paused=true; currentTime=0; readyState=0;
-      classList={toggle(){}, add(){}, remove(){}};
+      clientWidth=1000; scrollLeft=0; classList={toggle(){}, add(){}, remove(){}};
+      getBoundingClientRect(){return {left:0};} setPointerCapture(){}
+      async decode(){await (await fetch(this.src)).arrayBuffer();}
       setAttribute(){} append(){} replaceChildren(){} observe(){} removeAttribute(){}
       pause(){this.paused=true;} play(){this.paused=false;return Promise.resolve();}
     }
@@ -49,10 +52,14 @@ async function main() {
       addSourceBuffer(){return new SourceBuffer();}
       endOfStream(){this.readyState="ended";}
     }
+    let openGate;
     class LocalURL extends URL {
       static createObjectURL(obj){
         if (!(obj instanceof MediaSource)) return URL.createObjectURL(obj);
-        queueMicrotask(()=>obj.dispatchEvent(new Event("sourceopen")));
+        if (openGate) {
+          const gate=openGate;openGate=null;gate.held=true;
+          gate.release=()=>obj.dispatchEvent(new Event("sourceopen"));
+        } else queueMicrotask(()=>obj.dispatchEvent(new Event("sourceopen")));
         return "blob:test-ms";
       }
       static revokeObjectURL(id){if (id!=="blob:test-ms") URL.revokeObjectURL(id);}
@@ -172,6 +179,57 @@ async function main() {
     clock(1.92); assert.equal(await newRange,true);
     assert.equal(run("player.activeRange"),null,"completed range retained active owner");
     console.log(JSON.stringify({heldOldManifestIgnored:true,newRangeEnded:true}));
+    // The strip already belongs to B while its playback manifest is waiting.
+    const holdManifest = rev => {
+      const gate=metadataGate={path:"/api/play/"+rev+"/pieces.json"};
+      gate.released=new Promise(r=>{gate.release=r;});return gate;
+    };
+    const pointer = (name,sec) => {
+      const e=new Event(name);
+      Object.defineProperty(e,"clientX",{value:sec*1000/run("state.tl.duration")});
+      Object.defineProperty(e,"pointerId",{value:1});
+      doc.querySelector("#strip").dispatchEvent(e);
+    };
+    const delayed = holdManifest(b);
+    const opening=run("pickCommit("+JSON.stringify(b)+",5,true)");
+    await until(()=>delayed.held && run("state.tl.commit")===b,"B was not visible during manifest wait");
+    pointer("pointerdown",0.4); pointer("pointerup",0.4);
+    const chosen=(30+0.25)/run("state.rate");
+    pointer("pointerdown",chosen);
+    const overlay=doc.querySelector("#scrub");
+    await until(()=>!overlay.hidden && overlay.dataset.frame?.includes(b),"exact B scrub preview unavailable");
+    const previewHash=hash(Buffer.from(await (await fetch(overlay.src)).arrayBuffer()));
+    const reference=hash(execFileSync("ffmpeg",["-hide_banner","-loglevel","error","-i",firstSegment[b],
+      "-an","-vf","select=eq(n\\,30)","-frames:v","1","-q:v","4","-f","mjpeg","-"]));
+    assert.equal(previewHash,reference,"prepared frame 30 differs from displayed scrub");
+    pointer("pointerup",chosen);
+    delayed.release();await opening;
+    await until(()=>ready(b),"B did not receive its prepared MP4");
+    console.log(JSON.stringify({target:chosen,landed:at(),lastScrubFrame30Exact:true,
+      preparedBExact:true}));
+    assert(Math.abs(at()-chosen)<1e-6,"release during load snapped back to the opening frame");
+    const stale=holdManifest(a);
+    const first=run("pickCommit("+JSON.stringify(a)+",10,true)");
+    await until(()=>stale.held,"A manifest never paused");
+    pointer("pointerdown",1.51); pointer("pointerup",1.51);
+    const winner=run("pickCommit("+JSON.stringify(b)+",20,true)");
+    await winner;
+    await until(()=>ready(b),"winner B did not restore before held A response");
+    stale.release();await first;
+    assert(Math.abs(at()-20/run("state.rate"))<1e-6 && ready(b),"late A applied its seek to B");
+    console.log(JSON.stringify({staleRevisionSeekDiscarded:true}));
+    // Interrupt a real before/after audition when the old MSE instance is
+    // waiting to open. A late sourceopen must not affect the winner's time.
+    const interrupted = openGate = {};
+    const audition=run("playChange("+JSON.stringify(diff)+","+JSON.stringify(region)+")");
+    await until(()=>interrupted.held && run("state.tl.commit")===a,"before sourceopen never held");
+    pointer("pointerdown",1.59);pointer("pointerup",1.59);
+    await run("pickCommit("+JSON.stringify(b)+",24,true)");
+    await until(()=>ready(b),"B never recovered its exact media after interrupted comparison");
+    interrupted.release();await audition;
+    assert.equal(run("state.tl.commit"),b);
+    assert(Math.abs(at()-24/run("state.rate"))<1e-6 && ready(b));
+    console.log(JSON.stringify({lateSourceOpenFromCompareIgnored:true}));
   } finally {
     for (const t of timers) clearInterval(t);
     child.kill("SIGINT");

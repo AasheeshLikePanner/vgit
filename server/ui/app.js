@@ -86,6 +86,7 @@ class Player {
     }
     this.commit = commit;
     this.sb = null;
+    const target = this.loadingSeek = { at }; // only the load that owns this target consumes it
     this.incomplete = false;
     this.busy = this.again = false;
     try {
@@ -111,7 +112,7 @@ class Player {
           this.hold.getContext("2d").drawImage(frame, 0, 0);
           this.hold.hidden = false;
         };
-        if (!this.scrubbing) frame.src = `/api/frame/${commit}?t=${Math.max(0, at)}&review=1`;
+        if (!this.scrubbing) frame.src = `/api/frame/${commit}?t=${Math.max(0, target.at)}&review=1`;
       }
       const ms = new MediaSource();
       const url = URL.createObjectURL(ms);
@@ -128,11 +129,13 @@ class Player {
       this.sb.mode = "segments";
       this.duration = pieces[pieces.length - 1].end;
       ms.duration = this.duration;
-      this.seek(at);
+      this.seek(target.at);
       return true;
     } catch (err) {
       if (signal.aborted) return false;
       throw err;
+    } finally {
+      if (this.loadingSeek === target) this.loadingSeek = null;
     }
   }
 
@@ -150,7 +153,10 @@ class Player {
   }
 
   seek(t) {
-    if (!this.sb) return false;
+    if (!this.sb) {
+      if (this.loadingSeek) this.loadingSeek.at = t;
+      return false; // nothing is seeking in the video element yet
+    }
     const at = Math.max(0, Math.min(t, this.duration - 0.001));
     const moving = Math.abs(this.v.currentTime - at) >= 0.0001;
     const destination = this.index(at);
