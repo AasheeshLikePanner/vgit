@@ -83,8 +83,12 @@ func scan(data []byte, visit func(*xml.Decoder, xml.StartElement) (bool, error))
 
 func parseXML(data []byte) (*sequence, map[string]*sourceFile, error) {
 	files := map[string]*sourceFile{}
-	observed := map[string][]sourceAudioFeature{}
+	observed := map[string][]sourceFeature{}
+	hasProjectClips := false
 	err := scan(data, func(d *xml.Decoder, e xml.StartElement) (bool, error) {
+		if e.Name.Local == "clip" {
+			hasProjectClips = true
+		}
 		if e.Name.Local != "file" {
 			return false, nil
 		}
@@ -92,8 +96,8 @@ func parseXML(data []byte) (*sequence, map[string]*sourceFile, error) {
 		if err := d.DecodeElement(&f, &e); err != nil {
 			return false, err
 		}
-		if f.ID != "" && len(f.sourceAudio) > 0 {
-			observed[f.ID] = appendSourceAudio(observed[f.ID], f.sourceAudio...)
+		if f.ID != "" && len(f.sourceProcessing) > 0 {
+			observed[f.ID] = appendSourceProcessing(observed[f.ID], f.sourceProcessing...)
 		}
 		if f.ID != "" && strings.TrimSpace(f.Path) != "" {
 			if old := files[f.ID]; old != nil && old.Path != f.Path {
@@ -110,7 +114,7 @@ func parseXML(data []byte) (*sequence, map[string]*sourceFile, error) {
 	}
 	for id, fx := range observed {
 		if f := files[id]; f != nil {
-			f.sourceAudio = fx
+			f.sourceProcessing = fx
 		}
 	}
 	var seq *sequence
@@ -129,6 +133,12 @@ func parseXML(data []byte) (*sequence, map[string]*sourceFile, error) {
 	}
 	if seq == nil {
 		return nil, nil, errors.New("xmeml: no sequence in the document")
+	}
+	if hasProjectClips && (bytes.Contains(data, []byte("filter")) || bytes.Contains(data, []byte("effect")) || bytes.Contains(data, []byte("transitionitem"))) {
+		seq.masterProcessing, err = referencedMasterProcessing(data, seq)
+		if err != nil {
+			return nil, nil, fmt.Errorf("xmeml: %w", err)
+		}
 	}
 	if err := validateAudioLevelStructure(data, seq, files); err != nil {
 		return nil, nil, fmt.Errorf("xmeml: %w", err)

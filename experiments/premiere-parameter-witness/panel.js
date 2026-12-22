@@ -33,7 +33,7 @@ async function run(isBaseline) {
       }
       const r=compare(baseline,snapshot,accepted);
       status.textContent = (r.state === "different" ? "Different: " + r.differences.slice(0,4).join("; ")
-        : r.state === "inconclusive" ? "Inconclusive." : "Observed scalar values and keyframe modes match.") +
+        : r.state === "inconclusive" ? "Inconclusive." : "Observed parameter values and reported keyframe modes match.") +
         " Checked " + r.checked + " parameters; " + r.missing.length + " unobserved parameters or private components. Not a render or editability test.";
     }
   } catch (error) {status.textContent=error.message || "No verified result.";}

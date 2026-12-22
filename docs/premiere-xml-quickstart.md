@@ -75,3 +75,17 @@ For real footage, keep the original project and use a new filename for the
 checkout. The [XML feature report](premiere-xml-inventory.md) explains what
 VGit may refuse. The [Premiere UXP preview](../integrations/premiere-uxp/README.md)
 is a separate optional tool for exporting and importing inside Premiere.
+
+### Source and master effects
+
+A clip-level Opacity control is not a source- or master-clip effect. If the XML
+describes processing on the referenced source file or on its referenced bin
+master, inspection names that effect and saving the cut stops rather than
+rendering the raw footage. Effects on unrelated bin masters are not blockers.
+This checks processing actually present in the XML; Premiere may omit native
+effects when exporting interchange XML.
+
+Already saved a cut with an older importer? If source-file processing survives
+in its stored descriptor, VGit refuses checkout and rendering. Older cuts did
+**not** store separate bin-master definitions: nothing in such a cut can recover
+or prove absence of a lost master effect. Reinspect the original project XML.

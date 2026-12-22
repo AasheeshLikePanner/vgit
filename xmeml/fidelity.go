@@ -28,6 +28,8 @@ type EffectInfo struct {
 	MediaType  string `json:"media_type,omitempty"`
 	Parameters int    `json:"parameters"`
 	Keyframes  int    `json:"keyframes"`
+	// Raw producer controls only, not interpreted optical opacity or rendered color.
+	Matte *MatteControls `json:"matte_controls,omitempty"`
 }
 
 const (
@@ -137,6 +139,17 @@ func (a *featureAudit) sequence(seq *sequence, whereSeq string) {
 						a.add(pos, "filter", "audio effect", cutModel, "static stereo level "+level, &fx)
 						continue
 					}
+					if e.XMLName.Local == "masterclipid" {
+						var ref string
+						if decodeOpaque(e, &ref) == nil {
+							id := strings.TrimSpace(ref)
+							for _, fx := range seq.masterProcessing[id] {
+								effect := fx.effect
+								detail := fmt.Sprintf("%s on referenced master clip %q is not applied by the playback engine", firstNonempty(effect.ID, effect.Name, fx.element), id)
+								a.add(pos, fx.element, "master "+fx.medium+" processing", blocked, detail, &effect)
+							}
+						}
+					}
 					a.element(pos, group.kind, e)
 				}
 				a.source(pos, c.File)
@@ -164,6 +177,9 @@ func (a *featureAudit) element(where, kind string, e opaque) {
 			category = "transition"
 		case tag == "generatoritem":
 			category = "generator"
+			if a.inventory && kind == "video" && fx.ID == "Color" {
+				fx.Matte = reportedMatteControls(e)
+			}
 		case containsLabel(fx, "caption", "subtitle", "graphic", "title", "text"):
 			category = "title/graphics"
 		case containsLabel(fx, "lut", "lumetri", "color", "colour"):
@@ -378,16 +394,16 @@ func (a *featureAudit) source(where string, raw *sourceFile) {
 		key := f.ID + "\x00" + f.Path
 		// References can precede a definition, or contradictory copies may
 		// appear later with the same ID/path. An inactive bin is not a used source.
-		observed := f.sourceAudio
+		observed := f.sourceProcessing
 		if canonical := a.files[f.ID]; f.ID != "" && canonical != nil {
-			observed = canonical.sourceAudio
+			observed = canonical.sourceProcessing
 		}
-		if len(observed) != 0 && !a.seenFiles["source-audio-fx\x00"+key] {
-			a.seenFiles["source-audio-fx\x00"+key] = true
+		if len(observed) != 0 && !a.seenFiles["source-media-fx\x00"+key] {
+			a.seenFiles["source-media-fx\x00"+key] = true
 			for _, fx := range observed {
 				effect := fx.effect
-				detail := firstNonempty(effect.ID, effect.Name, fx.element) + " on source audio is not applied by the playback engine"
-				a.add(where, fx.element, "source audio processing", blocked, detail, &effect)
+				detail := firstNonempty(effect.ID, effect.Name, fx.element) + " on source " + fx.medium + " is not applied by the playback engine"
+				a.add(where, fx.element, "source "+fx.medium+" processing", blocked, detail, &effect)
 			}
 		}
 

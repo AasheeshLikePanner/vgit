@@ -33,3 +33,22 @@ The pinned [workflow-showcase reference notes](https://github.com/ch5p/workflow-
     python3 scripts/test-premiere-basic-motion-reference.py /path/to/vgit --fetch
 
 Alternatively pass `--fixture-dir /path/to/premiere-export-kit` for an offline run. The script verifies pinned hashes, media dimensions, all frame timestamps and per-frame SSIM against the published reference. It covers the entire 72-frame effect, first and last frames, an interior range and the lower-track cut. Negative controls remove the motion, perturb it by two pixels, and shift the reference timeline by one frame across the cut. The SSIM check measures similarity of lossy picture exports, not exact pixels or audio. It verifies this producer's effect instance, not every Basic Motion parameter or a fresh run of Premiere.
+
+### Reading the Color Matte without guessing its compositing behavior
+
+`vgit premiere inspect cut.xml -json` reports `effect.matte_controls` for the
+observed static Premiere Color generator shape: timeline start/end and literal
+red, green, blue and alpha integers. It does not render or edit the generator.
+Ambiguous controls do not produce these fields; the generator remains blocked.
+
+The published [Adobe source/export notes](https://github.com/ch5p/workflow-showcase/blob/b273c0df763c91b02d4b53d20601ae4504af0fed/fixtures/premiere-export-kit/public-fixture/SOURCE_NOTES.md)
+identify a 24-frame black matte at the end of the timeline. Check the exported
+pixels, not just metadata, using the pinned movie from that fixture:
+
+    python3 scripts/check-premiere-color-matte.py /path/to/premiere-synthetic-final.mp4
+
+At 1280×720, all 24 decoded YUV420 frames at [288,312) are exactly Y=16 and
+U=V=128, and frame 287 differs. The raw XML fill is RGBA (0,0,0,0). Black on
+the lowest track cannot distinguish transparency over a black background from
+opaque black. A second Premiere XML fixture contains (0,0,255,0), but has no
+matching export. Neither fixture establishes general alpha or color rendering.

@@ -191,9 +191,19 @@ func Merge(base, ours, theirs *Timeline) *MergeResult {
 		if p := out.Items[it.Anchor.Parent]; p != nil && p.Anchor == nil {
 			continue
 		}
+		// The item can exist on both sides while only theirs reattached it
+		// to this missing parent. Float it at the frame witnessed by that
+		// anchor, not the frame of an unrelated, superseded anchor on ours.
+		matches := func(src *Item) bool {
+			return src != nil && src.Anchor != nil && src.Anchor.Parent == it.Anchor.Parent &&
+				src.Anchor.Lane == it.Anchor.Lane && src.Anchor.How == it.Anchor.How &&
+				src.Anchor.Offset.Eq(it.Anchor.Offset)
+		}
 		start, ok := spO[id]
-		if !ok || ours.Items[id] == nil {
-			start, ok = spT[id]
+		if !ok || !matches(ours.Items[id]) && matches(theirs.Items[id]) {
+			if other, found := spT[id]; found {
+				start, ok = other, true
+			}
 		}
 		if !ok {
 			start = Span{Start: it.Anchor.Offset}

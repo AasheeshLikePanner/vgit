@@ -50,15 +50,15 @@ type opaque struct {
 }
 
 type sourceFile struct {
-	sourceAudio []sourceAudioFeature // runtime-only, never encoded into the cut
-	ID          string               `xml:"id,attr,omitempty" json:",omitempty"`
-	Name        string               `xml:"name,omitempty" json:",omitempty"`
-	Path        string               `xml:"pathurl,omitempty" json:",omitempty"`
-	Rate        *rate                `xml:"rate,omitempty" json:",omitempty"`
-	Duration    int64                `xml:"duration,omitempty" json:",omitempty"`
-	Timecode    *opaque              `xml:"timecode,omitempty" json:",omitempty"`
-	Media       *opaque              `xml:"media,omitempty" json:",omitempty"`
-	Extra       []opaque             `xml:",any" json:",omitempty"`
+	sourceProcessing []sourceFeature // runtime-only, never encoded into the cut
+	ID               string          `xml:"id,attr,omitempty" json:",omitempty"`
+	Name             string          `xml:"name,omitempty" json:",omitempty"`
+	Path             string          `xml:"pathurl,omitempty" json:",omitempty"`
+	Rate             *rate           `xml:"rate,omitempty" json:",omitempty"`
+	Duration         int64           `xml:"duration,omitempty" json:",omitempty"`
+	Timecode         *opaque         `xml:"timecode,omitempty" json:",omitempty"`
+	Media            *opaque         `xml:"media,omitempty" json:",omitempty"`
+	Extra            []opaque        `xml:",any" json:",omitempty"`
 }
 
 type audioSource struct {
@@ -108,13 +108,14 @@ type tracks struct {
 }
 
 type sequence struct {
-	XMLName  xml.Name   `xml:"sequence"`
-	ID       string     `xml:"id,attr,omitempty"`
-	Attrs    []xml.Attr `xml:",any,attr"`
-	Name     string     `xml:"name"`
-	Duration int64      `xml:"duration"`
-	Rate     rate       `xml:"rate"`
-	Media    struct {
+	masterProcessing map[string][]sourceFeature // only referenced bins can affect the active cut
+	XMLName          xml.Name                   `xml:"sequence"`
+	ID               string                     `xml:"id,attr,omitempty"`
+	Attrs            []xml.Attr                 `xml:",any,attr"`
+	Name             string                     `xml:"name"`
+	Duration         int64                      `xml:"duration"`
+	Rate             rate                       `xml:"rate"`
+	Media            struct {
 		Video *tracks  `xml:"video,omitempty"`
 		Audio *tracks  `xml:"audio,omitempty"`
 		Extra []opaque `xml:",any"`

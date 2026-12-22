@@ -938,7 +938,7 @@ func (r *Renderer) run(ctx context.Context, p *Piece, out string) (string, error
 	}
 	for _, l := range p.Layers {
 		if l.StaticAudioLevel == "invalid" {
-			return "", fmt.Errorf("piece %d: unsupported saved Premiere XML audio processing; native rendering is required", p.Index)
+			return "", fmt.Errorf("piece %d: unsupported saved Premiere XML processing; native rendering is required", p.Index)
 		}
 		if l.StaticAudioLevel != "" {
 			pr := probes[l.Media]

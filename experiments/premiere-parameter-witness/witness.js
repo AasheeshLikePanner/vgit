@@ -16,6 +16,16 @@ function bounded(n, limit) {
   return n;
 }
 function scalar(v) { return typeof v === "boolean" || Number.isFinite(v); }
+// Only recognize Adobe's documented two-coordinate shapes, never a Color,
+// arbitrary object, or number-like string. Copy native arrays immediately.
+function pointValue(raw) {
+  const xy=Array.isArray(raw)?raw:raw?.value;
+  return Array.isArray(xy) && xy.length===2 && Number.isFinite(xy[0]) && Number.isFinite(xy[1])
+    ? [xy[0],xy[1]] : null;
+}
+async function samplePoint(param,time,call){
+  try {return pointValue(await call(()=>param.getValueAtTime(time)));} catch(_){return null;}
+}
 async function sampleScalar(param, time, call) {
   try {
     const raw = await call(() => param.getValueAtTime(time));
@@ -98,16 +108,23 @@ async function readOnce(ppro, call) {
       const rawLabel = param.displayName;
       // The characterized Lumetri fixture has unnamed and whitespace-only native
       // records. Their indices are retained, but they cannot identify an editable slot.
-      if (name === "AE.ADBE Lumetri" && (rawLabel == null ||
+      if ((name === "AE.ADBE Lumetri" || name === "AE.ADBE Motion") && (rawLabel == null ||
           (typeof rawLabel === "string" && rawLabel.length <= 1024 && !rawLabel.trim()))) {
-        params.push({label:"",kind:"unobserved",reason:"unnamed Lumetri parameter"});
+        params.push({label:"",kind:"unobserved",reason:name==="AE.ADBE Lumetri"?"unnamed Lumetri parameter":"unnamed Motion parameter"});
         continue;
       }
       const label = id(rawLabel);
+      const motionPoint=name==="AE.ADBE Motion" && size===7 &&
+        ((label==="Position" && j===0) || (label==="Anchor Point" && j===5));
       const varying = await call(() => param.isTimeVarying());
       valid(typeof varying === "boolean", "Missing time-varying status.");
       if (!varying) {
         const time = await call(() => item.getInPoint());
+        if(motionPoint) {
+          const value=await samplePoint(param,time,call);
+          params.push(value?{label,kind:"static-xy",value}:{label,kind:"unobserved",reason:"no exact numeric XY tuple"});
+          continue;
+        }
         const value = await sampleScalar(param, time, call);
         params.push(value !== null ? {label,kind:"static",value}
           : {label,kind:"unobserved",reason:"not a numeric or boolean scalar"});
@@ -125,17 +142,32 @@ async function readOnce(ppro, call) {
         used.add(ticks);
         const k=await call(()=>param.getKeyframePtr(time));
         valid(tick(k?.position)===ticks,"Keyframe moved during capture.");
+        if(motionPoint){
+          const sampled=await samplePoint(param,time,call);
+          let stored=null;
+          try {stored=pointValue(k.value);} catch(_) { /* no observable stored tuple */ }
+          frames.push({ticks,stored,sampled});
+          continue;
+        }
         const mode=interpolation(await call(()=>k.getTemporalInterpolationMode()),ppro);
         const value=await sampleScalar(param,time,call);
         if (value===null) {complete=false;continue;}
         frames.push({ticks,value,mode});
       }
       if(complete){
-        const result={label,kind:"animated",frames};
+        const result={label,kind:motionPoint?"animated-xy":"animated",frames};
         if(name==="AE.ADBE Opacity" && label==="Opacity")
           result.intervals=await sampleOpacityIntervals(ppro,param,frames,call);
         params.push(result);
       }else params.push({label,kind:"unobserved",reason:"empty animation or non-scalar keys"});
+    }
+    if(name==="AE.ADBE Motion"){
+      for(const label of ["Position","Anchor Point"])
+        valid(params.filter(p=>p.label===label).length<=1,"Duplicated built-in Motion point label.");
+      if(params.some(p=>p.kind==="static-xy" || p.kind==="animated-xy")){
+        const expected=["Position","Scale","Scale Width","","Rotation","Anchor Point","Anti-flicker Filter"];
+        valid(expected.every((v,k)=>params[k]?.label===v),"Uncharacterized built-in Motion layout.");
+      }
     }
     components.push({name,params});
   }
@@ -175,7 +207,23 @@ function compare(a,b,acceptedPair) {
       if(left.label!==right.label) {differences.push(where+" identity");continue;}
       if(left.kind==="unobserved" || right.kind==="unobserved") {missing.push(where);continue;}
       checked++;
-      if(x.name==="AE.ADBE Opacity" && left.label==="Opacity" && (left.kind==="animated" || right.kind==="animated")){
+      if(left.kind==="animated-xy" || right.kind==="animated-xy"){
+        missing.push(where+" spatial tangents, temporal modes and full motion path");
+        if(left.kind!==right.kind || left.frames.length!==right.frames.length ||
+            left.frames.some((f,n)=>f.ticks!==right.frames[n].ticks)){
+          differences.push(where+" animation or exact key ticks");continue;
+        }
+        for(const field of ["stored","sampled"]){
+          let lost=false,changed=false;
+          for(let n=0;n<left.frames.length;n++){
+            const u=left.frames[n][field],v=right.frames[n][field];
+            if(!u || !v){lost=true;continue;}
+            if(u[0]!==v[0] || u[1]!==v[1])changed=true;
+          }
+          if(lost)missing.push(where+" "+field+" XY");
+          if(changed)differences.push(where+" "+field+" XY");
+        }
+      }else if(x.name==="AE.ADBE Opacity" && left.label==="Opacity" && (left.kind==="animated" || right.kind==="animated")){
         missing.push(where+" complete temporal curve and private handles");
         if(left.kind!==right.kind || JSON.stringify(left.frames)!==JSON.stringify(right.frames)) differences.push(where+" keys or modes");
         else if(left.intervals?.status==="sampled" && right.intervals?.status==="sampled"){

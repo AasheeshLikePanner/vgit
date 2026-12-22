@@ -91,7 +91,7 @@ func ItemAudioLevel(raw []byte) (string, error) {
 	if err := readMeta(raw, &cm); err != nil {
 		return "", err
 	}
-	if err := storedSourceAudio(cm.File); err != nil {
+	if err := storedSourceProcessing(cm.File); err != nil {
 		return "", err
 	}
 	if !hasAudioLevelFilter(cm.Extra) {

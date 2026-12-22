@@ -129,3 +129,45 @@ test("interval arithmetic preserves >2^53 ticks and rejects misrepresented nativ
  ["9007199254740995","9007199254740997","9007199254740999"]);
  h.ppro.TickTime.createWithTicks=t=>time(String(Number(t)));await assert.rejects(capture(h.ppro),/exact requested/);
 });
+function motionCase(keys=["9007199254740993","9007199254740997"], xy=[[-.25,.5],[1.04,.5]]) {
+ const h=host(),data={xy,keys,shape:"pair",missing:false,stored:null};
+ h.comp.getMatchName=()=>"AE.ADBE Motion";h.comp.getParamCount=()=>7;
+ const params=["Position","Scale","Scale Width"," ","Rotation","Anchor Point","Anti-flicker Filter"].map(label=>
+  ({displayName:label,isTimeVarying:()=>false,getValueAtTime:()=>label==="Anchor Point"?{value:[.5,.5]}:1}));
+ const p=params[0];p.isTimeVarying=()=>true;p.areKeyframesSupported=()=>true;p.getKeyframeListAsTickTimes=()=>data.keys.map(time);
+ p.getKeyframePtr=t=>({position:t,get value(){if(data.missing)throw Error("unsupported");return {value:(data.stored||data.xy)[data.keys.indexOf(t.ticks)]};}});
+ p.getValueAtTime=t=>{const v=data.xy[data.keys.indexOf(t.ticks)];return data.shape==="pair"?v:{value:v};};
+ h.comp.getParam=i=>params[i];return {...h,data,params};
+}
+test("spatial point reads both documented tuple shapes; temporal/spatial handles explicitly unobserved",async()=>{
+ const h=motionCase(),a=await capture(h.ppro);h.data.shape="wrapper";const b=await capture(h.ppro);
+ const r=compare(a,b);assert.equal(r.state,"inconclusive");assert.ok(r.missing.some(m=>m.includes("spatial tangents")));
+ const frames=a.components[0].params[0].frames;assert.deepEqual(frames[0],{ticks:"9007199254740993",stored:[-.25,.5],sampled:[-.25,.5]});
+ assert.deepEqual(a.components[0].params[5].value,[.5,.5]);
+});
+test("stored XY, sampled XY, Anchor Point and a one-tick retime each produce distinct findings",async()=>{
+ const h=motionCase(),a=await capture(h.ppro);h.data.stored=[[-.25,.5],[1.04,.50000001]];
+ let r=compare(a,await capture(h.ppro));assert.deepEqual(r.differences,["AE.ADBE Motion[0] Position stored XY"]);
+ h.data.stored=h.data.xy;h.data.xy=[[-.25000001,.5],[1.04,.5]];
+ r=compare(a,await capture(h.ppro));assert.deepEqual(r.differences,["AE.ADBE Motion[0] Position sampled XY"]);
+ h.data.xy=h.data.stored;h.data.keys[1]="9007199254740998";r=compare(a,await capture(h.ppro));assert.match(r.differences[0],/exact key ticks/);
+ h.data.keys[1]="9007199254740997";h.params[5].getValueAtTime=()=>[.5,.5001];assert.match(compare(a,await capture(h.ppro)).differences[0],/Anchor Point/);
+});
+test("unreadable keys or arbitrary objects cannot become a coordinate match or invent a difference",async()=>{
+ const h=motionCase(),a=await capture(h.ppro);h.data.missing=true;
+ h.params[0].getValueAtTime=()=>({x:1,y:2});let r=compare(a,await capture(h.ppro));
+ assert.equal(r.state,"inconclusive");assert.deepEqual(r.differences,[]);assert.ok(r.missing.some(x=>x.endsWith("stored XY")));
+ assert.ok(r.missing.some(x=>x.endsWith("sampled XY")));h.params[0].getValueAtTime=()=>({value:[false,Infinity]});
+ assert.equal(compare(a,await capture(h.ppro)).state,"inconclusive");
+});
+test("ambiguous Motion labels are refused",async()=>{
+ const h=motionCase();h.params[1].displayName="Position";await assert.rejects(capture(h.ppro),/Duplicated/);
+ const shifted=motionCase();shifted.params[1].displayName="Unexpected";await assert.rejects(capture(shifted.ppro),/Uncharacterized built-in Motion layout/);
+});
+test("pinned 64-key creator shake file supplies observation controls, not Adobe execution",{skip:!process.env.VGIT_MOTION_FIXTURE},async()=>{
+ const json=JSON.parse(require("node:child_process").execFileSync("python3",[require("node:path").join(__dirname,"check-motion-position.py"),
+   process.env.VGIT_MOTION_FIXTURE,"--include-points"],{encoding:"utf8"}));
+ const h=motionCase(json.ticks,json.xy);const a=await capture(h.ppro);assert.equal(a.components[0].params[0].frames.length,64);
+ assert.equal(a.components[0].params[0].frames[0].ticks,json.first_tick);assert.equal(json.fields_per_key,14);
+ h.data.xy[42]=[h.data.xy[42][0],h.data.xy[42][1]+1e-7];assert.equal(compare(a,await capture(h.ppro)).state,"different");
+});
