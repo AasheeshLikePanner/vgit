@@ -159,12 +159,16 @@ def publish_copy(source, out, raw, changed):
     return output
 
 
-def edit(source, out, object_id, clip_id, expected, target, expected_sha):
+def edit(source, out, object_id, clip_id, expected, target, expected_sha, verify_only=False):
     expected, target = opacity(expected), opacity(target)
     valid(expected != target, "No opacity change requested")
     valid(out.suffix.lower() == ".prproj" and source.parent.resolve() == out.parent.resolve(),
           "Write a new .prproj filename beside the source to preserve relative media references")
-    valid(not os.path.lexists(out), "The output file must not exist")
+    if verify_only:
+        valid(not out.is_symlink() and out.is_file() and not os.path.samefile(source, out),
+              "Verification requires an existing separate regular scratch copy")
+    else:
+        valid(not os.path.lexists(out), "The output file must not exist")
     raw, xml = read_project(source)
     before = hashlib.sha256(raw).hexdigest()
     valid(before == expected_sha, "Saved project digest does not match the reviewed source")
@@ -174,7 +178,12 @@ def edit(source, out, object_id, clip_id, expected, target, expected_sha):
     new = format(target, "f")
     changed = xml[:start] + new.encode() + xml[end:]
     valid(locate(changed, object_id, clip_id) == (param_id, new), "Native parameter readback did not match")
-    output = publish_copy(source, out, raw, changed)
+    if verify_only:
+        output, actual = read_project(out)
+        valid(actual == changed and read_project(source)[0] == raw,
+              "Scratch bytes or original do not match the expected single scalar edit")
+    else:
+        output = publish_copy(source, out, raw, changed)
     return {"effect_object_id": object_id, "clip_object_id": clip_id, "old_opacity": old, "new_opacity": new,
             "input_sha256": before, "output_sha256": hashlib.sha256(output).hexdigest(),
             "scope": "experimental_saved_project_edit_not_native_reopen_or_render"}
@@ -189,9 +198,10 @@ def main():
     p.add_argument("--set", dest="target", required=True, help="new opacity percentage")
     p.add_argument("--sha256", required=True, help="SHA-256 of the explicitly selected saved project")
     p.add_argument("--out", required=True, type=Path)
+    p.add_argument("--verify-only", action="store_true", help="compare an existing copy; never create or write it")
     args = p.parse_args()
     try:
-        print(json.dumps(edit(args.source, args.out, args.effect_id, args.clip_id, args.expect, args.target, args.sha256), indent=2))
+        print(json.dumps(edit(args.source, args.out, args.effect_id, args.clip_id, args.expect, args.target, args.sha256, args.verify_only), indent=2))
     except (OSError, ValueError, ET.ParseError, expat.ExpatError, zlib.error) as e:
         print(f"vgit experimental opacity: {e}", file=sys.stderr)
         return 1

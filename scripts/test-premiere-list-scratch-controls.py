@@ -37,19 +37,28 @@ def main():
         for i,(file,pin,count) in enumerate(fixtures):
             shutil.copyfile(file,source);assert sha(source.read_bytes())==pin
             r=scan();rows=r["candidates"];assert len(rows)==count,(file,len(rows))
-            assert all("scratchArgvTemplate" not in row for row in rows)
+            assert all("scratchArgvTemplate" not in row and "verifyArgvTemplate" not in row for row in rows)
+            assert r["schema"]=="vgit.premiere-scratch-controls.v1"
             assert not r["nativeRenderVerified"] and not r["nativeReopenVerified"]
             rows=scan(pin)["candidates"]
             for row in rows:
                 kind=row["parameter"];assert all(row[k] for k in ["sequenceUID","trackUID","clipObjectID","componentObjectID","parameterObjectID"])
                 if kind in tested:continue
-                cmd=row["scratchArgvTemplate"]
-                # Tests execute the requested *separate scratch writer* to ensure list arguments are valid.
-                args=[sys.executable,str(REPO/cmd[1]),*[str(out) if v.startswith("<NEW_SIBLING") else
-                      "0.5" if v=="<NEW_RAW_LEVEL>" else
-                      ("0.125:0.375" if kind in ("Position","Anchor Point") else "25") if v=="<NEW_VALUE>" else v for v in cmd[2:]]]
-                w=subprocess.run(args,capture_output=True,text=True,timeout=20)
-                assert w.returncode==0,w.stderr;assert out.is_file() and sha(source.read_bytes())==pin
+                def invoke(template,expected=0):
+                    cmd=row[template];args=[sys.executable,str(REPO/cmd[1]),*[str(out) if v.startswith("<NEW_SIBLING") else
+                          "0.5" if v=="<NEW_RAW_LEVEL>" else
+                          ("0.125:0.375" if kind in ("Position","Anchor Point") else "25") if v=="<NEW_VALUE>" else v for v in cmd[2:]]]
+                    proc=subprocess.run(args,capture_output=True,text=True,timeout=20)
+                    assert proc.returncode==expected,(kind,proc.stderr)
+                assert row["savedValueUnit"]
+                invoke("verifyArgvTemplate",1);assert not out.exists()
+                invoke("scratchArgvTemplate"); assert out.is_file() and sha(source.read_bytes())==pin
+                content=out.read_bytes();mt=out.stat().st_mtime_ns
+                invoke("verifyArgvTemplate");assert out.read_bytes()==content and out.stat().st_mtime_ns==mt
+                unrelated=gzip.decompress(content).replace(b"</PremiereData>",b"<!-- unexpected -->\n</PremiereData>")
+                assert unrelated!=gzip.decompress(content)
+                out.write_bytes(gzip.compress(unrelated,mtime=0));bad=out.read_bytes()
+                invoke("verifyArgvTemplate",1);assert out.read_bytes()==bad and sha(source.read_bytes())==pin
                 out.unlink();tested.add(kind)
             if i==0:assert {r["parameter"] for r in rows}=={"Scale","Rotation","Anchor Point"}
             if i==2:assert not any(r["parameter"] in ("Scale","Position") and r["clipObjectID"]=="149" for r in rows)

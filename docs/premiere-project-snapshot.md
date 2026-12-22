@@ -32,3 +32,33 @@ Snapshots live privately in this checkout and are not included in VGit
 clone, push, pull, playback, merge, or fsck. Back up the original project and
 its dependencies separately. Treat restored copies as private project
 files until you've reviewed the content and audience.
+
+### Read a saved audio change between two restored snapshots
+
+The source-checkout inspector can identify two characterized raw native fields:
+[model 10 mono clip Level](premiere-native-mono-level-experiment.md) or
+[Barbershop A2 track Balance](premiere-track-balance-experiment.md). The
+before revision must contain the exact reviewed original named in those
+experiments. The after file can have any name; no target value is required.
+This is not a generic project diff, importer or merger.
+
+Restore and verify separately; the final comparison does not write anything.
+
+```sh
+vgit premiere restore-project "$BASE_REV" -out before.prproj
+vgit premiere restore-project "$EDIT_REV" -out after.prproj
+vgit premiere verify-project "$BASE_REV" -project before.prproj
+vgit premiere verify-project "$EDIT_REV" -project after.prproj
+python3 /path/to/vgit/scripts/premiere-list-scratch-controls.py before.prproj \
+  --reviewed-sha256 "$REVIEWED_ORIGINAL_SHA256" --compare-audio after.prproj
+```
+
+JSON reports the exact owner, before/after stored key and current scalar, whether
+the containers match, and whether every other decoded XML byte is unchanged.
+Exit 0 means that the decoded change is entirely accounted for (including no
+change); a repacked gzip can match XML without matching the container. Exit 2
+means the selected field or other XML is unclassified. For example, if a
+recognized scalar *and* unrelated project bytes changed, the scalar is reported
+but the rest is not treated as equivalent. Exit 1 indicates an invalid input,
+unknown baseline or stale reviewed hash. No outcome verifies native reopening
+or how the project sounds.

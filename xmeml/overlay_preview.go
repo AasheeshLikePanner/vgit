@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/xml"
 	"fmt"
+	"github.com/AasheeshLikePanner/vgit/internal/premiereclock"
 	tl "github.com/AasheeshLikePanner/vgit/timeline"
 	"io"
 	"math"
@@ -171,14 +172,12 @@ func (n *overlayNode) shape(single, repeat, attrs string) bool {
 }
 func oi(s string) (int64, bool) { x, e := strconv.ParseInt(s, 10, 64); return x, e == nil }
 func orate(n *overlayNode) bool {
-	return n.shape("timebase ntsc", "", "") && (n.val("timebase") == "24" || n.val("timebase") == "30") && (n.val("ntsc") == "FALSE" || n.val("ntsc") == "TRUE")
+	_, ok := premiereclock.FromXML(n.val("timebase"), n.val("ntsc"))
+	return n.shape("timebase ntsc", "", "") && ok
 }
 func overlayRate(n *overlayNode) tl.Rat {
-	base, _ := oi(n.val("timebase"))
-	if n.val("ntsc") == "TRUE" {
-		return tl.R(base*1000, 1001)
-	}
-	return tl.I(base)
+	rate, _ := premiereclock.FromXML(n.val("timebase"), n.val("ntsc"))
+	return rate
 }
 
 // Every rate declaration including file and sequence timecode must agree;
@@ -324,7 +323,7 @@ func PlanOverlayPreview(data []byte, start, end int64) (OverlayPreviewPlan, erro
 		width, height = 1920, 1080
 	}
 	if !m.shape("video audio", "", "") || !v.shape("format", "track", "") || !f.shape("samplecharacteristics", "", "") || !orect(sc, true, width, height) {
-		return bad("expected progressive square-pixel 720p or 1080p video on a matched 24, 24000/1001, 30 or 30000/1001 clock")
+		return bad("expected progressive square-pixel 720p or 1080p video on a supported matched frame clock")
 	}
 	if audio := m.one("audio"); audio != nil {
 		if !audio.shape("numOutputChannels format outputs", "track", "") {

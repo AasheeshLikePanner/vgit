@@ -122,6 +122,7 @@ def main():
         shared = {
             "LICENSE": (ROOT / "LICENSE").read_bytes(),
             "README.md": (ROOT / "docs" / "premiere-cli-preview.md").read_bytes(),
+            "premiere-sequence-review.md": (ROOT / "docs" / "premiere-sequence-review.md").read_bytes(),
             "premiere-static-overlay.md": (ROOT / "docs" / "premiere-static-overlay.md").read_bytes(),
             "premiere-project-snapshot.md": (ROOT / "docs" / "premiere-project-snapshot.md").read_bytes(),
             "scripts/premiere-xml-demo.py": (ROOT / "scripts" / "premiere-xml-demo.py").read_bytes(),

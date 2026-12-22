@@ -50,7 +50,7 @@ func RenderPremiereSequenceAtRate(ctx context.Context, output string, steps []Se
 	if !validPreviewRate(rate) {
 		return errors.New("unsupported review clock")
 	}
-	if !raster.valid() || len(steps) < 2 || len(steps) > 16 || total < 3 || total > 60*rate.N/rate.D {
+	if !raster.valid() || len(steps) < 2 || len(steps) > 16 || total < 3 || total > min(int64(1800), 60*rate.N/rate.D) {
 		return errors.New("invalid sequence review recipe")
 	}
 	// Compute the complete cut on its exact rational grid, not per-frame samples.
@@ -87,7 +87,7 @@ func RenderPremiereSequenceAtRate(ctx context.Context, output string, steps []Se
 			}
 			if step.Kind == "overlay" {
 				overs++
-				if s.In != 0 || s.Out > 10*rate.N/rate.D {
+				if s.In != 0 || s.Out > min(int64(300), 10*rate.N/rate.D) {
 					return errors.New("invalid Overlay window")
 				}
 			}

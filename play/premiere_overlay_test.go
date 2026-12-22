@@ -2,6 +2,7 @@ package play
 
 import (
 	"context"
+	tl "github.com/AasheeshLikePanner/vgit/timeline"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -78,5 +79,18 @@ func TestOverlayOneFrameLowerCutDoesNotHoldMovingUpper(t *testing.T) {
 	data, err := exec.Command("ffmpeg", "-v", "error", "-threads", "1", "-i", path, "-vf", "crop=2:2:100:100,scale=1:1", "-pix_fmt", "gray", "-threads", "1", "-f", "rawvideo", "-").Output()
 	if err != nil || len(data) != 3 || data[0] > 20 || data[1] < 230 || data[2] > 20 {
 		t.Fatalf("upper blink should be black/white/black across lower cut, got %v (%v)", data, err)
+	}
+}
+
+func TestHighRateReviewDoesNotMultiplyPictureBudget(t *testing.T) {
+	r := PreviewRaster{1920, 1080}
+	ctx := context.Background()
+	base := []OverlayPreviewInput{{File: "not-read", Out: 301, FileFrames: 301}}
+	if e := RenderPremiereOverlayAtRate(ctx, "not-written", base, base[0], 0, 0, r, tl.I(60)); e == nil || !strings.Contains(e.Error(), "geometry or range") {
+		t.Fatalf("HFR raised the 300-picture limit: %v", e)
+	}
+	steps := []SequenceReviewInput{{Kind: "source", Frames: 1800}, {Kind: "black", Frames: 1}}
+	if e := RenderPremiereSequenceAtRate(ctx, "not-written", steps, 1801, r, tl.I(60)); e == nil || !strings.Contains(e.Error(), "invalid sequence review recipe") {
+		t.Fatalf("HFR raised the 1800-picture limit: %v", e)
 	}
 }

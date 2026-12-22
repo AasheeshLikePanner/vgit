@@ -54,6 +54,11 @@ rendering, media import/proxies, and the review render receipt, install trusted
 export/import and Adobe Media Encoder queueing, load the separately supplied
 Premiere UXP development preview and follow its desktop acceptance checklist.
 
+For native `.prproj` files, run `vgit premiere help scratch-controls` for the
+source-checkout control finder and read-only copy verification described in
+`docs/premiere-scratch-controls.md` at the source commit in BUILDINFO.json.
+The standalone binary displays the instructions without executing Python.
+
 ## Safe check with a copied export
 
 From a disposable folder containing `cut.xml`, invoke your selected VGit
@@ -130,6 +135,20 @@ result. This is a synthetic interchange demo, not a native Premiere test.
 An MP4 export refuses pieces with offline media instead of writing a review
 slate or silent substitute. Relink the affected source and export again; a
 refusal leaves any existing destination untouched.
+
+## Preview a whole supported sequence from the ZIP
+
+For a supported XML and its matching source media, use:
+
+~~~sh
+vgit premiere preview-sequence cut.xml -media-dir ./media -o new-review.mp4
+~~~
+
+This is a bounded, read-only picture review with a silent stereo track. It
+refuses authored timeline audio rather than dropping a mix. See the included
+[whole-sequence review guide](premiere-sequence-review.md) for the exact
+layer, effect and rate limits. The reference-test scripts mentioned in the
+guides are available in the matching source checkout, not the CLI ZIP.
 
 ## Experimental static Overlay preview
 

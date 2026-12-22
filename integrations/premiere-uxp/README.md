@@ -72,9 +72,11 @@ is not assumed; open the returned sequence from the Project panel if needed.
    job has not started, start it in Adobe Media Encoder. The panel never starts
    the entire AME batch; it may contain unrelated jobs.
 4. The output is `review.<extension>` in a new `VGit-render-…` folder. The
-   panel reports **Render complete** only after Adobe reports the matching
-   output path and the panel finds that nonempty local file. This does not
-   verify playback, codec or duration; review the result before sharing.
+   panel reports **Media Encoder reported completion** only when Adobe
+   reports the matching output path and the panel finds a nonempty local
+   file there. The status identifies the original project and sequence and
+   says the file contents are not verified. Check the actual picture, sound
+   and duration before sharing.
 
 A compatible Adobe Media Encoder installation is required for this button.
 Save a custom video preset from Adobe first if you do not have an `.epr`.

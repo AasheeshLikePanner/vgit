@@ -128,14 +128,96 @@ def discover(path,reviewed=None):
                 if reviewed:row["scratchArgvTemplate"]=["python3","scripts/"+script,*args]
                 rows.append(row)
             except ValueError:rejected+=1
+    units={"Position":"saved-x:y","Anchor Point":"saved-x:y","Scale":"percent",
+           "Rotation":"degrees","Opacity":"percent","Exposure":"saved-exposure",
+           "Level":"raw-mono-level-not-dB","Balance":"raw-stereo-balance"}
+    for row in rows:
+        row["savedValueUnit"]=units[row["parameter"]]
+    if reviewed:
+        for row in rows:
+            edit=row["scratchArgvTemplate"]
+            # Never execute these arrays. Verification is a read-only operation,
+            # and each program has an explicit verify mode (v45 Opacity: flag).
+            if row["parameter"]=="Opacity":
+                row["verifyArgvTemplate"]=[*edit,"--verify-only"]
+            else:
+                need(edit[2]=="edit","unknown scratch verification mode")
+                row["verifyArgvTemplate"]=[*edit[:2],"verify",*edit[3:]]
     need(read(path)[0]==raw,"source changed during listing")
-    return {"scope":"offline scratch-copy candidates only","sourceSHA256":pin,"reviewedDigestProvided":reviewed is not None,
+    return {"schema":"vgit.premiere-scratch-controls.v1","scope":"offline scratch-copy candidates only","sourceSHA256":pin,"reviewedDigestProvided":reviewed is not None,
             "candidates":rows,"rejectedCandidateChecks":rejected,"nativeReopenVerified":False,"nativeRenderVerified":False}
+
+
+def compare_audio(before, after, reviewed):
+    """The reviewed original is the identity anchor; do not match records by label in arbitrary saves."""
+    raw, xml = read(before)
+    peer, other = read(after)
+    sha = lambda b: hashlib.sha256(b).hexdigest()
+    pin = sha(raw)
+    need(reviewed and pin == reviewed, "exact independently reviewed --reviewed-sha256 is required")
+    if pin == A["SOURCE"]:
+        old = A["ORIGINAL"]
+        check = A["placement"]
+        check(xml,old)
+        render = lambda v: A["altered"](xml,v)[0]
+        allowed = A["TARGETS"]
+        owner = {"kind":"clip","sequence":"Seq A","clipObjectID":"99","effectObjectID":"151","parameterObjectID":"172","parameter":"Level"}
+    elif pin == B["SOURCE"]:
+        old = ("0.5","0.5")
+        def check(data,pair):
+            need(pair[0]==pair[1], "mismatched Balance scalar fields")
+            B["check"](data,B["TRACK"],pair[0])
+        check(xml,old)
+        render = lambda v: B["changed"](xml,B["TRACK"],old[1],v)[0]
+        allowed = B["TARGETS"]
+        owner = {"kind":"track","sequence":"Barbershop Promo","trackUID":B["TRACK"],"effectObjectID":"420","parameterObjectID":"465","parameter":"Balance"}
+    else:
+        raise ValueError("unknown reference: only the pinned mono Level or track Balance original may anchor this comparison")
+
+    root=ET.fromstring(other)
+    need(root.tag=="PremiereData" and root.get("Version")=="3" and sum(1 for _ in root.iter())<=85000,"unknown or oversized target graph")
+    report={"scope":"offline native audio field comparison only","owner":owner,"beforeContainerSHA256":pin,
+            "afterContainerSHA256":sha(peer),"containerBytesEqual":peer==raw,"decodedXMLBytesEqual":xml==other,
+            "beforeRaw":{"startValue":old[0],"currentValue":old[1]},"afterRaw":None,
+            "savedField":"unclassified","otherDecodedXML":"unclassified","fullyAccountedFor":False,
+            "nativeReopenVerified":False,"nativeRenderVerified":False}
+    # Read raw literals only after identifying the exact slot. Confirm ownership, routing, and
+    # static semantics with the original editor; matching a name or value alone is not evidence.
+    try:
+        index_graph(root)  # reject duplicate object identities, even across different tags
+        rows=root.findall("AudioComponentParam[@ObjectID='"+owner["parameterObjectID"]+"']")
+        need(len(rows)==1,"missing or ambiguous parameter")
+        keys=rows[0].findall("StartKeyframe"); vals=rows[0].findall("CurrentValue")
+        need(len(keys)==len(vals)==1 and keys[0].text and vals[0].text,"ambiguous scalar fields")
+        fields=keys[0].text.split(",")
+        need(len(fields)==8,"unknown key representation")
+        pair=(fields[1],vals[0].text)
+        need(pair==old or (pair[0]==pair[1] and pair[0] in allowed),"unknown scalar encoding or value")
+        check(other,pair)
+    except (ValueError,AttributeError):
+        # Existing bounded editors may refuse, including incomplete legacy graph paths.
+        # No geometry/ownership inference after refusal.
+        pass
+    else:
+        expected = xml if pair==old else render(pair[1])
+        exact = expected==other
+        report.update(afterRaw={"startValue":pair[0],"currentValue":pair[1]},
+                      savedField="unchanged" if pair==old else "changed",
+                      otherDecodedXML="unchanged" if exact else "changed_unclassified",fullyAccountedFor=exact)
+    need(read(before)[0]==raw and read(after)[0]==peer,"input changed during comparison")
+    return report
 
 
 if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__);p.add_argument("source",type=Path)
-    p.add_argument("--reviewed-sha256",help="independently reviewed source digest; required for argument templates")
+    p.add_argument("--reviewed-sha256",help="independently reviewed source digest; required for comparison or argument templates")
+    p.add_argument("--compare-audio",type=Path,metavar="AFTER.prproj",help="read-only comparison to one reviewed original; exits 2 if any change cannot be classified")
     a=p.parse_args()
-    try:print(json.dumps(discover(a.source,a.reviewed_sha256),indent=2))
+    try:
+        if a.compare_audio is None:
+            print(json.dumps(discover(a.source,a.reviewed_sha256),indent=2))
+        else:
+            report=compare_audio(a.source,a.compare_audio,a.reviewed_sha256)
+            print(json.dumps(report,indent=2))
+            if not report["fullyAccountedFor"]:sys.exit(2)
     except (OSError,ValueError,ET.ParseError,zlib.error) as err:sys.exit(str(err))

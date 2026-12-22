@@ -29,7 +29,7 @@ def main():
             assert files==set(d.iterdir()) and source.read_bytes()==b and source.stat().st_mtime_ns==stamp
             return json.loads(r.stdout)["candidates"] if not status else None
         source.write_bytes(raw)
-        baseline=scan();assert len(baseline)==1 and "scratchArgvTemplate" not in baseline[0]
+        baseline=scan();assert len(baseline)==1 and "scratchArgvTemplate" not in baseline[0] and "verifyArgvTemplate" not in baseline[0]
         rows=scan(AUDIO);assert len(rows)==1;r=rows[0]
         assert (r["ownerKind"],r["trackUID"],r["trackIndex"],r["componentObjectID"],r["parameterObjectID"])==("track",TRACK,1,"420","465")
         assert r["parameter"]=="Balance" and r["savedValue"]==r["savedCurrentValue"]=="0.5"
@@ -38,7 +38,10 @@ def main():
         for target in r["allowedTargets"]:
             args=[sys.executable,str(exe),*[str(out) if v.startswith("<NEW_SIBLING") else target if v=="<NEW_RAW_BALANCE>" else v for v in cmd[2:]]]
             w=subprocess.run(args,capture_output=True,text=True);assert w.returncode==0,w.stderr
-            args[2]="verify";v=subprocess.run(args,capture_output=True,text=True);assert v.returncode==0,v.stderr
+            verify=r["verifyArgvTemplate"]
+            v_args=[sys.executable,str(exe),*[str(out) if x.startswith("<NEW_SIBLING") else target if x=="<NEW_RAW_BALANCE>" else x for x in verify[2:]]]
+            mt=out.stat().st_mtime_ns
+            v=subprocess.run(v_args,capture_output=True,text=True);assert v.returncode==0 and out.stat().st_mtime_ns==mt,v.stderr
             assert json.loads(w.stdout)==json.loads(v.stdout) and source.read_bytes()==raw
             out.unlink()
         args[2]="edit";args[args.index("--track-uid")+1]="another-track";w=subprocess.run(args,capture_output=True,text=True)

@@ -174,10 +174,11 @@ def public_2997_case(exe,source,d):
 def main():
     global W,H,RATE
     p=argparse.ArgumentParser(description=__doc__);p.add_argument("vgit",type=Path)
-    p.add_argument("--base",type=int,choices=(24,30),default=24);p.add_argument("--ntsc",action="store_true");p.add_argument("--720p",action="store_true",dest="small")
+    p.add_argument("--base",type=int,choices=(24,25,30,50,60),default=24);p.add_argument("--ntsc",action="store_true");p.add_argument("--720p",action="store_true",dest="small")
     p.add_argument("--public-2997-file",type=Path,help="optional 300-frame public 720p 29.97 source")
     p.add_argument("--public-ntsc-media",type=Path,help="optional local directory with the two verified KyleTryon source clips")
     args=p.parse_args();exe=str(args.vgit.resolve(strict=True))
+    require(not args.ntsc or args.base in (24,30,60),"only 24, 30 and 60 have supported fractional modes")
     RATE=Fraction(args.base*1000,1001) if args.ntsc else Fraction(args.base)
     if args.small: W,H=1280,720
     with tempfile.TemporaryDirectory() as tmp:
@@ -204,9 +205,9 @@ def main():
             require(old in xml,"control mutation absent")
             run(xml.replace(old,new,1),label,False)
         run(xml.replace(width,altw).replace(height,alth),"media-mismatch",False)
-        if args.ntsc or args.base==30:
+        if args.ntsc or args.base!=24:
             ticks=int(Fraction(TICKS_PER_SECOND)/RATE)
-            other_rate=Fraction(args.base) if args.ntsc else Fraction(args.base*1000,1001)
+            other_rate=(Fraction(args.base) if args.ntsc else Fraction(50 if args.base==25 else 25) if args.base in (25,50) else Fraction(args.base*1000,1001))
             ticks_other=int(Fraction(TICKS_PER_SECOND)/other_rate)
             old_ntsc=b"<ntsc>TRUE</ntsc>" if args.ntsc else b"<ntsc>FALSE</ntsc>"
             new_ntsc=b"<ntsc>FALSE</ntsc>" if args.ntsc else b"<ntsc>TRUE</ntsc>"
@@ -217,15 +218,22 @@ def main():
                 run(xml.replace(old,new,1),label,False)
             # A coherent but incorrect description must get far enough to be
             # refused by actual input probing, not by an inconsistent XML field.
-            doc=xml.replace(old_ntsc,new_ntsc)
-            for frames in range(1,6):doc=doc.replace(str(frames*ticks).encode(),str(frames*ticks_other).encode())
-            run(doc,"wrong-physical-clock",False,f"video average frame rate {RATE.numerator}/{RATE.denominator}, expected {other_rate}".encode())
+            if args.base in (25,50):
+                doc=xml.replace(f"<timebase>{args.base}</timebase>".encode(),f"<timebase>{other_rate}</timebase>".encode())
+            else:doc=xml.replace(old_ntsc,new_ntsc)
+            other_xml=ET.fromstring(doc)
+            for tag in ("pproTicksIn","pproTicksOut"):
+                for offset in other_xml.iter(tag):
+                    value=int(offset.text)
+                    require(value%ticks==0,"invalid source-clock test input")
+                    offset.text=str((value//ticks)*ticks_other)
+            run(ET.tostring(other_xml),"wrong-physical-clock",False,f"video average frame rate {RATE.numerator}/{RATE.denominator}, expected {other_rate}".encode())
             print("Rejected a one-tick discrepancy, mixed XML clocks, drop-frame metadata and incorrect physical rate.")
-        if RATE==Fraction(30000,1001):
+        if RATE in (Fraction(30000,1001),Fraction(60000,1001)):
             # Shorten just the tail: no edit, frame rate or source changes.
             odd=ET.fromstring(xml);seq=odd.find("sequence");setv(seq,"duration",14)
             matte=seq.find("media/video/track/generatoritem");setv(matte,"end",14);setv(matte,"out",86402)
             run(ET.tostring(odd),"fractional-audio-endpoint",False,b"not an integral 48 kHz sample boundary")
-            print("Refused 14 frames (22,422.4 presented samples); no output file.")
+            print(f"Refused 14 frames ({Fraction(14*48000)/RATE} presented samples); no output file.")
         print("Rejected mixed XML sizes, odd-pixel offset and same-rate wrong-size decoded source.")
 if __name__=="__main__":main()

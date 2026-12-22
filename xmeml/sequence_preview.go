@@ -196,7 +196,7 @@ func PlanSequenceReview(data []byte) (SequenceReview, error) {
 	if total*overlay.Rate.D > 60*overlay.Rate.N || (uhi-ulo)*overlay.Rate.D > 10*overlay.Rate.N {
 		return fail("sequence or Overlay exceeds time limit")
 	}
-	// 30000/1001 requires a five-frame multiple to end on a whole sample.
+	// 30000/1001 and 60000/1001 require a five-frame multiple to end on a whole sample.
 	if (total*48000*overlay.Rate.D)%overlay.Rate.N != 0 {
 		return fail("sequence end is not an integral 48 kHz sample boundary")
 	}

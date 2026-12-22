@@ -139,16 +139,17 @@ func TestSequenceReviewFractionalClockRequiresExactAdobeTicks(t *testing.T) {
 	}
 }
 
-func TestThirtyTimebasesAndExactAudioEnd(t *testing.T) {
+func TestCommonTimebasesAndExactAudioEnd(t *testing.T) {
 	b, err := os.ReadFile("testdata/workflow-showcase/premiere-synthetic.xml")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
+		base  int
 		ntsc  bool
 		ticks int64
-	}{{false, 8467200000}, {true, 8475667200}} {
-		doc := strings.ReplaceAll(string(b), "<timebase>24</timebase>", "<timebase>30</timebase>")
+	}{{25, false, 10160640000}, {30, false, 8467200000}, {30, true, 8475667200}, {50, false, 5080320000}, {60, false, 4233600000}, {60, true, 4237833600}} {
+		doc := strings.ReplaceAll(string(b), "<timebase>24</timebase>", fmt.Sprintf("<timebase>%d</timebase>", tc.base))
 		if tc.ntsc {
 			doc = strings.ReplaceAll(doc, "<ntsc>FALSE</ntsc>", "<ntsc>TRUE</ntsc>")
 		}
@@ -162,10 +163,10 @@ func TestThirtyTimebasesAndExactAudioEnd(t *testing.T) {
 				}
 				continue
 			}
-			if e != nil || p.Overlay.FPS != 30 || p.Frames != int64(frames) {
+			if e != nil || p.Overlay.FPS != tc.base || p.Frames != int64(frames) {
 				t.Fatalf("%d %v %v", frames, p, e)
 			}
-			if tc.ntsc && (p.Overlay.Rate.N != 30000 || p.Overlay.Rate.D != 1001) || !tc.ntsc && (p.Overlay.Rate.N != 30 || p.Overlay.Rate.D != 1) {
+			if tc.ntsc && (p.Overlay.Rate.N != int64(tc.base)*1000 || p.Overlay.Rate.D != 1001) || !tc.ntsc && (p.Overlay.Rate.N != int64(tc.base) || p.Overlay.Rate.D != 1) {
 				t.Fatalf("incorrect clock %v", p.Overlay.Rate)
 			}
 		}

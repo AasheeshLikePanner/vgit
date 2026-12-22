@@ -374,8 +374,22 @@ function layout() {
 
 // thumbnails and waveforms load through one small queue; caches are bounded
 const cache = new Map(), jobs = [];
-const runningJobs = new Set();
-function fetchJob(key, load) {
+const runningJobs = new Map(); // request → cache key
+let stripScope = { commit: null };
+function switchStripRevision(commit) {
+  if (stripScope.commit === commit) return;
+  stripScope = { commit }; // A → B → A must not let the first A publish late.
+  const forgetPending = (key) => { if (cache.get(key) === null) cache.delete(key); };
+  for (const { key } of jobs) forgetPending(key);
+  jobs.length = 0;
+  for (const [request, key] of runningJobs) {
+    forgetPending(key);
+    request.abort();
+  }
+  runningJobs.clear();
+}
+function fetchJob(commit, key, load) {
+  if (commit !== stripScope.commit) return null; // previous canvas while new metadata loads
   if (cache.has(key)) return cache.get(key);
   cache.set(key, null);
   for (const k of cache.keys()) { if (cache.size <= 600) break; cache.delete(k); } // oldest first
@@ -388,18 +402,25 @@ function runJobs() {
   while (runningJobs.size < 3 && jobs.length) {
     const { key, load } = jobs.shift();
     const request = new AbortController();
-    runningJobs.add(request);
-    load(request.signal).then((v) => cache.set(key, v), () => {
+    const scope = stripScope;
+    runningJobs.set(request, key);
+    load(request.signal).then((v) => {
+      if (scope === stripScope) cache.set(key, v);
+    }, () => {
+      if (scope !== stripScope) return;
       if (request.signal.aborted) cache.delete(key);
       else cache.set(key, false);
-    }).finally(() => { runningJobs.delete(request); redraw(); runJobs(); });
+    }).finally(() => {
+      runningJobs.delete(request);
+      if (scope === stripScope) { redraw(); runJobs(); }
+    });
   }
 }
 const thumb = (t) => {
   const commit = state.tl.commit;
   const frameTime = t.toFixed(2);
   const key = `t:${commit}:${frameTime}`;
-  return fetchJob(key, async (signal) => {
+  return fetchJob(commit, key, async (signal) => {
     const response = await fetch(`/api/frame/${commit}?t=${frameTime}&review=1`, { signal });
     if (!response.ok) throw new Error("Frame unavailable");
     const url = URL.createObjectURL(await response.blob());
@@ -418,7 +439,7 @@ const thumb = (t) => {
 };
 const peaks = (id, n) => {
   const commit = state.tl.commit;
-  return fetchJob(`p:${commit}:${id}:${n}`, async (signal) => {
+  return fetchJob(commit, `p:${commit}:${id}:${n}`, async (signal) => {
     const r = await fetch(`/api/waveform/${commit}?item=${encodeURIComponent(id)}&n=${n}`, { signal });
     if (!r.ok) throw new Error("no audio");
     return new Uint8Array(await r.arrayBuffer());
@@ -552,7 +573,7 @@ async function fetchScrub() {
   if (!target || scrubRequest) return;
   const request = new AbortController();
   scrubRequest = request;
-  for (const job of runningJobs) job.abort();
+  for (const job of runningJobs.keys()) job.abort();
   let url;
   try {
     const response = await fetch(target.frame, { signal: request.signal });
@@ -714,7 +735,7 @@ function renderSide() {
       onclick: () => pickBranch(b), onkeydown: (e) => e.key === "Enter" && pickBranch(b),
     }, el("span", { title: b }, b), el("small", {}, short(state.branches[b]).slice(0, 7)))));
   $("#labels").replaceChildren(...Object.keys(state.labels).sort().map((l) =>
-    el("li", { tabindex: 0, onclick: () => pickCommit(state.labels[l], undefined, true) }, el("span", {}, `🏷 ${l}`))));
+    el("li", { tabindex: 0, onclick: () => pickFromHistory(state.labels[l], true) }, el("span", {}, `🏷 ${l}`))));
   if (!Object.keys(state.labels).length) $("#labels").append(el("li", { class: "muted" }, "none"));
   return tips;
 }
@@ -740,8 +761,8 @@ async function loadLog(selectTip) {
   $("#commits").replaceChildren(...state.log.map((c) =>
     el("li", {
       tabindex: 0, "data-h": c.hash, "aria-current": String(c.hash === state.commit),
-      onclick: () => pickCommit(c.hash, undefined, c.hash !== state.branches[branch]),
-      onkeydown: (e) => e.key === "Enter" && pickCommit(c.hash, undefined, c.hash !== state.branches[branch]),
+      onclick: () => pickFromHistory(c.hash, c.hash !== state.branches[branch]),
+      onkeydown: (e) => e.key === "Enter" && pickFromHistory(c.hash, c.hash !== state.branches[branch]),
     },
     el("span", { class: "msg", title: c.message }, c.message, c.conflicts?.length ? el("span", { class: "badge" }, ` ${c.conflicts.length} ` ) : null),
     el("span", { class: "meta" }, `${c.author} · ${ago(c.time)} · ${short(c.hash).slice(0, 7)} `,
@@ -760,25 +781,39 @@ function updateVersionHeader({ h, branch, name, message, merge, belongs }) {
   subtitle.title = merge ? `${subtitle.textContent} · ${h}` : `${subtitle.textContent} · ${message} · ${h}`;
 }
 
+function pickFromHistory(h, pinned) {
+  showMsg("");
+  return pickCommit(h, undefined, pinned).catch((err) => showMsg(`Couldn't open version ${short(h)}: ${err.message}`));
+}
+
 async function pickCommit(h, frame, pinned = false) {
   const request = ++versionRequest;
   const branch = state.branch;
   const belongs = state.log.some((entry) => entry.hash === h);
   if (!pinned || state.mergePreview?.Commit !== h) state.mergePreview = null;
   const merge = state.mergePreview;
-  state.pinned = pinned;
   comparison++;
-  state.focus = null;
   video.pause();
+  const current = () => request === versionRequest && state.branch === branch && state.mergePreview === merge;
+  let c, tlj, diff;
+  try {
+    c = state.log.find((x) => x.hash === h) || (await api(`/api/log?rev=${h}&n=1`))[0];
+    const baseline = merge?.review.destination || c.parents?.[0];
+    [tlj, diff] = await Promise.all([
+      api(`/api/timeline?rev=${h}`),
+      baseline ? api(`/api/diff?a=${baseline}&b=${h}`) : null,
+    ]);
+  } catch (err) {
+    if (current()) throw err;
+    return; // A newer selection owns error reporting too.
+  }
+  if (!current()) return;
+  // Until metadata is ready the old timeline, strip and action target are still visible.
   state.commit = h;
+  state.pinned = pinned;
+  state.focus = null;
+  switchStripRevision(h);
   for (const li of $("#commits").children) li.setAttribute("aria-current", String(li.dataset.h === h));
-  const c = state.log.find((x) => x.hash === h) || (await api(`/api/log?rev=${h}&n=1`))[0];
-  const baseline = merge?.review.destination || c.parents?.[0];
-  const [tlj, diff] = await Promise.all([
-    api(`/api/timeline?rev=${h}`),
-    baseline ? api(`/api/diff?a=${baseline}&b=${h}`) : null,
-  ]);
-  if (request !== versionRequest || state.branch !== branch || state.commit !== h || state.mergePreview !== merge) return;
   state.reviewTimeline = state.tl = tlj;
   state.rate = rat(tlj.timeline.rate) || 24;
   state.changed = new Set((diff?.changes || []).map((x) => x.item));
@@ -944,6 +979,7 @@ function changeSection(commit, previous) {
 }
 
 function showTimeline(timeline, item = null) {
+  switchStripRevision(timeline.commit);
   finishScrubSeek();
   state.tl = timeline;
   state.rate = rat(timeline.timeline.rate) || 24;

@@ -20,6 +20,8 @@ VGit is an independent prototype inspired by [Cardboard's Hard Problem #10](http
 
 ## Premiere Pro development preview
 
+Have a native `.prproj`? [List saved controls you can try on a disposable copy](docs/premiere-scratch-controls.md), or run `vgit premiere help scratch-controls`. Inspection is read-only; it does not imply the file will reopen or render in Premiere.
+
 - Merge supported cuts from Premiere's Final Cut Pro XML exports. Narrow support now includes [static normal clip opacity](docs/premiere-xml-inventory.md#static-opacity-on-a-normal-video-clip), [static stereo clip audio levels](docs/premiere-xml-audio-level.md), and [calibrated centered video dissolves at 24, 24000/1001 and 30 fps, plus a single-track 30 fps fade to black](docs/premiere-dissolve-calibration.md). Unsupported effects and layouts are still refused; nontrivial OTIO track or stack trims cannot be silently exported as full-length cuts.
 - Snapshot and restore saved `.prproj` files byte-for-byte. This preserves a saved project; it does not merge native effects.
 - The [UXP developer panel](integrations/premiere-uxp/README.md) can request an export inside Premiere Pro 26.2+ without Media Encoder and optionally check direct clip items for offline media. Neither file existence nor the host’s offline flag verifies render fidelity or source identity.

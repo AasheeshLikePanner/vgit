@@ -54,6 +54,7 @@ Everything:
   vgit branch [name [from]] | -d name
   vgit switch name [-c [from]]      change branch (-c creates it)
   vgit checkout rev [cut.otio|cut.xml] [-force]   write a version out for your editing app
+  vgit premiere help scratch-controls            how to list experimental native file edits (read-only)
   vgit premiere inspect cut.xml [-json]          check XML before importing or saving
   vgit premiere snapshot-project <full-rev> ...   save an opaque local Premiere project copy
   vgit premiere restore-project <full-rev> ...    restore exact saved bytes to a new local file

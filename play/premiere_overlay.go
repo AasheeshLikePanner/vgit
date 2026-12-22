@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/AasheeshLikePanner/vgit/internal/premiereclock"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -46,7 +47,7 @@ func RenderPremiereOverlayAtRaster(ctx context.Context, output string, base []Ov
 	return RenderPremiereOverlayAtRate(ctx, output, base, upper, dx, dy, raster, tl.I(24))
 }
 func validPreviewRate(rate tl.Rat) bool {
-	return rate == tl.I(24) || rate == tl.R(24000, 1001) || rate == tl.I(30) || rate == tl.R(30000, 1001)
+	return premiereclock.Supported(rate)
 }
 
 // RenderPremiereOverlayAtRate composes only source frames on the same exact clock.
@@ -58,7 +59,7 @@ func RenderPremiereOverlayAtRate(ctx context.Context, output string, base []Over
 	fps := rate.String()
 	w, h := raster.Width, raster.Height
 	if !raster.valid() || len(base) == 0 || len(base) > 4 || dx != 0 || dy < -h/2 || dy > h/2 || dy%2 != 0 ||
-		upper.In < 0 || upper.Out <= upper.In || upper.Out-upper.In > 10*rate.N/rate.D {
+		upper.In < 0 || upper.Out <= upper.In || upper.Out-upper.In > min(int64(300), 10*rate.N/rate.D) {
 		return fmt.Errorf("unsupported static overlay preview geometry or range")
 	}
 	length := int64(0)
@@ -166,9 +167,9 @@ func overlayInputFrames(ctx context.Context, name string, raster PreviewRaster, 
 	// This first preview supports the untagged SDR profile of the verified
 	// producer samples. Explicit alternate profiles need independent evidence.
 	unknown := func(k string) bool { return k == "" || k == "unknown" }
-	if nerr != nil || n < 1 || n > 120*rate.N/rate.D || s.SAR != "1:1" || s.Pixel != "yuv420p" || s.Field != "progressive" ||
+	if nerr != nil || n < 1 || n > min(int64(3600), 120*rate.N/rate.D) || s.SAR != "1:1" || s.Pixel != "yuv420p" || s.Field != "progressive" ||
 		!unknown(s.Range) || !unknown(s.Matrix) || !unknown(s.Primary) || !unknown(s.Gamma) || len(s.Side) != 0 {
-		return 0, fmt.Errorf("expected untagged progressive square-pixel SDR video no longer than two minutes")
+		return 0, fmt.Errorf("expected untagged progressive square-pixel SDR video no longer than two minutes or 3600 pictures")
 	}
 	if _, err := media.ProbeReviewVideoSource(ctx, name, media.ReviewProfile{Width: raster.Width, Height: raster.Height, Rate: rate, Frames: n}); err != nil {
 		return 0, err
