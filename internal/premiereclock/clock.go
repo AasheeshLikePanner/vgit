@@ -32,3 +32,12 @@ func Supported(rate tl.Rat) bool {
 	}
 	return false
 }
+
+// MaxSourceFrames bounds each full source before trimming: no more than two
+// minutes or 3,600 pictures, whichever is smaller. Unknown clocks fail closed.
+func MaxSourceFrames(rate tl.Rat) int64 {
+	if !Supported(rate) {
+		return 0
+	}
+	return min(int64(3600), 120*rate.N/rate.D)
+}

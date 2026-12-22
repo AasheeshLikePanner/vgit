@@ -42,3 +42,56 @@ track Balance fixtures are eligible. Animated targets, ambiguous references,
 and unknown layouts are not generic edit targets. For a whole project backup,
 use [snapshot/restore](premiere-project-snapshot.md). For supported timeline
 interchange, see [Premiere XML](premiere-xml-quickstart.md).
+
+### Transfer a static Tint color between two independently saved fixtures
+
+The separate `scripts/premiere-tint-transfer-scratch.py` experiment requires both
+[Pouf/py-premiere fixtures at the pinned revision](https://github.com/Pouf/py-premiere/tree/fa267d0e381dd6394f7030e5b813871afbcd2a91/samples/models/minimal):
+`61_tint.prproj` and `61b_tint_color.prproj`. It is not listed by the
+single-input finder and does not accept arbitrary projects, colors or color-space assumptions.
+
+In both files, Seq B, first video track, clip 94 owns chain 109 and Tint effect
+137. Its three parameters are Map Black To (161), Map White To (162), and
+Amount to Tint (163). Only 161 differs between the two saved effect graphs.
+The native files also differ in unrelated project settings and change
+counters; those differences are **not copied**. The source's decompressed XML
+must stay byte-exact everywhere outside the single saved color token.
+
+From the source checkout, with the following files in the working directory:
+
+```sh
+python3 scripts/premiere-tint-transfer-scratch.py edit 61_tint.prproj \
+  --reference 61b_tint_color.prproj --scratch VGit-scratch-tint.prproj \
+  --reviewed-sha256 4283904938c2cf7a6cf3389b28c8be742926a784989eac993e118eabaf4c7d73 --expect 0
+```
+
+Repeat with `verify` in place of `edit` for read-only verification. To undo on
+a new disposable file using the other original, the reviewed digest is
+`b7002031dc1da28be5bee434ca2c73c72f5e508599a3928bdfaca1374c613b9a`
+and its saved token is `18374966857418407936`. The experiment deliberately
+does not interpret that literal as an RGB value. Matching a known saved state
+does not establish that Premiere reopens the new file or that its exported
+pictures match.
+
+### Transfer the observed clip time-interpolation setting
+
+`scripts/premiere-interpolation-pair.py` accepts only the independently saved
+`41_interp_blending.prproj` and `42_interp_sampling.prproj` files from the
+[pinned upstream corpus](https://github.com/Pouf/py-premiere/tree/fa267d0e381dd6394f7030e5b813871afbcd2a91/samples/models/minimal).
+In Seq B, video track 0, clip item 94 → subclip 110 → video clip 137, sample 41
+stores a 51-byte line for `TimeInterpolationType`; sample 42 omits the element.
+The experiment copies only the observed presence/absence. The entire output
+XML must match the donor except for the source's own sequence revision
+counter. Source and donor remain unchanged. No general mode enumeration,
+optical-flow transfer, rendered interpolation, or Premiere reopening is claimed.
+
+```sh
+python3 scripts/premiere-interpolation-pair.py edit 41_interp_blending.prproj \
+  --reference 42_interp_sampling.prproj --scratch VGit-scratch-sampling.prproj \
+  --reviewed-sha256 56c11e19c31384e5ad681ef011646186fb7a1be961882d299d2e4d20739d9c1c --expect blending
+```
+
+Replace `edit` with `verify` for read-only verification. In the other direction,
+use the sampling file as source, its SHA-256
+`df8e129f4da4b9a08a8f2996cbba4077b28b45d8c77aeed908d5e80dc73e077a`,
+and `--expect sampling`.

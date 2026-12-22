@@ -31,3 +31,17 @@ func TestExactCommonClocks(t *testing.T) {
 		}
 	}
 }
+
+func TestSourceAdmissionLimits(t *testing.T) {
+	for _, tc := range []struct {
+		rate tl.Rat
+		want int64
+	}{
+		{tl.I(24), 2880}, {tl.R(24000, 1001), 2877}, {tl.I(25), 3000},
+		{tl.I(30), 3600}, {tl.R(30000, 1001), 3596}, {tl.I(50), 3600}, {tl.I(60), 3600}, {tl.R(60000, 1001), 3600}, {tl.Rat{}, 0},
+	} {
+		if got := MaxSourceFrames(tc.rate); got != tc.want {
+			t.Fatalf("%+v: got %d; want %d", tc.rate, got, tc.want)
+		}
+	}
+}

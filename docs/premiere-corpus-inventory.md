@@ -24,6 +24,7 @@ One project counts once per row. Rows overlap. We read saved object records anyw
 | Caption track items | 4 | 0 |
 | Audio filter match names | 2 | 0 |
 | Audio transition track items | 1 | 0 |
+| Explicit static audio track fader Mute, traced to a sequence | 1 | 1 |
 | Time remap or non-unit playback speed | 2 | 1 |
 | Adjustment layer flagged true | 1 | 1 |
 | Lumetri effect match name | 1 | 1 |
@@ -49,3 +50,36 @@ python3 scripts/inventory-premiere-corpus.py --vgit /tmp/vgit-corpus-bin \
 ~~~
 
 The script is offline: it checks each saved file against its pinned size and SHA-256 **before** parsing, records object tags and effect names, and refuses an existing report path. It includes no embedded source-media paths or private project contents in the report. GNU/Linux with a temp directory that supports hard links was used for the recorded run; no Adobe install or encoder is used by this inventory.
+
+### Which track is actually muted?
+
+A track-level audio mute need not appear as an `IsMuted` field. The inventory
+now resolves sequence → audio track group → track → component chain → audio
+fader → Mute parameter, requiring a matching true start sentinel and current
+value. It reports only the two characterized static shapes; no row does not
+mean that a track is audible. A clip filter or a video-track toggle is not
+an audio-track fader.
+
+In fixture 17, Seq A / Audio 1 contains one placement and fader 126 owns mute
+parameter 153. The producer’s separate Premiere scripting API dump says that
+this audio track alone is muted. Fixture 13 is a useful opposite control:
+its API dump identifies the first *video* track as muted, but no audio tracks.
+
+The creator’s mask lesson has a different saved parameter version, but the
+same mixer ownership: A1 fader 156 → mute 332, with one camera placement at
+frames [299,387) at 30000/1001. The corresponding source trim has 125,994
+nonzero samples among 129,489 complete 44.1 kHz mono PCM samples; its peak
+is 476 in signed-16 units. In the interior of the same window in the
+published Premiere export, all 281,880 stereo float samples are exactly
+zero. This confirms a recorded mute and a matching silent interval against
+an actually non-silent input. It does not establish what an otherwise
+identical unmuted Adobe render would sound like, or verify a general mixer,
+native edit, or full-project render.
+
+Reproduce using real files from the two pinned repositories above:
+
+```sh
+python3 scripts/test-premiere-track-fader-mute.py \
+  /path/to/py-premiere/samples/models/minimal /path/to/py-premiere/samples/models/minimal \
+  "/path/to/遮罩練習/遮罩練習01.prproj" "/path/to/遮罩練習/IMG_8445.MOV" "/path/to/遮罩練習/遮罩.mp4"
+```

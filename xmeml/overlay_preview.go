@@ -14,6 +14,16 @@ import (
 	"strings"
 )
 
+// Admission uses the same bound as media decoding, but only for files actually
+// used by this review (not disabled clip references).
+func (s OverlayPreviewSource) checkPictureBudget(rate tl.Rat) error {
+	limit := premiereclock.MaxSourceFrames(rate)
+	if s.FileFrames < 1 || s.FileFrames > limit {
+		return fmt.Errorf("source declares %d frames; maximum at %s fps is %d", s.FileFrames, rate, limit)
+	}
+	return nil
+}
+
 // OverlayPreviewPlan describes a bounded picture-only reconstruction. It is
 // not an editable import or a claim that arbitrary Premiere effects round-trip.
 type OverlayPreviewPlan struct {
@@ -408,6 +418,9 @@ func PlanOverlayPreview(data []byte, start, end int64) (OverlayPreviewPlan, erro
 			src, ok := previewSource(defs, n, ts, te, lo, hi, width, height)
 			if !ok {
 				return bad("invalid local source or non-unit timing")
+			}
+			if err := src.checkPictureBudget(rate); err != nil {
+				return bad(err.Error())
 			}
 			switch ti {
 			case 0:

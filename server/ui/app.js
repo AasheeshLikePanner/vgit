@@ -793,7 +793,7 @@ async function pickCommit(h, frame, pinned = false) {
   if (!pinned || state.mergePreview?.Commit !== h) state.mergePreview = null;
   const merge = state.mergePreview;
   comparison++;
-  video.pause();
+  setShuttle(0); // pause also stops a reverse jog, which runs on a timer
   const current = () => request === versionRequest && state.branch === branch && state.mergePreview === merge;
   let c, tlj, diff;
   try {
@@ -808,6 +808,8 @@ async function pickCommit(h, frame, pinned = false) {
     return; // A newer selection owns error reporting too.
   }
   if (!current()) return;
+  // The user can jog the old view again while this metadata request is pending.
+  if (shuttle) setShuttle(0);
   // Until metadata is ready the old timeline, strip and action target are still visible.
   state.commit = h;
   state.pinned = pinned;
@@ -994,7 +996,7 @@ let comparison = 0;
 async function playChange(diff, r) {
   const run = ++comparison;
   const own = state.reviewTimeline, returnAt = player.commit === own.commit ? video.currentTime : 0;
-  video.pause();
+  setShuttle(0);
   const pad = 1.5, cap = 8; // a long clip plays its first 8 s, not all of it
   try {
     for (const [revision, span, label] of [[diff.a, r.before, "BEFORE"], [diff.b, r.after, "AFTER"]]) {

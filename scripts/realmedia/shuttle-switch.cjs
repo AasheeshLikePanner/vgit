@@ -1,0 +1,139 @@
+// Exercise the real UI's J/K shuttle, player, fetches, and history navigation.
+// DOM/video/MSE are a Node shell. SourceBuffer checks real prepared MP4 bytes;
+// this does not test a browser's decoder or paint.
+const assert = require("node:assert/strict");
+const { createHash } = require("node:crypto");
+const fs = require("node:fs");
+const http = require("node:http");
+const path = require("node:path");
+const vm = require("node:vm");
+const { spawn } = require("node:child_process");
+const hash = data => createHash("sha256").update(data).digest("hex");
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+async function until(f, message) {
+  for (let i = 0; i < 400; i++) { if (await f()) return; await sleep(25); }
+  throw Error(message);
+}
+async function main() {
+  const [bin, repo, a, b] = process.argv.slice(2);
+  assert(bin && repo && [a,b].every(h => /^[a-f0-9]{64}$/.test(h)) && a !== b,
+    "usage: node shuttle-switch.cjs /path/vgit /path/project currentTip otherRevision");
+  const probe = http.createServer();
+  await new Promise(r => probe.listen(0,"127.0.0.1",r));
+  const port = probe.address().port;
+  await new Promise(r => probe.close(r));
+  const base = "http://127.0.0.1:"+port;
+  const child = spawn(path.resolve(bin),["serve","-addr","127.0.0.1:"+port],{cwd:repo,stdio:"ignore"});
+  const timers = new Set();
+  try {
+    await until(async () => {try { return (await fetch(base+"/api/status")).ok; } catch {return false;}}, "server unavailable");
+    const expected = {};
+    for (const h of [a,b]) {
+      const p = await (await fetch(base+"/api/play/"+h+"/pieces.json")).json();
+      assert(p.pieces[0].end >= 1.6,"fixture needs a long first segment");
+      expected[h] = hash(fs.readFileSync(path.resolve(repo,".vgit","cache",p.pieces[0].hash+".mp4")));
+    }
+    assert.notEqual(expected[a], expected[b],"choose two revisions with different first-segment media");
+    class Node extends EventTarget {
+      children=[]; dataset={}; style={}; hidden=true; paused=true; currentTime=0; readyState=0;
+      classList={toggle(){}, add(){}, remove(){}};
+      setAttribute(){} append(){} replaceChildren(){} observe(){} removeAttribute(){}
+      pause(){this.paused=true;} play(){this.paused=false;return Promise.resolve();}
+    }
+    class SourceBuffer extends EventTarget {
+      constructor() { super(); this.hashes=[]; }
+      appendBuffer(bytes){this.hashes.push(hash(Buffer.from(bytes))); queueMicrotask(()=>this.dispatchEvent(new Event("updateend")));}
+    }
+    class MediaSource extends EventTarget {
+      readyState="open";
+      addSourceBuffer(){return new SourceBuffer();}
+      endOfStream(){this.readyState="ended";}
+    }
+    class LocalURL extends URL {
+      static createObjectURL(obj){
+        if (!(obj instanceof MediaSource)) return URL.createObjectURL(obj);
+        queueMicrotask(()=>obj.dispatchEvent(new Event("sourceopen")));
+        return "blob:test-ms";
+      }
+      static revokeObjectURL(id){if (id!=="blob:test-ms") URL.revokeObjectURL(id);}
+    }
+    const nodes = new Map(), doc = new Node();
+    doc.body = new Node(); doc.createElement=()=>new Node(); doc.querySelector = key => {
+      if (!nodes.has(key)) nodes.set(key,new Node());
+      return nodes.get(key);
+    };
+    let metadataGate;
+    const scope = vm.createContext({document:doc, Event, MediaSource, URL:LocalURL, Image:Node,
+      HTMLMediaElement:{HAVE_CURRENT_DATA:2}, URLSearchParams, ResizeObserver:Node,
+      requestAnimationFrame:()=>1, AbortSignal, AbortController, setTimeout, clearTimeout,
+      setInterval:(fn,ms)=>{const t=setInterval(fn,ms);timers.add(t);return t;}, clearInterval,
+      location:new URL(base),fetch:async(u,o)=>{
+        const response=await fetch(new URL(u,base),o);
+        if (metadataGate && u==="/api/timeline?rev="+metadataGate.revision) {
+          const gate=metadataGate; metadataGate=null;
+          gate.held=true;
+          await gate.released;
+        }
+        return response;
+      }});
+    const run = code => vm.runInContext(code,scope);
+    run(await (await fetch(base+"/app.js")).text());
+    const at = () => run("video.currentTime");
+    const ready = h => run("player.commit")===h && run("player.sb?.hashes[0]")===expected[h];
+    await until(()=>ready(a),"initial UI version never consumed the exact prepared MP4");
+    // Use production's document listener, with a non-input target.
+    doc.closest=()=>null;
+    const key = k => {const e=new Event("keydown");Object.defineProperty(e,"key",{value:k});doc.dispatchEvent(e);};
+    run("player.seek(1.5)"); key("j");
+    await until(()=>at()<1.46,"J never began shuttling");
+    await run("pickCommit("+JSON.stringify(b)+",36,true)");
+    await until(()=>ready(b),"new revision did not consume exact prepared MP4");
+    const expectedTime = 36/run("state.rate");
+    await sleep(400);
+    const result = {changedRevision:run("state.commit")===b,paused:run("video.paused"),
+      requested:expectedTime,afterPause:at(),shuttle:run("shuttle"),bothPreparedSegmentsExact:true};
+    console.log(JSON.stringify(result));
+    if (process.env.VGIT_SHUTTLE_COMPARE_ONLY !== "1") {
+      assert(Math.abs(at()-expectedTime)<1e-6,"old reverse shuttle moved playhead on the new paused revision");
+      assert.equal(run("shuttle"),0);
+    }
+    key("j"); await until(()=>at()<expectedTime-0.04,"new deliberate J press ignored");
+    key("k"); const stopped = at(); await sleep(220);
+    assert.equal(at(),stopped,"K failed to stop new shuttle");
+    console.log(JSON.stringify({newVersionAcceptsFreshShuttle:true,kStopsIt:true}));
+    // Ask the server for the real edit, and run the actual before/after flow.
+    // Synthetic video timeupdate events stand in only for the decoder clock.
+    const diff = await (await fetch(base+"/api/diff?a="+a+"&b="+b)).json();
+    const region = diff.regions.find(r => r.before && r.after);
+    assert(region,"fixture must contain a changed span in both versions");
+    run("player.seek(1.5)"); key("j");
+    await until(()=>at()<1.46,"reverse before comparison never began");
+    const compare = run("playChange("+JSON.stringify(diff)+","+JSON.stringify(region)+")");
+    await until(()=>ready(a) && !run("video.paused"),"before side never played");
+    assert.equal(run("shuttle"),0,"old J is still running during before playback");
+    const advance = () => run("video.currentTime = player.duration; video.dispatchEvent(new Event('timeupdate'))");
+    advance();
+    await until(()=>ready(b) && !run("video.paused"),"after side never played");
+    advance();
+    await compare;
+    assert.equal(run("state.tl.commit"),b);
+    console.log(JSON.stringify({realChangeBeforeAfterExact:true,oldJogStoppedForCompare:true}));
+    // A slow transition still belongs to the currently displayed timeline.
+    // A new J before the metadata arrives must not move the next revision.
+    const gate = metadataGate = { revision:a };
+    gate.released = new Promise(r => {gate.release=r;});
+    const switching = run("pickCommit("+JSON.stringify(a)+",36,true)");
+    await until(()=>gate.held,"new timeline metadata was not held");
+    run("player.seek(1.5)"); key("j");
+    await until(()=>at()<1.46,"old visible revision did not accept J");
+    gate.release(); await switching;
+    await until(()=>ready(a),"new A revision did not receive its prepared media");
+    await sleep(250);
+    assert.equal(at(),expectedTime,"J issued during metadata load bled into new A");
+    console.log(JSON.stringify({jDuringMetadataLoadStayedWithOldView:true}));
+  } finally {
+    for (const t of timers) clearInterval(t);
+    child.kill("SIGINT");
+  }
+}
+main().catch(e=>{console.error(e.message);process.exitCode=1;});

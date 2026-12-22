@@ -236,8 +236,12 @@ func PlanSequenceReview(data []byte) (SequenceReview, error) {
 			}
 			return ok
 		}
-		if _, ok := previewSource(defs, n, l, h, l, h, overlay.Width, overlay.Height); !ok {
+		src, ok := previewSource(defs, n, l, h, l, h, overlay.Width, overlay.Height)
+		if !ok {
 			return fail("invalid source or timing")
+		}
+		if err := src.checkPictureBudget(overlay.Rate); err != nil {
+			return fail(err.Error())
 		}
 		if !appendSource(l, min(h, ulo)) {
 			return fail("invalid source range")

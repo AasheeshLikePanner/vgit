@@ -167,7 +167,7 @@ func overlayInputFrames(ctx context.Context, name string, raster PreviewRaster, 
 	// This first preview supports the untagged SDR profile of the verified
 	// producer samples. Explicit alternate profiles need independent evidence.
 	unknown := func(k string) bool { return k == "" || k == "unknown" }
-	if nerr != nil || n < 1 || n > min(int64(3600), 120*rate.N/rate.D) || s.SAR != "1:1" || s.Pixel != "yuv420p" || s.Field != "progressive" ||
+	if nerr != nil || n < 1 || n > premiereclock.MaxSourceFrames(rate) || s.SAR != "1:1" || s.Pixel != "yuv420p" || s.Field != "progressive" ||
 		!unknown(s.Range) || !unknown(s.Matrix) || !unknown(s.Primary) || !unknown(s.Gamma) || len(s.Side) != 0 {
 		return 0, fmt.Errorf("expected untagged progressive square-pixel SDR video no longer than two minutes or 3600 pictures")
 	}

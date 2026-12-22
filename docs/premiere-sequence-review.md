@@ -27,7 +27,7 @@ It accepts only this combination:
   those outside the Overlay interval**.
 
 Supply the correct local media directory. The XML names do not contain content
-digests. Each source is capped at two minutes and 3,600 frames. The decoded length of every used file must match the XML file duration,
+digests. Each used source is capped at two minutes and 3,600 frames, whichever is smaller. An XML declaration over that limit is refused before opening media; a declaration within the limit is still checked against the actual file. The decoded length of every used file must match the XML file duration,
 not just cover the trim. A wrong same-name source with the same length and
 supported format can still render a wrong picture. The command rejects ambiguous filenames, snapshots used inputs into
 private staging, checks source timing, verifies all result frame timestamps
