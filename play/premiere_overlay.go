@@ -171,7 +171,7 @@ func overlayInputFrames(ctx context.Context, name string, raster PreviewRaster, 
 		!unknown(s.Range) || !unknown(s.Matrix) || !unknown(s.Primary) || !unknown(s.Gamma) || len(s.Side) != 0 {
 		return 0, fmt.Errorf("expected untagged progressive square-pixel SDR video no longer than two minutes or 3600 pictures")
 	}
-	if _, err := media.ProbeReviewVideoSource(ctx, name, media.ReviewProfile{Width: raster.Width, Height: raster.Height, Rate: rate, Frames: n}); err != nil {
+	if _, err := media.ProbeUntaggedPreviewSource(ctx, name, media.ReviewProfile{Width: raster.Width, Height: raster.Height, Rate: rate, Frames: n}); err != nil {
 		return 0, err
 	}
 	return n, nil

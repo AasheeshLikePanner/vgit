@@ -6,6 +6,8 @@ The disposable-copy experiment accepts only the pinned original Audio lesson fil
 
 The [Color Match and Curves](https://www.adobe.com/learn/premiere-pro/web/color-match-and-curves) lesson independently retains the same A2 track UID, parameter label, raw current value and sentinel; the processor and parameter are renumbered 427 and 480. This second save corroborates the structural interpretation, not the amplitude law or validity after reopening. It is deliberately refused as an edit source.
 
+These Python scripts are not in the CLI ZIP. Use the [VGit source checkout](https://github.com/AasheeshLikePanner/vgit) at the commit in your `BUILDINFO.json`.
+
 From the repo root, with the two original lesson projects available locally:
 
 ```sh

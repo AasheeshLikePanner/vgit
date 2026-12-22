@@ -125,6 +125,8 @@ def main():
             "premiere-sequence-review.md": (ROOT / "docs" / "premiere-sequence-review.md").read_bytes(),
             "premiere-static-overlay.md": (ROOT / "docs" / "premiere-static-overlay.md").read_bytes(),
             "premiere-project-snapshot.md": (ROOT / "docs" / "premiere-project-snapshot.md").read_bytes(),
+            "premiere-native-mono-level-experiment.md": (ROOT / "docs" / "premiere-native-mono-level-experiment.md").read_bytes(),
+            "premiere-track-balance-experiment.md": (ROOT / "docs" / "premiere-track-balance-experiment.md").read_bytes(),
             "scripts/premiere-xml-demo.py": (ROOT / "scripts" / "premiere-xml-demo.py").read_bytes(),
             "scripts/compare-premiere-review.py": (ROOT / "scripts" / "compare-premiere-review.py").read_bytes(),
             **go_licenses(hostenv),

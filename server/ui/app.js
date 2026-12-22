@@ -29,6 +29,18 @@ async function api(path, body, signal) {
   return j;
 }
 
+// Only used for timeline and diff reads addressed by full commit hashes.
+// Join overlapping requests in this tab, never retain a response or a failure.
+const pendingVersionReads = new Map();
+function readVersion(path) {
+  const existing = pendingVersionReads.get(path);
+  if (existing) return existing;
+  if (pendingVersionReads.size >= 8) return api(path);
+  const read = api(path).finally(() => pendingVersionReads.delete(path));
+  pendingVersionReads.set(path, read);
+  return read;
+}
+
 const rat = (v) => {
   if (typeof v === "number") return v;
   const [n, d] = String(v ?? 0).split("/");
@@ -820,8 +832,8 @@ async function pickCommit(h, frame, pinned = false) {
     c = state.log.find((x) => x.hash === h) || (await api(`/api/log?rev=${h}&n=1`))[0];
     const baseline = merge?.review.destination || c.parents?.[0];
     [tlj, diff] = await Promise.all([
-      api(`/api/timeline?rev=${h}`),
-      baseline ? api(`/api/diff?a=${baseline}&b=${h}`) : null,
+      readVersion(`/api/timeline?rev=${h}`),
+      baseline ? readVersion(`/api/diff?a=${baseline}&b=${h}`) : null,
     ]);
   } catch (err) {
     if (current()) throw err;
@@ -1029,7 +1041,7 @@ async function playChange(diff, r, row) {
     for (const [revision, span, label] of [[diff.a, r.before, "BEFORE"], [diff.b, r.after, "AFTER"]]) {
       if (!span) continue;
       side = label.toLowerCase();
-      const timeline = revision === own.commit ? own : await api(`/api/timeline?rev=${revision}`);
+      const timeline = revision === own.commit ? own : await readVersion(`/api/timeline?rev=${revision}`);
       if (run !== comparison) return;
       showTimeline(timeline, r.item);
       tag(label);

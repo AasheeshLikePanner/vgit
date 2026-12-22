@@ -6,6 +6,8 @@ Among 81 Pouf saves and seven creator projects, two timeline placements explicit
 
 The independent API dump describes Seq A, Audio 1, tone_440_1s.wav: Internal Volume Mono, mute false, Level 0.34999999403954, not time-varying. The saved clip 99 owns chain 124, filter 151 and Level 172; source and filter are both mono, input and output channel 0. The same stored scalar appears twice at different precision: the start sentinel contains 0.34999999404; the current value is 0.34999999403953552. A dB UI label is not a documented stored-value conversion law.
 
+These Python scripts are not in the CLI ZIP. Use the [VGit source checkout](https://github.com/AasheeshLikePanner/vgit) at the commit in your `BUILDINFO.json`.
+
 The experimental script permits only the digest of the characterized original and five exactly representable raw scalar targets. It changes both numeric strings, preserves every other decompressed XML byte, and never overwrites a file. It is not used by production commands.
 
 ```sh

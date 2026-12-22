@@ -55,7 +55,7 @@ type reviewStream struct {
 // or a rounded nominal frame rate. The supplied path should be a private, local
 // snapshot. Restrict the demuxer to MP4/MOV with no external media references.
 func ProbeReviewRender(ctx context.Context, path string, expected ReviewProfile) (*ReviewProbe, error) {
-	return probeReview(ctx, path, expected, false)
+	return probeReview(ctx, path, expected, reviewArtifact)
 }
 
 // ProbeReviewVideoSource validates only the picture of a local MP4/MOV
@@ -65,10 +65,27 @@ func ProbeReviewVideoSource(ctx context.Context, path string, expected ReviewPro
 	if expected.AudioCh != 0 || expected.AudioHz != 0 {
 		return nil, errors.New("picture source verification cannot request audio")
 	}
-	return probeReview(ctx, path, expected, true)
+	return probeReview(ctx, path, expected, reviewPicture)
 }
 
-func probeReview(ctx context.Context, path string, expected ReviewProfile, pictureOnly bool) (*ReviewProbe, error) {
+// ProbeUntaggedPreviewSource checks the Premiere preview's narrowly supported
+// pixel/color profile on every decoded picture, including midstream changes.
+func ProbeUntaggedPreviewSource(ctx context.Context, path string, expected ReviewProfile) (*ReviewProbe, error) {
+	if expected.AudioCh != 0 || expected.AudioHz != 0 {
+		return nil, errors.New("picture source verification cannot request audio")
+	}
+	return probeReview(ctx, path, expected, reviewUntaggedPicture)
+}
+
+type reviewMode int
+
+const (
+	reviewArtifact reviewMode = iota
+	reviewPicture
+	reviewUntaggedPicture
+)
+
+func probeReview(ctx context.Context, path string, expected ReviewProfile, mode reviewMode) (*ReviewProbe, error) {
 	if expected.Frames < 1 || expected.Rate.N <= 0 || expected.Rate.D <= 0 || expected.Width < 1 || expected.Height < 1 {
 		return nil, errors.New("invalid expected video profile")
 	}
@@ -101,7 +118,7 @@ func probeReview(ctx context.Context, path string, expected ReviewProfile, pictu
 			}
 			video = s
 		case "audio":
-			if pictureOnly {
+			if mode != reviewArtifact {
 				continue
 			}
 			if audio != nil || expected.AudioCh == 0 {
@@ -109,7 +126,7 @@ func probeReview(ctx context.Context, path string, expected ReviewProfile, pictu
 			}
 			audio = s
 		default:
-			if pictureOnly {
+			if mode != reviewArtifact {
 				return nil, fmt.Errorf("unsupported picture source stream type %q", s.Type)
 			}
 		}
@@ -145,7 +162,7 @@ func probeReview(ctx context.Context, path string, expected ReviewProfile, pictu
 		}
 		out.AudioCodec = audio.Codec
 	}
-	counts, err := reviewFrames(ctx, path, expected, video.Index, videoTB, audio, audioTB, pictureOnly)
+	counts, err := reviewFrames(ctx, path, expected, video.Index, videoTB, audio, audioTB, mode)
 	if err != nil {
 		return nil, err
 	}
@@ -187,11 +204,15 @@ type reviewCounts struct {
 	video, audio, audioBlock int64
 }
 
-func reviewFrames(parent context.Context, path string, p ReviewProfile, video int, videoTB tl.Rat, audio *reviewStream, audioTB tl.Rat, pictureOnly bool) (counts reviewCounts, err error) {
+func reviewFrames(parent context.Context, path string, p ReviewProfile, video int, videoTB tl.Rat, audio *reviewStream, audioTB tl.Rat, mode reviewMode) (counts reviewCounts, err error) {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	opts := []string{"-of", "compact=p=1:nk=0", "-show_frames", "-show_entries", "frame=stream_index,best_effort_timestamp,nb_samples"}
-	if pictureOnly {
+	fields := "frame=stream_index,best_effort_timestamp,nb_samples"
+	if mode == reviewUntaggedPicture {
+		fields += ",width,height,pix_fmt,sample_aspect_ratio,interlaced_frame,color_range,color_space,color_primaries,color_transfer"
+	}
+	opts := []string{"-of", "compact=p=1:nk=0", "-show_frames", "-show_entries", fields}
+	if mode != reviewArtifact {
 		opts = append(opts, "-select_streams", "v:0", "-threads", "2")
 	}
 	cmd := reviewFFProbe(ctx, path, opts...)
@@ -221,11 +242,19 @@ func reviewFrames(parent context.Context, path string, p ReviewProfile, video in
 		if !yes {
 			continue
 		}
+		var profileFields uint16
 		stream, stamp, samples := int64(-1), int64(-1), int64(0)
 		for line != "" {
 			part, rest, _ := strings.Cut(line, "|")
 			line = rest
 			key, value, _ := strings.Cut(part, "=")
+			if mode == reviewUntaggedPicture {
+				bit, valid := untaggedPictureField(key, value, p)
+				if !valid {
+					return counts, fmt.Errorf("video frame %d unsupported source profile: %s", counts.video, key)
+				}
+				profileFields |= bit
+			}
 			switch key {
 			case "stream_index":
 				stream = probeInt(value, -1)
@@ -236,6 +265,9 @@ func reviewFrames(parent context.Context, path string, p ReviewProfile, video in
 			}
 		}
 		if stream == int64(video) {
+			if mode == reviewUntaggedPicture && profileFields != (1<<9)-1 {
+				return counts, fmt.Errorf("video frame %d missing source picture profile", counts.video)
+			}
 			expect := tl.I(counts.video).Div(p.Rate)
 			if counts.video >= p.Frames || stamp < 0 || !tl.I(stamp).Mul(videoTB).Eq(expect) {
 				return counts, fmt.Errorf("video frame %d not on the expected %s fps grid (timestamp %d)", counts.video, p.Rate, stamp)
@@ -254,6 +286,33 @@ func reviewFrames(parent context.Context, path string, p ReviewProfile, video in
 	err = scan.Err()
 	drained = err == nil
 	return counts, err
+}
+
+// ffprobe compact output explicitly reports unknown color characteristics.
+// Missing required fields, like unknown field order, are not positive proof.
+func untaggedPictureField(key, value string, p ReviewProfile) (uint16, bool) {
+	switch key {
+	case "width":
+		return 1 << 0, probeInt(value, -1) == int64(p.Width)
+	case "height":
+		return 1 << 1, probeInt(value, -1) == int64(p.Height)
+	case "pix_fmt":
+		return 1 << 2, value == "yuv420p"
+	case "sample_aspect_ratio":
+		return 1 << 3, value == "1:1"
+	case "interlaced_frame":
+		return 1 << 4, value == "0"
+	case "color_range":
+		return 1 << 5, value == "unknown"
+	case "color_space":
+		return 1 << 6, value == "unknown"
+	case "color_primaries":
+		return 1 << 7, value == "unknown"
+	case "color_transfer":
+		return 1 << 8, value == "unknown"
+	default:
+		return 0, true
+	}
 }
 
 func probeInt(s string, fallback int64) int64 {

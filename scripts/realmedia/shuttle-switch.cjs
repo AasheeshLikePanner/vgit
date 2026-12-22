@@ -77,13 +77,16 @@ async function main() {
       if (!nodes.has(key)) nodes.set(key,new Node());
       return nodes.get(key);
     };
-    let metadataGate;
+    let metadataGate, audit;
     const scope = vm.createContext({document:doc, Event, CustomEvent, MediaSource, URL:LocalURL, Image:Node,
       HTMLMediaElement:{HAVE_CURRENT_DATA:2}, URLSearchParams, ResizeObserver:Node,
       requestAnimationFrame:()=>1, AbortSignal, AbortController, setTimeout, clearTimeout,
       setInterval:(fn,ms)=>{const t=setInterval(fn,ms);timers.add(t);return t;}, clearInterval,
       location:new URL(base),fetch:async(u,o)=>{
+        const window = audit;
+        if (window) window.paths.push(u);
         const response=await fetch(new URL(u,failPath && u.startsWith(failPath) ? failURL : base),o);
+        if (window?.delay && /^\/api\/(timeline|diff)\?/.test(u)) await sleep(window.delay);
         if (metadataGate && (metadataGate.prefix ? u.startsWith(metadataGate.prefix) :
             u===(metadataGate.path || "/api/timeline?rev="+metadataGate.revision))) {
           const gate=metadataGate; metadataGate=null;
@@ -97,6 +100,60 @@ async function main() {
     const at = () => run("video.currentTime");
     const ready = h => run("player.commit")===h && run("player.sb?.hashes[0]")===expected[h];
     await until(()=>ready(a),"initial UI version never consumed the exact prepared MP4");
+    // Optional QA: one viewer alternates two actual versions, then scrubs frame
+    // 30. Only the metadata response delivery is held, not the media or decoding.
+    if (process.env.VGIT_AUDIT_SWITCHES) {
+      const delay=Number(process.env.VGIT_AUDIT_SWITCHES);
+      audit={paths:[],delay};
+      const calls=[];
+      for (const rev of [a,b,a,b]) {
+        calls.push(run("pickCommit("+JSON.stringify(rev)+",0,true)"));
+        if (calls.length!==4) await sleep(110);
+      }
+      const lastClick=performance.now();
+      await Promise.all(calls);await until(()=>ready(b),"final selection did not load B");
+      const lastClickToReadyMs=+(performance.now()-lastClick).toFixed(1);
+      const chosen=30.25/run("state.rate");
+      for (const t of [0.2,0.5,chosen,chosen]) {
+        const e=new Event("pointermove");
+        Object.defineProperty(e,"clientX",{value:t*1000/run("state.tl.duration")});
+        doc.querySelector("#strip").dispatchEvent(e);
+      }
+      const target="/api/frame/"+b+"?t="+(30.5/run("state.rate")).toFixed(6);
+      const overlay=doc.querySelector("#scrub");
+      await until(()=>!overlay.hidden && overlay.dataset.frame?.startsWith(target),"latest scrub unavailable");
+      const actual=hash(Buffer.from(await (await fetch(overlay.src)).arrayBuffer()));
+      const expectedFrame=hash(execFileSync("ffmpeg",["-hide_banner","-loglevel","error","-i",firstSegment[b],
+        "-an","-vf","select=eq(n\\,30)","-frames:v","1","-q:v","4","-f","mjpeg","-"]));
+      assert.equal(actual,expectedFrame);
+      const metadata=audit.paths.filter(u=>/^\/api\/(timeline|diff)\?/.test(u));
+      console.log(JSON.stringify({metadataDelayMs:delay,lastClickToReadyMs,timeline:metadata.filter(u=>u.startsWith("/api/timeline")).length,
+        diff:metadata.filter(u=>u.startsWith("/api/diff")).length,uniqueMetadata:new Set(metadata).size,
+        frameRequests:audit.paths.filter(u=>u.startsWith("/api/frame/")).length,
+        finalRevisionAndFrameExact:true}));
+      if (process.env.VGIT_EXPECT_COALESCED && delay>=450)
+        assert.equal(metadata.length,new Set(metadata).size,"duplicated overlapping immutable-version requests");
+      if (delay>=450) {
+        doc.querySelector("#strip").dispatchEvent(new Event("pointerleave"));
+        const diff=await (await fetch(base+"/api/diff?a="+a+"&b="+b)).json();
+        const region=diff.regions.find(r=>r.before&&r.after);
+        const path="/api/timeline?rev="+a;
+        audit.paths=[];
+        const presses=[];
+        for (let i=0;i<3;i++) {
+          presses.push(run("playChange("+JSON.stringify(diff)+","+JSON.stringify(region)+")"));
+          if(i<2) await sleep(110);
+        }
+        await until(()=>ready(a) && !run("video.paused"),"last audition before was not exact");
+        const tick=()=>run("video.currentTime=player.duration;video.dispatchEvent(new Event('timeupdate'))");
+        tick();await until(()=>ready(b) && !run("video.paused"),"last audition after was not exact");
+        tick();await Promise.all(presses);
+        const timelineReads=audit.paths.filter(u=>u===path).length;
+        console.log(JSON.stringify({auditionPresses:3,beforeTimelineReads:timelineReads,bothSidesExact:true}));
+        if (process.env.VGIT_EXPECT_COALESCED) assert.equal(timelineReads,1);
+      }
+      return;
+    }
     // Use production's document listener, with a non-input target.
     doc.closest=()=>null;
     const key = k => {const e=new Event("keydown");Object.defineProperty(e,"key",{value:k});doc.dispatchEvent(e);};
