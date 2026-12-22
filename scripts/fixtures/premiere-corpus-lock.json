@@ -1,0 +1,366 @@
+{
+  "fixtures": {
+    "repo": "Pouf/py-premiere",
+    "rev": "fa267d0e381dd6394f7030e5b813871afbcd2a91",
+    "files": {
+      "samples/models/minimal/01_empty.prproj": {
+        "sha256": "d2ab4e1e13d54e1cb56d9b6a5ef2d937f42acffc724f129442d83dc09ca87cba",
+        "size": 5076
+      },
+      "samples/models/minimal/02_bins.prproj": {
+        "sha256": "e3706a99252fd16ba5e733da8a481392f28121b73387aec409934473ae4c69a6",
+        "size": 5302
+      },
+      "samples/models/minimal/03_one_clip.prproj": {
+        "sha256": "3a2127044235bfb348d53d005c9cb98d112055d1a5b30bd590fae5859181bc16",
+        "size": 6494
+      },
+      "samples/models/minimal/04_sequence.prproj": {
+        "sha256": "80d673ebdc9f42b7f388f28e3364a1573b4e4e1ecf2ec9fd04b14f03d32f0912",
+        "size": 10422
+      },
+      "samples/models/minimal/05_features.prproj": {
+        "sha256": "972b768b9f591310e48ed34c985734997ab21c73796a03d1983c12213aed5c13",
+        "size": 11435
+      },
+      "samples/models/minimal/06_api.prproj": {
+        "sha256": "0fa81e713c2403620bce7e9f647604817db55bf3e9b02a751269e34370fd43f2",
+        "size": 14269
+      },
+      "samples/models/minimal/07_transitions.prproj": {
+        "sha256": "b52c419dfaa1d8823ef2a8c82165ea8d99c54ff544ad8edbc28e45e4777ef790",
+        "size": 14516
+      },
+      "samples/models/minimal/08_marker_colors.prproj": {
+        "sha256": "87d667170addc41d14782ea73f5c3daf99a0a2f0aa57712c052289c71be34de5",
+        "size": 14526
+      },
+      "samples/models/minimal/09_keyframes.prproj": {
+        "sha256": "2f344e42fbdddf0ebc495488c84de02c926926ba968b583a1c5af2f0d15d755f",
+        "size": 14786
+      },
+      "samples/models/minimal/10_audio_volume.prproj": {
+        "sha256": "2ff3d1f23c7f0ff9e209d8fb92f120db8cd4781491ebc5a5a40e03ba9be689a4",
+        "size": 14610
+      },
+      "samples/models/minimal/11_labels.prproj": {
+        "sha256": "10cdefede43222ae7490098782be903b7f78449c0bdae6519bd38b87ce9834fb",
+        "size": 14361
+      },
+      "samples/models/minimal/12_disabled.prproj": {
+        "sha256": "b77132dac23ccdedfe1645a12d9d3565165789598302fd7cc3ec916689a4fe69",
+        "size": 14371
+      },
+      "samples/models/minimal/13_track_mute.prproj": {
+        "sha256": "11583c16c55a475d180b9e1e932a15b2f12b13d3a5c7dbfd4ca9197f80a20b1f",
+        "size": 14384
+      },
+      "samples/models/minimal/14_item_markers.prproj": {
+        "sha256": "38a681083371a6a71d309d793570b8a28aba23d4cdb4a5fde863ee019b006f05",
+        "size": 14459
+      },
+      "samples/models/minimal/15_footage_interp.prproj": {
+        "sha256": "26c8e5a0ab1ba83037a9819cbe86431f7bb0fad845cde0e176df32ce5202755b",
+        "size": 7068
+      },
+      "samples/models/minimal/16_offline.prproj": {
+        "sha256": "a76ef05dc8f13047bf7814755f1b65700edec1fd78d047a9d712c470d40d30c7",
+        "size": 14374
+      },
+      "samples/models/minimal/17_audio_mute.prproj": {
+        "sha256": "c39ce082bb3e1df1140521dbc5f1d55d9ea357f78af9db20cd0ec0cd20944544",
+        "size": 14338
+      },
+      "samples/models/minimal/18_proxy.prproj": {
+        "sha256": "e0c831d7cbf7fb65b3dbf1c85160995d27622bbbc8f0f2b28ff01db080e67d79",
+        "size": 6778
+      },
+      "samples/models/minimal/19_timecode.prproj": {
+        "sha256": "6ada16296bdfea42db4c0ea9e04a81b8ef7e516ff033d49b1f84d2f5bbffbc17",
+        "size": 6566
+      },
+      "samples/models/minimal/20_track_lock.prproj": {
+        "sha256": "9769724cd95c894db506490abf9ce40db3321b980184071d2a46053d2f13f08c",
+        "size": 14387
+      },
+      "samples/models/minimal/21_audio_track_lock.prproj": {
+        "sha256": "663a9cbea891bad8726a299a905e3437babccb3a4f91c5d26b352aeadb8da774",
+        "size": 14575
+      },
+      "samples/models/minimal/22_adjustment_layer.prproj": {
+        "sha256": "5dc4ee46bd8e2eed298a450448d200558f744cfb1113400ce9fe847f068c418a",
+        "size": 15037
+      },
+      "samples/models/minimal/23_merged_clip.prproj": {
+        "sha256": "e5d4d30bcc81afe99fa5834af95412f8f241959759e6ba40700ab52336fe3913",
+        "size": 18520
+      },
+      "samples/models/minimal/24_multicam.prproj": {
+        "sha256": "85e49f81b2bc497a7697e2a8d8da396997bb8d5c5ecc61ef17f2e7dedfaf6a66",
+        "size": 18164
+      },
+      "samples/models/minimal/25_time_remap.prproj": {
+        "sha256": "b2affd8d0ab538c781a957c22a7c9728c221554445d38ce4cdc842ffbe2a8a16",
+        "size": 14650
+      },
+      "samples/models/minimal/26_effect_mask.prproj": {
+        "sha256": "2882c0e3012e291848ac95c59ca55b932f34d32f90c7deb4a911e2c0cc3b7ba6",
+        "size": 17181
+      },
+      "samples/models/minimal/27_transition_tail.prproj": {
+        "sha256": "a3d8a88e2514026f956059779aefcc8da6313bb7d4f56582478fc4827c150f8c",
+        "size": 14541
+      },
+      "samples/models/minimal/28_subclip.prproj": {
+        "sha256": "b7d5a26a95a3d9ac6509d5cfa19eb8e6e93a68d7cf37d501797920390fef0dc8",
+        "size": 15390
+      },
+      "samples/models/minimal/29_captions.prproj": {
+        "sha256": "a0271b94bf5cbd2525b78efb01107f6b78e42ed2f7fd55bd10a991a13cf61d12",
+        "size": 17780
+      },
+      "samples/models/minimal/30_transition_cut.prproj": {
+        "sha256": "1a6bab0051ae4b846cece0d249ec849ec840fd28f96187cb681df8309a2a9b18",
+        "size": 14675
+      },
+      "samples/models/minimal/31_audio_crossfade.prproj": {
+        "sha256": "8e68dd94f889976f9f6603042aaff76e31ac4c4d8ce9986b1d9cb8baeba3579c",
+        "size": 14487
+      },
+      "samples/models/minimal/32_sync_lock.prproj": {
+        "sha256": "1f1a688b41d57163b1ff28e72596d3c92a361ff10c5a26f64f7c7f0d0ca50f46",
+        "size": 14364
+      },
+      "samples/models/minimal/34_generators.prproj": {
+        "sha256": "93f059389d3e3f20ed56bf88e9b58df70510ba91ec9ae10ad8edd80cec5a5659",
+        "size": 16742
+      },
+      "samples/models/minimal/35_razor.prproj": {
+        "sha256": "61ebd1630caad319d498b638e272238ef645789b58c1480f4b1fd0a7408e54a3",
+        "size": 14827
+      },
+      "samples/models/minimal/36_add_tracks.prproj": {
+        "sha256": "aeedcc526829ac34a1a463aaa9d08b7aa77c3bf366ce223a6ffd5633705b6a3c",
+        "size": 15052
+      },
+      "samples/models/minimal/37_retime.prproj": {
+        "sha256": "39c9dfca7b850ff6291e4daabb8a82ad97461baacfba804105054b9dd1279097",
+        "size": 14613
+      },
+      "samples/models/minimal/39_transition_wipe.prproj": {
+        "sha256": "474bb12c9dcf6b00d0b8cd6f784462367722b6c07c8c4b5f568060b79bea04e0",
+        "size": 14557
+      },
+      "samples/models/minimal/40_frame_blend.prproj": {
+        "sha256": "cf5741f4fa43b3230e6bbe653c5e7f13b083f645d4b3fdc2a43dca81f7dfca1c",
+        "size": 14549
+      },
+      "samples/models/minimal/41_interp_blending.prproj": {
+        "sha256": "56c11e19c31384e5ad681ef011646186fb7a1be961882d299d2e4d20739d9c1c",
+        "size": 14548
+      },
+      "samples/models/minimal/42_interp_sampling.prproj": {
+        "sha256": "df8e129f4da4b9a08a8f2996cbba4077b28b45d8c77aeed908d5e80dc73e077a",
+        "size": 14528
+      },
+      "samples/models/minimal/43_slip.prproj": {
+        "sha256": "c3784764e066005bf6f658cb35b72e8318bc20d1f5318dabedaea494eafe30d0",
+        "size": 14882
+      },
+      "samples/models/minimal/44_slide.prproj": {
+        "sha256": "85fa22f44e1b9770eaee2af9c165143fe704e671b4e260d82d45f9cdeaf20e8f",
+        "size": 14899
+      },
+      "samples/models/minimal/45_move.prproj": {
+        "sha256": "b5d28adfc75c192b68298b115ada4e5d060e7f46684cfd9dd71e3bb62b83ad0f",
+        "size": 14892
+      },
+      "samples/models/minimal/46_insert.prproj": {
+        "sha256": "206fad73439595a2fb06ef1658f7246fd1f6720eae4e257adc9a602db07510d6",
+        "size": 14651
+      },
+      "samples/models/minimal/47_overwrite.prproj": {
+        "sha256": "3f1977706778aee9c3677c31c24b67b4d0b5d2513eb25bba5e08d199a4e6be20",
+        "size": 14655
+      },
+      "samples/models/minimal/48_smart_bin.prproj": {
+        "sha256": "b60bd4950a0f2ee60d3728e57b65bc041a69300c9b7558637ab9108318fe4aa7",
+        "size": 14758
+      },
+      "samples/models/minimal/49_seq_settings.prproj": {
+        "sha256": "33cba66400890707f73a124d2fa8860a8f30e03baaf9d37b2424f6879721a8b7",
+        "size": 14514
+      },
+      "samples/models/minimal/50_work_area.prproj": {
+        "sha256": "2630aa822f1aa4820bb15853e0abefbd6cf73218156c2ee863e7e461d6e21492",
+        "size": 14574
+      },
+      "samples/models/minimal/51_ae_comp.prproj": {
+        "sha256": "9017005935b2d50e94848f7c041bf8865eb4c3be13273b95e1f3108c11f40ea6",
+        "size": 18437
+      },
+      "samples/models/minimal/52_roll.prproj": {
+        "sha256": "14fe04999b79430011f39853225d8f465fe39fb13a45b94fda9c659ef26c9e67",
+        "size": 14882
+      },
+      "samples/models/minimal/53_remove_clip.prproj": {
+        "sha256": "53c1a80ff1cc88f5e27325b8cd6859eda9badb7fd596cd44889627c5cde081ef",
+        "size": 14760
+      },
+      "samples/models/minimal/54_display_format.prproj": {
+        "sha256": "69b9c14a1a41ea833fa161c4987bd1a541ca97d234e9d0afd98d489b67d02d00",
+        "size": 14336
+      },
+      "samples/models/minimal/55_cut_both_wide.prproj": {
+        "sha256": "8105aa14a23dfe7742f480485f6afa2b26e0916923ba9b69001dea244c22cb3f",
+        "size": 16458
+      },
+      "samples/models/minimal/56_cut_out_narrow.prproj": {
+        "sha256": "77af370b57181305d185bee985be052eed4f614782561b68abc5bcae27e80354",
+        "size": 16685
+      },
+      "samples/models/minimal/57_cut_in_narrow.prproj": {
+        "sha256": "bc5d90da6786243e926da74e0e42e782ae09ad0e017b064de7df202e5607c673",
+        "size": 16649
+      },
+      "samples/models/minimal/58_cut_both_narrow.prproj": {
+        "sha256": "037acb06dcc7e083fbd4698840384a25403bcc6ff42662950d80f09501c5f40f",
+        "size": 16643
+      },
+      "samples/models/minimal/59_cut_out_zero.prproj": {
+        "sha256": "267ffd705d90e7efd677a6b99cdbf4f18bb701bff7f107e899ea74f3bca720be",
+        "size": 16631
+      },
+      "samples/models/minimal/60_cut_roomy.prproj": {
+        "sha256": "490729ef32ee46820a92f190ebece70ef129aadc9e12b5db48174100c8958de6",
+        "size": 15865
+      },
+      "samples/models/minimal/61_tint.prproj": {
+        "sha256": "4283904938c2cf7a6cf3389b28c8be742926a784989eac993e118eabaf4c7d73",
+        "size": 14656
+      },
+      "samples/models/minimal/61b_tint_color.prproj": {
+        "sha256": "b7002031dc1da28be5bee434ca2c73c72f5e508599a3928bdfaca1374c613b9a",
+        "size": 14741
+      },
+      "samples/models/minimal/62_start_time.prproj": {
+        "sha256": "d867e01a7e60ff005448a988ef8a5355b547101cf0e6a9c35b4f53cccb46d454",
+        "size": 6610
+      },
+      "samples/models/minimal/63_audio_keyframes.prproj": {
+        "sha256": "bea6f5656304081739cbb3becbdcb0c7dad2308558178f37dc8e37ece2ac9ea2",
+        "size": 14929
+      },
+      "samples/models/minimal/64_caption_style.prproj": {
+        "sha256": "9f1ac1a906bf084629c61662a4b21eaa5f31b670e758d434b1e03d037cba45d5",
+        "size": 18122
+      },
+      "samples/models/minimal/65_essential_sound.prproj": {
+        "sha256": "f10ac073411dc71623b32aa9befe4cea7b967fb85786bd8658581f602629da89",
+        "size": 14719
+      },
+      "samples/models/minimal/66_eg_text.prproj": {
+        "sha256": "a1fe52d425bcb1f5ec4878d80c319010a833f35de78bcb0a580fa626f55e86e0",
+        "size": 16623
+      },
+      "samples/models/minimal/67_lumetri_exposure.prproj": {
+        "sha256": "d8cd36c51001fa7b4a0a0a8edce4f0999f4ce4394b02df5c430f850d29a796fe",
+        "size": 18871
+      },
+      "samples/models/minimal/68_rate_override.prproj": {
+        "sha256": "97900aaeb38f6c6ddc4d38dc3f16d5fc421da6dd92bc54f106b803824f842767",
+        "size": 15385
+      },
+      "samples/models/minimal/69_par_override.prproj": {
+        "sha256": "e3aecd63f1e50deb9825d88089a823f78c851f0ade7eb48305c94546e8537a4a",
+        "size": 15415
+      },
+      "samples/models/minimal/70_scale_to_frame.prproj": {
+        "sha256": "57ea21859e7ed2a423c0842c15d593bc1425f2b9ea04426b92579f41e542441e",
+        "size": 15437
+      },
+      "samples/models/minimal/71_av_subclip.prproj": {
+        "sha256": "2f745a39d38a6840204d2a099e466a236d78797be441ec1d9a09d65df557903a",
+        "size": 15719
+      },
+      "samples/models/minimal/72_modify_timecode.prproj": {
+        "sha256": "6dee1addc94452f5b73c83e81c31345bb428b15f94a0913eacc4b344558cde21",
+        "size": 6771
+      },
+      "samples/models/minimal/73_clone.prproj": {
+        "sha256": "e0f51a1371cd96bfeea2d9d3778b50cd2b1e07c4023a6c73c9f28471025fdda9",
+        "size": 15889
+      },
+      "samples/models/minimal/74_subsequence.prproj": {
+        "sha256": "d8a7c64035cfa2b969967cbd9cca0748ae88f4af7a36a906278368f736dbc2a7",
+        "size": 15857
+      },
+      "samples/models/minimal/76_two_masks.prproj": {
+        "sha256": "dff9fef80ab267161314e63e4290b9c3c4f69f004dfb5238acd55556a5378fd7",
+        "size": 18658
+      },
+      "samples/models/minimal/77_merged_stereo.prproj": {
+        "sha256": "fe74fbd7197a876aaa91219d9e10aad7e00d49b32e4a8f0328b08d2b514d8311",
+        "size": 18975
+      },
+      "samples/models/minimal/78_multicam_3angle.prproj": {
+        "sha256": "e0413c589538e452a878b13251507615a73c2e1e805a322bae252e393501a8ff",
+        "size": 18541
+      },
+      "samples/models/minimal/79_two_multicams.prproj": {
+        "sha256": "45e2891a1bf14fbdd941543a4be72baeff6e2939a50849b846584655449c09f0",
+        "size": 20870
+      },
+      "samples/models/minimal/80_subtitle_font_size_75.prproj": {
+        "sha256": "53baa96178c48d21a1edf2799a7d00ad71ed8719688a1249a545187be596e0f1",
+        "size": 18125
+      },
+      "samples/models/minimal/81_blend_modes.prproj": {
+        "sha256": "97f4c0c6ebbdb9c5416c466bda0c4be9531383231d013332cac55b2255c4e69a",
+        "size": 15385
+      },
+      "samples/models/minimal/82_caption_style_sweep.prproj": {
+        "sha256": "212b1dcba7dd4c609597d7acc6f693502a5309f3308a88939c5adf38aa67aaba",
+        "size": 18357
+      },
+      "samples/models/synthetic_roundtrip.prproj": {
+        "sha256": "5c1f9677284943714eeda86df78cbab53817c0b972cd48ba9334b3a5b9155b6b",
+        "size": 261
+      }
+    }
+  },
+  "creator": {
+    "repo": "louis70109/Premiere_materials",
+    "rev": "057aeee4907ce02216aa3682f096e7ba1f80e092",
+    "files": {
+      "字幕開場_模糊背景_打字效果.prproj": {
+        "sha256": "89800e01d9b72b229e62a9180c0d78c979632347771b1fc3f9c7c491b1dc0e6e",
+        "size": 36390
+      },
+      "轉場/Untitled.prproj": {
+        "sha256": "125a503fbdc026bf672f05ffc0340b75d1be16cbe631ad06aad4b0169faddd02",
+        "size": 27653
+      },
+      "進度條/DEMO.prproj": {
+        "sha256": "0d5e9ecfd9818360ad35937b416c854fd26aa6c47d748bee704fe52b7e289e7b",
+        "size": 203701
+      },
+      "遮罩練習/遮罩練習01.prproj": {
+        "sha256": "b31a5cd9a139f4c4529485abdb57c99df83b6546bff072548ebffb01d2fb145f",
+        "size": 46096
+      },
+      "開場滑入特效/fade-in+轉場.prproj": {
+        "sha256": "34c73fbd9e67d92ec740ab243bac8d258bdbb8e1b67dd8d47afb8b9b20e0a761",
+        "size": 27308
+      },
+      "開場滑入特效/fade-in.prproj": {
+        "sha256": "948c4c874dba0ca4553f8d508a5fbf5b2c536ea061707c229b12aca9ffb29aa7",
+        "size": 19751
+      },
+      "震動01/震動效果.prproj": {
+        "sha256": "f22582eb831505f86da70d0cb078e62e36f17477055ee3b6eb3615a162d527a2",
+        "size": 16959
+      }
+    }
+  }
+}

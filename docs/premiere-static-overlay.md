@@ -52,3 +52,29 @@ U=V=128, and frame 287 differs. The raw XML fill is RGBA (0,0,0,0). Black on
 the lowest track cannot distinguish transparency over a black background from
 opaque black. A second Premiere XML fixture contains (0,0,255,0), but has no
 matching export. Neither fixture establishes general alpha or color rendering.
+
+### What the entire 312-frame reference does and doesn't prove
+
+Run from the repository with a built VGit executable and FFmpeg:
+
+    python3 scripts/check-premiere-sequence-coverage.py ./vgit --fetch
+
+Or use `--fixture-dir /path/to/premiere-export-kit` for offline checks. This
+checks the picture across three different paths; it does **not** produce a
+full editable import or a single supported full render. The original ordinary
+import is explicitly tested to refuse Color generator, Overlay compositing
+mode, Basic Motion and Opacity in this combination.
+
+| Sequence frames (end exclusive) | Verified evidence |
+| --- | --- |
+| [0,48), [120,288) | 216 ordinary VGit lower-track review frames match Adobe (minimum per-frame SSIM 0.9970 after rescaling Adobe to the CLI's 960×540 proxy). Includes disabled yellow clip at [168,192). |
+| [48,120) | 72 specialized 1280×720 Overlay/Basic Motion preview frames match (minimum 0.9969). Dropping the upper track fails every one (maximum 0.9256). |
+| [288,312) | Original Adobe matte is exactly black. An ordinary trailing gap also renders black (SSIM 1.0), but the returned XML has **no generator item**. |
+
+The normal-track control is a temporary, explicit projection of the source
+XML; the original file is not changed. Gap spacing has no editable producer
+object in exported XML. Attaching generator parameters to a surviving OTIO
+gap and saving it is not a solution: XML checkout now refuses that lossy
+conversion rather than dropping the annotations. Bare spacing still exports.
+There is no evidence for alpha over visible content or general generator
+support here; the source fixture also does not establish audio fidelity.

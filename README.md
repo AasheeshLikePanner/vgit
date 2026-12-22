@@ -24,7 +24,7 @@ VGit is an independent prototype inspired by [Cardboard's Hard Problem #10](http
 - Snapshot and restore saved `.prproj` files byte-for-byte. This preserves a saved project; it does not merge native effects.
 - The [UXP developer panel](integrations/premiere-uxp/README.md) can request an export inside Premiere Pro 26.2+ without Media Encoder and optionally check direct clip items for offline media. Neither file existence nor the host’s offline flag verifies render fidelity or source identity.
 
-Verified on Linux: the Go suite, packaged Adobe host-mock checks, real-media layered opacity/volume controls, bounded dissolve comparisons and a canceled-preview retry regression. Earlier storage tests restored 81 public project files byte-for-byte. These are separate from native Adobe render and editable-effect validation. Native Premiere and Media Encoder execution, full effect rendering, and editable native roundtrips have not been verified. This is not a signed Premiere plug-in release. Use a disposable project copy.
+Verified on Linux: the Go suite, packaged Adobe host-mock checks, real-media layered opacity/volume controls, bounded dissolve comparisons and a canceled-preview retry regression. The [saved-project inventory](docs/premiere-corpus-inventory.md) restored 81 minimal/synthetic fixtures and seven creator lesson projects byte-for-byte. It measures storage fidelity, separately from native Adobe render and editable-effect validation. Native Premiere and Media Encoder execution, full effect rendering, and editable native roundtrips have not been verified. This is not a signed Premiere plug-in release. Use a disposable project copy.
 
 ## Quick start
 

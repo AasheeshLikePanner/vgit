@@ -137,6 +137,9 @@ func exportXML(t *tl.Timeline, locate func(tl.MediaID) (string, error)) ([]byte,
 				continue
 			}
 			if item.Kind == tl.KGap {
+				if !plainXMLGap(item.Props) {
+					return nil, fmt.Errorf("gap %q contains annotations or controls that Premiere XML spacing would discard", item.ID)
+				}
 				seq.Duration = max(seq.Duration, e)
 				continue
 			}
@@ -247,6 +250,32 @@ var defaultName = regexp.MustCompile(`^(Video|Audio) [0-9]+$`)
 func hasPayload(raw json.RawMessage) bool {
 	s := strings.TrimSpace(string(raw))
 	return s != "" && s != "null" && s != "[]"
+}
+
+// XML gaps are implicit distances between clip timestamps, not editable objects.
+// Never turn effect or generator metadata into an indistinguishable black hole.
+func plainXMLGap(props map[string]json.RawMessage) bool {
+	for key, value := range props {
+		switch key {
+		case "otio.enabled":
+			if strings.TrimSpace(string(value)) != "true" {
+				return false
+			}
+		case "otio.markers", "otio.effects":
+			var entries []json.RawMessage
+			if json.Unmarshal(value, &entries) != nil || len(entries) != 0 {
+				return false
+			}
+		case "otio.metadata":
+			var values map[string]json.RawMessage
+			if json.Unmarshal(value, &values) != nil || len(values) != 0 {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func notDisabled(raw json.RawMessage) bool { return string(raw) != "false" }
