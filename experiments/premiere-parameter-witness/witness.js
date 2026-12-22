@@ -33,6 +33,32 @@ function interpolation(value, ppro) {
   valid(Number.isSafeInteger(value) && modes && known.some(name => modes[name] === value), "Unknown interpolation mode.");
   return value;
 }
+// Intermediate samples can distinguish some ease curves with identical knots and
+// temporal enums. Neither Adobe's enum nor a handful of samples exposes all curve handles.
+async function sampleOpacityIntervals(ppro,param,frames,call) {
+  if (frames.length<2 || frames.length>128 || typeof BigInt!=="function" ||
+      typeof ppro.TickTime?.createWithTicks!=="function") return {status:"unobserved",points:[]};
+  if (!frames.every(f=>typeof f.value==="number" && f.value>=0 && f.value<=100))
+    return {status:"unobserved",points:[]};
+  const points=[];
+  for(let i=1;i<frames.length;i++){
+    const lo=BigInt(frames[i-1].ticks), hi=BigInt(frames[i].ticks);
+    valid(hi>lo,"Opacity keyframes outside increasing tick order.");
+    let last=lo;
+    for(let q=1;q<=3;q++){
+      const u=lo+(hi-lo)*BigInt(q)/BigInt(4);
+      if(u<=last || u>=hi)continue;
+      const ticks=u.toString();last=u;
+      const t=await call(()=>ppro.TickTime.createWithTicks(ticks));
+      valid(tick(t)===ticks,"Host did not retain exact requested interval tick.");
+      const value=await sampleScalar(param,t,call);
+      if(typeof value!=="number" || !Number.isFinite(value) || value<0 || value>100)
+        return {status:"unobserved",points:[]};
+      points.push({ticks,value});
+    }
+  }
+  return {status:"sampled",points};
+}
 async function target(ppro, call) {
   const project = await call(() => ppro.Project.getActiveProject());
   valid(project && typeof project.path === "string" && project.path.length > 0, "Open a saved project.");
@@ -104,8 +130,12 @@ async function readOnce(ppro, call) {
         if (value===null) {complete=false;continue;}
         frames.push({ticks,value,mode});
       }
-      params.push(complete ? {label,kind:"animated",frames}
-        : {label,kind:"unobserved",reason:"empty animation or non-scalar keys"});
+      if(complete){
+        const result={label,kind:"animated",frames};
+        if(name==="AE.ADBE Opacity" && label==="Opacity")
+          result.intervals=await sampleOpacityIntervals(ppro,param,frames,call);
+        params.push(result);
+      }else params.push({label,kind:"unobserved",reason:"empty animation or non-scalar keys"});
     }
     components.push({name,params});
   }
@@ -145,7 +175,13 @@ function compare(a,b,acceptedPair) {
       if(left.label!==right.label) {differences.push(where+" identity");continue;}
       if(left.kind==="unobserved" || right.kind==="unobserved") {missing.push(where);continue;}
       checked++;
-      if(JSON.stringify(left)!==JSON.stringify(right)) differences.push(where);
+      if(x.name==="AE.ADBE Opacity" && left.label==="Opacity" && (left.kind==="animated" || right.kind==="animated")){
+        missing.push(where+" complete temporal curve and private handles");
+        if(left.kind!==right.kind || JSON.stringify(left.frames)!==JSON.stringify(right.frames)) differences.push(where+" keys or modes");
+        else if(left.intervals?.status==="sampled" && right.intervals?.status==="sampled"){
+          if(JSON.stringify(left.intervals.points)!==JSON.stringify(right.intervals.points)) differences.push(where+" between-key samples");
+        } else missing.push(where+" between-key samples");
+      }else if(JSON.stringify(left)!==JSON.stringify(right)) differences.push(where);
     }
   }
   return {state:differences.length?"different":missing.length || !checked?"inconclusive":"observed-values-match",

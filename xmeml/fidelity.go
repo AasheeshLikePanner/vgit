@@ -376,6 +376,21 @@ func (a *featureAudit) source(where string, raw *sourceFile) {
 	if f := a.resolveFile(raw); f != nil {
 		where = fmt.Sprintf("source file %q used by %s", firstNonempty(f.ID, f.Name, "(unnamed)"), where)
 		key := f.ID + "\x00" + f.Path
+		// References can precede a definition, or contradictory copies may
+		// appear later with the same ID/path. An inactive bin is not a used source.
+		observed := f.sourceAudio
+		if canonical := a.files[f.ID]; f.ID != "" && canonical != nil {
+			observed = canonical.sourceAudio
+		}
+		if len(observed) != 0 && !a.seenFiles["source-audio-fx\x00"+key] {
+			a.seenFiles["source-audio-fx\x00"+key] = true
+			for _, fx := range observed {
+				effect := fx.effect
+				detail := firstNonempty(effect.ID, effect.Name, fx.element) + " on source audio is not applied by the playback engine"
+				a.add(where, fx.element, "source audio processing", blocked, detail, &effect)
+			}
+		}
+
 		if a.seenFiles[key] {
 			return
 		}

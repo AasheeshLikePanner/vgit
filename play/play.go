@@ -400,7 +400,7 @@ func Pieces(t *tl.Timeline) []*Piece {
 		}
 		idx[id] = len(all)
 		level := ""
-		if raw := it.Props["otio.metadata"]; bytes.Contains(raw, []byte("filter")) {
+		if raw := it.Props["otio.metadata"]; bytes.Contains(raw, []byte("filter")) || bytes.Contains(raw, []byte("effect")) || bytes.Contains(raw, []byte("transitionitem")) {
 			var err error
 			level, err = xmeml.ItemAudioLevel(raw)
 			if err != nil {
@@ -937,6 +937,9 @@ func (r *Renderer) run(ctx context.Context, p *Piece, out string) (string, error
 		return "", err
 	}
 	for _, l := range p.Layers {
+		if l.StaticAudioLevel == "invalid" {
+			return "", fmt.Errorf("piece %d: unsupported saved Premiere XML audio processing; native rendering is required", p.Index)
+		}
 		if l.StaticAudioLevel != "" {
 			pr := probes[l.Media]
 			v, err := strconv.ParseFloat(l.StaticAudioLevel, 64)

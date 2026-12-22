@@ -83,6 +83,7 @@ func scan(data []byte, visit func(*xml.Decoder, xml.StartElement) (bool, error))
 
 func parseXML(data []byte) (*sequence, map[string]*sourceFile, error) {
 	files := map[string]*sourceFile{}
+	observed := map[string][]sourceAudioFeature{}
 	err := scan(data, func(d *xml.Decoder, e xml.StartElement) (bool, error) {
 		if e.Name.Local != "file" {
 			return false, nil
@@ -90,6 +91,9 @@ func parseXML(data []byte) (*sequence, map[string]*sourceFile, error) {
 		var f sourceFile
 		if err := d.DecodeElement(&f, &e); err != nil {
 			return false, err
+		}
+		if f.ID != "" && len(f.sourceAudio) > 0 {
+			observed[f.ID] = appendSourceAudio(observed[f.ID], f.sourceAudio...)
 		}
 		if f.ID != "" && strings.TrimSpace(f.Path) != "" {
 			if old := files[f.ID]; old != nil && old.Path != f.Path {
@@ -103,6 +107,11 @@ func parseXML(data []byte) (*sequence, map[string]*sourceFile, error) {
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("xmeml: %w", err)
+	}
+	for id, fx := range observed {
+		if f := files[id]; f != nil {
+			f.sourceAudio = fx
+		}
 	}
 	var seq *sequence
 	err = scan(data, func(d *xml.Decoder, e xml.StartElement) (bool, error) {

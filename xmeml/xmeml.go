@@ -50,14 +50,15 @@ type opaque struct {
 }
 
 type sourceFile struct {
-	ID       string   `xml:"id,attr,omitempty" json:",omitempty"`
-	Name     string   `xml:"name,omitempty" json:",omitempty"`
-	Path     string   `xml:"pathurl,omitempty" json:",omitempty"`
-	Rate     *rate    `xml:"rate,omitempty" json:",omitempty"`
-	Duration int64    `xml:"duration,omitempty" json:",omitempty"`
-	Timecode *opaque  `xml:"timecode,omitempty" json:",omitempty"`
-	Media    *opaque  `xml:"media,omitempty" json:",omitempty"`
-	Extra    []opaque `xml:",any" json:",omitempty"`
+	sourceAudio []sourceAudioFeature // runtime-only, never encoded into the cut
+	ID          string               `xml:"id,attr,omitempty" json:",omitempty"`
+	Name        string               `xml:"name,omitempty" json:",omitempty"`
+	Path        string               `xml:"pathurl,omitempty" json:",omitempty"`
+	Rate        *rate                `xml:"rate,omitempty" json:",omitempty"`
+	Duration    int64                `xml:"duration,omitempty" json:",omitempty"`
+	Timecode    *opaque              `xml:"timecode,omitempty" json:",omitempty"`
+	Media       *opaque              `xml:"media,omitempty" json:",omitempty"`
+	Extra       []opaque             `xml:",any" json:",omitempty"`
 }
 
 type audioSource struct {

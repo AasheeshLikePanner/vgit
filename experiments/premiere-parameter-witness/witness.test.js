@@ -92,3 +92,40 @@ test("equal visible Lumetri values cannot attest its private grade state",async(
  assert.equal(r.state,"inconclusive");assert.equal(r.checked,2);assert.match(r.missing[0],/private grade state/);
  h.cfg.value=0.75;const c=compare(a,await capture(h.ppro));assert.equal(c.state,"different");assert.match(c.differences[0],/Exposure/);assert.match(c.missing[0],/private grade state/);
 });
+function animatedOpacity() {
+ const h=host();h.comp.getMatchName=()=>"AE.ADBE Opacity";h.anim.displayName="Opacity";
+ h.cfg.keys=["127008000000","381024000000","635040000000","889056000000"];
+ h.cfg.values=[25,75,50,90];
+ // Host enum values are a test contract; no mapping from project-file mode tokens.
+ h.cfg.modes=[0,1,2,2];h.cfg.nudge="";h.ppro.TickTime={createWithTicks:time};
+ h.anim.getValueAtTime=t=>{
+   const key=h.cfg.keys.indexOf(t.ticks);
+   if(key>=0)return h.cfg.values[key];
+   // Diagnostic control only, never an emulation of Adobe interpolation.
+   return t.ticks===h.cfg.nudge ? 41 : 40;
+ };
+ return h;
+}
+test("same opacity knots/modes but different between-knot reading is detected",async()=>{
+ const h=animatedOpacity(),a=await capture(h.ppro);const pts=a.components[0].params[1].intervals.points;
+ assert.equal(pts.length,9);assert.equal(pts[0].ticks,"190512000000");assert.equal(pts[8].ticks,"825552000000");
+ const eq=compare(a,await capture(h.ppro));assert.equal(eq.state,"inconclusive");assert.match(eq.missing[0],/complete temporal curve/);
+ h.cfg.nudge=pts[6].ticks;const r=compare(a,await capture(h.ppro));assert.equal(r.state,"different");assert.match(r.differences[0],/between-key samples/);
+});
+test("exact key and host temporal mode changes do not require curve sampling",async()=>{
+ const h=animatedOpacity();delete h.ppro.TickTime;const a=await capture(h.ppro);
+ h.cfg.modes[2]=1;assert.match(compare(a,await capture(h.ppro)).differences[0],/keys or modes/);
+ h.cfg.modes[2]=2;h.cfg.keys[1]="381024000001";assert.match(compare(a,await capture(h.ppro)).differences[0],/keys or modes/);
+});
+test("unsupported or partly unreadable interval samples cannot claim a curve difference or match",async()=>{
+ const h=animatedOpacity(),a=await capture(h.ppro);delete h.ppro.TickTime;
+ const b=await capture(h.ppro);assert.equal(compare(a,b).state,"inconclusive");assert.ok(compare(a,b).missing.includes("AE.ADBE Opacity[1] Opacity between-key samples"));
+ h.ppro.TickTime={createWithTicks:time};const get=h.anim.getValueAtTime;h.anim.getValueAtTime=t=>t.ticks==="190512000000"?[0.1,0.2]:get(t);
+ const c=await capture(h.ppro);assert.equal(c.components[0].params[1].intervals.status,"unobserved");assert.equal(compare(a,c).state,"inconclusive");
+});
+test("interval arithmetic preserves >2^53 ticks and rejects misrepresented native TickTime",async()=>{
+ const h=animatedOpacity();h.cfg.keys=["9007199254740993","9007199254741001"];h.cfg.values=[25,75];h.cfg.modes=[0,1];
+ const a=await capture(h.ppro);assert.deepEqual(a.components[0].params[1].intervals.points.map(p=>p.ticks),
+ ["9007199254740995","9007199254740997","9007199254740999"]);
+ h.ppro.TickTime.createWithTicks=t=>time(String(Number(t)));await assert.rejects(capture(h.ppro),/exact requested/);
+});

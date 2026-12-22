@@ -262,6 +262,9 @@ func exportClip(t *tl.Timeline, item *tl.Item, start, end int64, kind string, lo
 	if err := readMeta(item.Props["otio.metadata"], &meta); err != nil {
 		return c, err
 	}
+	if err := storedSourceAudio(meta.File); err != nil {
+		return c, err
+	}
 	m := t.Media[item.Media]
 	if m == nil || m.URL == "" {
 		return c, errors.New("no file media; generators and nested clips need a native export")

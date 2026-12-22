@@ -973,7 +973,7 @@ func (p *Proxies) EnsureWindow(ctx context.Context, id tl.MediaID, k int64) erro
 	}
 	from, win := fmt.Sprintf("%.6f", start), fmt.Sprintf("%.3f", WinLen)
 	if pr.Video && !pr.StillImage {
-		if err := p.once(ctx, src, p.WinPath(id, k, true), func(tmp string) []string {
+		if err := p.once(ctx, src, p.WinPath(id, k, true), nil, func(tmp string) []string {
 			return []string{"-hide_banner", "-loglevel", "error", "-y", "-ss", fmt.Sprintf("%.6f", math.Max(0, vfrom)), "-t", win, "-i", src.path,
 				"-map", "0:v:0", "-an", "-vf", pr.Normalize() + "scale=-2:540:flags=lanczos,format=yuv420p",
 				"-c:v", "libx264", "-preset", "ultrafast", "-tune", "fastdecode", "-g", "1", "-crf", "20",
@@ -983,7 +983,7 @@ func (p *Proxies) EnsureWindow(ctx context.Context, id tl.MediaID, k int64) erro
 		}
 	}
 	if pr.Audio {
-		if err := p.once(ctx, src, p.WinPath(id, k, false), func(tmp string) []string {
+		if err := p.once(ctx, src, p.WinPath(id, k, false), checkPCMProxy(src, start, WinLen), func(tmp string) []string {
 			return append(append([]string{"-hide_banner", "-loglevel", "error", "-y", "-ss", from, "-t", win, "-i", src.path}, pr.audioArgs()...), "-vn",
 				"-ac", "2", "-ar", "48000", "-c:a", "pcm_s16le", "-f", "wav", tmp)
 		}); err != nil {
@@ -1008,7 +1008,7 @@ func (p *Proxies) Ensure(ctx context.Context, id tl.MediaID) (video, audio strin
 		return "", "", err
 	}
 	if pr.Video {
-		if err := p.once(ctx, src, p.VideoPath(id), func(tmp string) []string {
+		if err := p.once(ctx, src, p.VideoPath(id), nil, func(tmp string) []string {
 			args := []string{"-i", src.path}
 			if pr.StillImage {
 				args = []string{"-loop", "1", "-t", "1", "-i", src.path}
@@ -1023,7 +1023,7 @@ func (p *Proxies) Ensure(ctx context.Context, id tl.MediaID) (video, audio strin
 		video = p.VideoPath(id)
 	}
 	if pr.Audio {
-		if err := p.once(ctx, src, p.AudioPath(id), func(tmp string) []string {
+		if err := p.once(ctx, src, p.AudioPath(id), checkPCMProxy(src, 0, 0), func(tmp string) []string {
 			return append(append([]string{"-hide_banner", "-loglevel", "error", "-y", "-i", src.path}, pr.audioArgs()...), "-vn",
 				"-ac", "2", "-ar", "48000", "-c:a", "pcm_s16le", "-f", "wav", tmp)
 		}); err != nil {
@@ -1069,7 +1069,7 @@ func (p *Proxies) probe(ctx context.Context, id tl.MediaID, src proxyInput) (*Pr
 	return pr, nil
 }
 
-func (p *Proxies) once(ctx context.Context, src proxyInput, out string, args func(tmp string) []string) error {
+func (p *Proxies) once(ctx context.Context, src proxyInput, out string, validate func(string) error, args func(tmp string) []string) error {
 	if _, err := os.Stat(out); err == nil {
 		return nil
 	}
@@ -1121,6 +1121,11 @@ func (p *Proxies) once(ctx context.Context, src proxyInput, out string, args fun
 		defer os.Remove(tmp)
 		if err := p.checkInput(src); err != nil {
 			return err
+		}
+		if validate != nil {
+			if err := validate(tmp); err != nil {
+				return err
+			}
 		}
 		return os.Rename(tmp, out)
 	}()

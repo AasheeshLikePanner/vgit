@@ -178,7 +178,7 @@ func Merge(base, ours, theirs *Timeline) *MergeResult {
 			final[id] = true
 		}
 	}
-	out.Storyline = mergeOrder(m, base.Storyline, ours.Storyline, theirs.Storyline, final)
+	out.Storyline = mergeOrder(m, base, ours.Storyline, theirs.Storyline, final)
 
 	// Anchors whose parent is gone become floating, with a conflict.
 	spO, spT := ours.Derive(), theirs.Derive()
@@ -252,7 +252,8 @@ func mergeMeta(m *merger, b, o, t, out *Timeline) {
 }
 
 // mergeOrder three-way merges the storyline order, with moves.
-func mergeOrder(m *merger, B, O, T []ItemID, final map[ItemID]bool) []ItemID {
+func mergeOrder(m *merger, base *Timeline, O, T []ItemID, final map[ItemID]bool) []ItemID {
+	B := base.Storyline
 	bpos, opos, tpos := posMap(B), posMap(O), posMap(T)
 	keepO, keepT := lisKeep(O, bpos), lisKeep(T, bpos)
 	inBase := func(id ItemID) bool { _, ok := bpos[id]; return ok }
@@ -267,6 +268,35 @@ func mergeOrder(m *merger, B, O, T []ItemID, final map[ItemID]bool) []ItemID {
 		return ""
 	}
 
+	// A stable ID first added on both branches still has editorial placement.
+	// Compare it against shared surviving landmarks, not branch-only inserts.
+	// A null base distinguishes an absent clip from a clip at the start ("").
+	sharedAdd := func(id ItemID) bool {
+		_, left := opos[id]
+		_, right := tpos[id]
+		return left && right && final[id] && base.Items[id] == nil
+	}
+	type trackPredecessor struct{ landmark, immediate ItemID }
+	anchors := map[ItemID]trackPredecessor{}
+	for side, order := range [][]ItemID{O, T} {
+		var p trackPredecessor
+		for _, id := range order {
+			if !final[id] {
+				continue
+			}
+			if sharedAdd(id) {
+				if side == 0 {
+					anchors[id] = p
+				} else if before := anchors[id]; before.landmark != p.landmark {
+					m.add("divergent_move", id, "", []byte("null"), Canon(before.immediate), Canon(p.immediate))
+				}
+			}
+			if inBase(id) || sharedAdd(id) {
+				p.landmark = id
+			}
+			p.immediate = id
+		}
+	}
 	res := make([]ItemID, 0, len(O))
 	for _, id := range O {
 		if final[id] {
@@ -304,7 +334,7 @@ func mergeOrder(m *merger, B, O, T []ItemID, final map[ItemID]bool) []ItemID {
 	}
 	newO := map[ItemID]bool{}
 	for _, id := range O {
-		if !inBase(id) {
+		if !inBase(id) && !sharedAdd(id) {
 			newO[id] = true
 		}
 	}
@@ -316,7 +346,7 @@ func mergeOrder(m *merger, B, O, T []ItemID, final map[ItemID]bool) []ItemID {
 		}
 		var run []ItemID
 		j := i
-		for ; j < len(T) && !inBase(T[j]); j++ {
+		for ; j < len(T) && !inBase(T[j]) && !has[T[j]]; j++ {
 			if final[T[j]] && !has[T[j]] {
 				run = append(run, T[j])
 			}
@@ -570,6 +600,10 @@ func (t *Timeline) resolve(c Conflict, choice string) error {
 		t.Items[c.Item] = &it
 		return nil
 	case "divergent_move":
+		if string(v) == "null" {
+			delete(t.Items, c.Item) // base did not have this shared insert
+			return nil
+		}
 		var after ItemID
 		if err := json.Unmarshal(v, &after); err != nil {
 			return err
