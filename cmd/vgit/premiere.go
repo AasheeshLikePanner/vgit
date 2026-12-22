@@ -17,6 +17,8 @@ func cmdPremiere(args []string) error {
 		switch args[0] {
 		case "snapshot-project", "restore-project", "verify-project":
 			return cmdPremiereSnapshot(args[1:], args[0])
+		case "preview-sequence":
+			return cmdPremiereSequenceReview(args[1:])
 		case "preview-overlay":
 			return cmdPremiereOverlayPreview(args[1:])
 		case "pin-render":

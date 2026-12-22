@@ -66,36 +66,7 @@ func cmdPremiereOverlayPreview(args []string) error {
 		return err
 	}
 	defer os.RemoveAll(stage)
-	files := make(map[string]string)
-	urls := make(map[string]string)
-	var total int64
-	snapshot := func(s xmeml.OverlayPreviewSource) (play.OverlayPreviewInput, error) {
-		u, err := url.Parse(s.Path)
-		if err != nil || u.Scheme != "file" || u.Host != "" && !strings.EqualFold(u.Host, "localhost") ||
-			u.User != nil || u.Opaque != "" || u.RawQuery != "" || u.Fragment != "" || !path.IsAbs(u.Path) {
-			return play.OverlayPreviewInput{}, fmt.Errorf("only local MP4 source URLs are supported")
-		}
-		n := path.Base(u.Path)
-		if !filepath.IsLocal(n) || strings.ContainsAny(n, "/\\:") || !strings.EqualFold(filepath.Ext(n), ".mp4") {
-			return play.OverlayPreviewInput{}, fmt.Errorf("unsupported source filename %q", n)
-		}
-		k := strings.ToLower(n)
-		if old, ok := urls[k]; ok && old != u.Path {
-			return play.OverlayPreviewInput{}, fmt.Errorf("multiple paths use the same source filename %q", n)
-		}
-		urls[k] = u.Path
-		target := files[k]
-		if target == "" {
-			target = filepath.Join(stage, fmt.Sprintf("source-%d.mp4", len(files)))
-			used, err := copyOverlayInput(root, n, target, 256*1024*1024-total)
-			if err != nil {
-				return play.OverlayPreviewInput{}, fmt.Errorf("copy preview source %q: %w", n, err)
-			}
-			total += used
-			files[k] = target
-		}
-		return play.OverlayPreviewInput{File: target, In: s.In, Out: s.Out}, nil
-	}
+	snapshot := previewSnapshotter(root, stage)
 	base := make([]play.OverlayPreviewInput, 0, len(plan.Base))
 	for _, s := range plan.Base {
 		input, err := snapshot(s)
@@ -157,4 +128,37 @@ func copyOverlayInput(root *os.Root, name, destination string, remaining int64) 
 		return 0, fmt.Errorf("source changed during the preview snapshot")
 	}
 	return n, nil
+}
+
+func previewSnapshotter(root *os.Root, stage string) func(xmeml.OverlayPreviewSource) (play.OverlayPreviewInput, error) {
+	files := make(map[string]string)
+	urls := make(map[string]string)
+	var total int64
+	return func(s xmeml.OverlayPreviewSource) (play.OverlayPreviewInput, error) {
+		u, err := url.Parse(s.Path)
+		if err != nil || u.Scheme != "file" || u.Host != "" && !strings.EqualFold(u.Host, "localhost") ||
+			u.User != nil || u.Opaque != "" || u.RawQuery != "" || u.Fragment != "" || !path.IsAbs(u.Path) {
+			return play.OverlayPreviewInput{}, fmt.Errorf("only local MP4 source URLs are supported")
+		}
+		n := path.Base(u.Path)
+		if !filepath.IsLocal(n) || strings.ContainsAny(n, "/\\:") || !strings.EqualFold(filepath.Ext(n), ".mp4") {
+			return play.OverlayPreviewInput{}, fmt.Errorf("unsupported source filename %q", n)
+		}
+		k := strings.ToLower(n)
+		if old, ok := urls[k]; ok && old != u.Path {
+			return play.OverlayPreviewInput{}, fmt.Errorf("multiple paths use the same source filename %q", n)
+		}
+		urls[k] = u.Path
+		target := files[k]
+		if target == "" {
+			target = filepath.Join(stage, fmt.Sprintf("source-%d.mp4", len(files)))
+			used, err := copyOverlayInput(root, n, target, 256*1024*1024-total)
+			if err != nil {
+				return play.OverlayPreviewInput{}, fmt.Errorf("copy preview source %q: %w", n, err)
+			}
+			total += used
+			files[k] = target
+		}
+		return play.OverlayPreviewInput{File: target, In: s.In, Out: s.Out}, nil
+	}
 }

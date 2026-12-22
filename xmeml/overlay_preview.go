@@ -320,54 +320,7 @@ func PlanOverlayPreview(data []byte, start, end int64) (OverlayPreviewPlan, erro
 			}
 		}
 	}
-	src := func(c *overlayNode, ts, te, lo, hi int64) (OverlayPreviewSource, bool) {
-		var none OverlayPreviewSource
-		i, a := oi(c.val("in"))
-		o, b := oi(c.val("out"))
-		if !a || !b || i < 0 || o > 24*60*60 || o <= i || o-i != te-ts || !orate(c.one("rate")) || !ostill(c) {
-			return none, false
-		}
-		for _, k := range []string{"pproTicksIn", "pproTicksOut"} {
-			if len(c.list(k)) != 0 {
-				w := i
-				if k == "pproTicksOut" {
-					w = o
-				}
-				if ticks, ok := oi(c.val(k)); !ok || ticks != w*10584000000 {
-					return none, false
-				}
-			}
-		}
-		ref := c.one("file")
-		if ref == nil || strings.TrimSpace(ref.text) != "" {
-			return none, false
-		}
-		if len(ref.children) == 0 && !ref.shape("", "", "id") {
-			return none, false
-		}
-		f := defs[ref.attr("id")]
-		if !f.shape("name pathurl rate duration timecode media", "", "id") || !orate(f.one("rate")) {
-			return none, false
-		}
-		fd, ok := oi(f.val("duration"))
-		if !ok || o > fd {
-			return none, false
-		}
-		m := f.one("media")
-		v := m.one("video")
-		if !m.shape("video audio", "", "") || !v.shape("samplecharacteristics", "", "") || !orect(v.one("samplecharacteristics"), false) {
-			return none, false
-		}
-		if !overlaySourceAudioMetadata(m.one("audio")) {
-			return none, false
-		}
-		p := f.val("pathurl")
-		u, e := url.Parse(p)
-		if e != nil || u.Scheme != "file" || (u.Host != "" && u.Host != "localhost") || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Opaque != "" || !strings.HasPrefix(u.Path, "/") || strings.ContainsAny(u.Path, "\\\x00\r\n") {
-			return none, false
-		}
-		return OverlayPreviewSource{p, i + lo - ts, i + hi - ts}, true
-	}
+
 	type part struct {
 		lo, hi int64
 		source OverlayPreviewSource
@@ -416,7 +369,7 @@ func PlanOverlayPreview(data []byte, start, end int64) (OverlayPreviewPlan, erro
 				return bad("nonenabled clip in active span")
 			}
 			lo, hi := max(start, ts), min(end, te)
-			src, ok := src(n, ts, te, lo, hi)
+			src, ok := previewSource(defs, n, ts, te, lo, hi)
 			if !ok {
 				return bad("invalid local source or non-unit timing")
 			}
@@ -458,4 +411,53 @@ func PlanOverlayPreview(data []byte, start, end int64) (OverlayPreviewPlan, erro
 	}
 	plan.Width, plan.Height, plan.FPS = 1280, 720, 24
 	return plan, nil
+}
+
+func previewSource(defs map[string]*overlayNode, c *overlayNode, ts, te, lo, hi int64) (OverlayPreviewSource, bool) {
+	var none OverlayPreviewSource
+	i, a := oi(c.val("in"))
+	o, b := oi(c.val("out"))
+	if !a || !b || i < 0 || o > 24*60*60 || o <= i || o-i != te-ts || !orate(c.one("rate")) || !ostill(c) {
+		return none, false
+	}
+	for _, k := range []string{"pproTicksIn", "pproTicksOut"} {
+		if len(c.list(k)) != 0 {
+			w := i
+			if k == "pproTicksOut" {
+				w = o
+			}
+			if ticks, ok := oi(c.val(k)); !ok || ticks != w*10584000000 {
+				return none, false
+			}
+		}
+	}
+	ref := c.one("file")
+	if ref == nil || strings.TrimSpace(ref.text) != "" {
+		return none, false
+	}
+	if len(ref.children) == 0 && !ref.shape("", "", "id") {
+		return none, false
+	}
+	f := defs[ref.attr("id")]
+	if !f.shape("name pathurl rate duration timecode media", "", "id") || !orate(f.one("rate")) {
+		return none, false
+	}
+	fd, ok := oi(f.val("duration"))
+	if !ok || o > fd {
+		return none, false
+	}
+	m := f.one("media")
+	v := m.one("video")
+	if !m.shape("video audio", "", "") || !v.shape("samplecharacteristics", "", "") || !orect(v.one("samplecharacteristics"), false) {
+		return none, false
+	}
+	if !overlaySourceAudioMetadata(m.one("audio")) {
+		return none, false
+	}
+	p := f.val("pathurl")
+	u, e := url.Parse(p)
+	if e != nil || u.Scheme != "file" || (u.Host != "" && u.Host != "localhost") || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Opaque != "" || !strings.HasPrefix(u.Path, "/") || strings.ContainsAny(u.Path, "\\\x00\r\n") {
+		return none, false
+	}
+	return OverlayPreviewSource{p, i + lo - ts, i + hi - ts}, true
 }

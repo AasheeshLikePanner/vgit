@@ -1,0 +1,80 @@
+package xmeml
+
+import (
+	"os"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+func TestSequenceReviewRealProducer(t *testing.T) {
+	b, err := os.ReadFile("testdata/workflow-showcase/premiere-synthetic.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(b)
+	p, err := PlanSequenceReview(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kinds []string
+	var counts []int64
+	var names []string
+	for _, step := range p.Steps {
+		kinds = append(kinds, step.Kind)
+		counts = append(counts, step.Frames)
+		if step.Kind == "source" {
+			parts := strings.Split(step.Source.Path, "/")
+			names = append(names, parts[len(parts)-1])
+		}
+	}
+	if !reflect.DeepEqual(kinds, []string{"source", "overlay", "source", "source", "source", "black"}) ||
+		!reflect.DeepEqual(counts, []int64{48, 72, 24, 72, 72, 24}) || !reflect.DeepEqual(names, []string{"clip-a.mp4", "clip-b.mp4", "clip-a.mp4", "clip-c.mp4"}) ||
+		p.Frames != 312 || p.Steps[2].Source.In != 48 || p.Steps[2].Source.Out != 72 || p.Overlay.OffsetY != -76 {
+		t.Fatalf("bad plan %+v", p)
+	}
+	rewrite := func(orig string, pairs ...string) string {
+		t.Helper()
+		for j := 0; j < len(pairs); j += 2 {
+			if !strings.Contains(orig, pairs[j]) {
+				t.Fatalf("missing mutation %s", pairs[j])
+			}
+			orig = strings.Replace(orig, pairs[j], pairs[j+1], 1)
+		}
+		return orig
+	}
+	shifted := rewrite(s, "<duration>312</duration>", "<duration>313</duration>", "<end>312</end>", "<end>313</end>", "<out>86424</out>", "<out>86425</out>")
+	q, err := PlanSequenceReview([]byte(shifted))
+	if err != nil || q.Frames != 313 || q.Steps[len(q.Steps)-1].Frames != 25 {
+		t.Fatalf("recipe not derived from XML: %+v %v", q, err)
+	}
+	// No blanket acceptance from similar filenames, source types or bit-identical timing.
+	for _, tc := range []struct {
+		name    string
+		changes []string
+	}{
+		{"authored audio", []string{"<outputchannelindex>1</outputchannelindex>", "<outputchannelindex>1</outputchannelindex><clipitem/>"}},
+		{"track processing", []string{"<numOutputChannels>1</numOutputChannels>", "<numOutputChannels>1</numOutputChannels><filter/>"}},
+		{"unknown audio route", []string{"<downmix>0</downmix>", "<downmix>1</downmix>"}},
+		{"matte color", []string{"<blue>0</blue>", "<blue>255</blue>"}},
+		{"matte alpha", []string{"<alpha>0</alpha>", "<alpha>255</alpha>"}},
+		{"matte control duplicate", []string{"<red>0</red>", "<red>0</red><red>0</red>"}},
+		{"matte not covering tail", []string{"<end>312</end>", "<end>311</end>"}},
+		{"overlap matte", []string{"<start>288</start>", "<start>287</start>", "<out>86424</out>", "<out>86425</out>"}},
+		{"hole after overlay", []string{"<start>216</start>", "<start>217</start>"}},
+		{"source effect after overlay", []string{"<start>216</start>", "<start>216</start><filter><effect><effectid>Lumetri</effectid></effect></filter>"}},
+		{"active replacement for disabled picture", []string{"<enabled>FALSE</enabled>", "<enabled>TRUE</enabled>"}},
+		{"opacity changed", []string{"<effectid>opacity</effectid>", "<effectid>blend</effectid>"}},
+		{"upper op outside tested mode", []string{"<compositemode>texturize</compositemode>", "<compositemode>multiply</compositemode>"}},
+		{"hidden unsupported item on spare layer", []string{"<end>192</end>", "<end>192</end><sequence/>"}},
+		{"mixed rate", []string{"<timebase>24</timebase>", "<timebase>30</timebase>"}},
+		{"matte trim overflow", []string{"<in>86400</in>", "<in>9223372036854775807</in>"}},
+		{"lower clip disable", []string{"<start>216</start>", "<start>216</start><enabled>FALSE</enabled>"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if p, e := PlanSequenceReview([]byte(rewrite(s, tc.changes...))); e == nil {
+				t.Fatalf("accepted %+v", p)
+			}
+		})
+	}
+}

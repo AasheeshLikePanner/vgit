@@ -78,3 +78,5 @@ gap and saving it is not a solution: XML checkout now refuses that lossy
 conversion rather than dropping the annotations. Bare spacing still exports.
 There is no evidence for alpha over visible content or general generator
 support here; the source fixture also does not establish audio fidelity.
+
+For a single read-only render of the bounded source/Overlay/black-tail sequence, see [whole-sequence review](premiere-sequence-review.md).

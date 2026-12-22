@@ -58,6 +58,7 @@ Everything:
   vgit premiere snapshot-project <full-rev> ...   save an opaque local Premiere project copy
   vgit premiere restore-project <full-rev> ...    restore exact saved bytes to a new local file
   vgit premiere verify-project <full-rev> ...     compare a saved project to its local snapshot
+  vgit premiere preview-sequence cut.xml ...      render a bounded silent source/Overlay/matte sequence
   vgit premiere preview-overlay cut.xml ...       render a supported picture-only Overlay sample
   vgit premiere pin-render <full-commit> ...     record local review inputs before export
   vgit premiere verify-render pin.json ...       verify a completed Premiere review file
