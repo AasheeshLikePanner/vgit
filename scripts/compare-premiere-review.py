@@ -16,6 +16,7 @@ import time
 VIDEO = "width height pix_fmt sample_aspect_ratio field_order color_range color_space color_transfer color_primaries chroma_location"
 AUDIO = "sample_rate channels channel_layout"
 TIMING = "time_base start_pts duration_ts"
+AUDIO_FRAME_PROFILE = ("sample_fmt", "channels", "channel_layout", "sample_rate")
 PICTURE_PROFILE = ("width height pix_fmt sample_aspect_ratio interlaced_frame top_field_first "
                    "color_range color_space color_transfer color_primaries chroma_location").split()
 
@@ -107,6 +108,81 @@ def picture_profile(path, timeout):
     if first is None:
         raise ValueError("picture stream produced no decoded profile observations")
     return first, count
+
+
+def audio_profile(path, timeout):
+    """Validate observed decoded audio presentation before PCM conversion."""
+    command = ["ffprobe", "-v", "error", "-threads", "2", *local_demux(path),
+               "-select_streams", "a:0", "-show_frames", "-show_entries",
+               "frame=" + ",".join(AUDIO_FRAME_PROFILE) + ",nb_samples:frame_side_data=side_data_type",
+               "-of", "compact=p=1:nk=0", str(path)]
+    first = None
+    count = samples = 0
+    with tempfile.TemporaryFile(mode="w+t", encoding="utf-8") as output:
+        result = subprocess.run(command, stdout=output, stderr=subprocess.PIPE, check=True, timeout=timeout)
+        if result.stderr:
+            raise ValueError("ffprobe reported errors in decoded audio profile")
+        output.seek(0)
+        for line in output:
+            if not line.strip():
+                continue
+            fields = line.strip().split("|")
+            if fields[0] != "frame":
+                raise ValueError("decoded audio profile side data or invalid metadata requires separate review")
+            row = {}
+            for field in fields[1:]:
+                key, sep, value = field.partition("=")
+                if not sep or key not in (*AUDIO_FRAME_PROFILE, "nb_samples") or key in row:
+                    raise ValueError("decoded audio profile side data or invalid metadata requires separate review")
+                row[key] = value
+            if not row.get("sample_fmt") or any(not re.fullmatch(r"[1-9][0-9]{0,9}", row.get(k, "")) for k in ("channels", "nb_samples")):
+                raise ValueError("incomplete decoded audio profile")
+            if "sample_rate" in row and not re.fullmatch(r"[1-9][0-9]{0,9}", row["sample_rate"]):
+                raise ValueError("invalid decoded audio profile sample rate")
+            profile = tuple(row.get(k) for k in AUDIO_FRAME_PROFILE)
+            if first is None:
+                first = profile
+            elif profile != first:
+                raise ValueError(f"audio frame {count} changes decoded audio profile; requires separate presentation comparison")
+            count += 1
+            samples += int(row["nb_samples"])
+    if first is None:
+        raise ValueError("no decoded audio profile observations")
+    # FFprobe's frame schema can omit sample_rate. ashowinfo reports the
+    # actual decoded rate before PCM conversion. Count lines, not n (a filter
+    # can be reinitialized), and keep its verbose log on disk.
+    command = ["ffmpeg", "-hide_banner", "-nostdin", "-v", "info", "-xerror", "-threads", "2",
+               "-copyts", *local_demux(path), "-i", str(path), "-map", "0:a:0",
+               "-af", "ashowinfo", "-f", "null", "-"]
+    rates = set()
+    seen = seen_samples = 0
+    with tempfile.TemporaryFile(mode="w+t", encoding="utf-8") as output:
+        subprocess.run(command, stdout=subprocess.DEVNULL, stderr=output, check=True, timeout=timeout)
+        output.seek(0)
+        for line in output:
+            if not line.startswith("[Parsed_ashowinfo_"):
+                continue
+            if not re.search(r"\bn:\d+\b",line):
+                continue
+            rate = re.search(r"\brate:([1-9][0-9]*)\b",line)
+            nb = re.search(r"\bnb_samples:([1-9][0-9]*)\b",line)
+            ch = re.search(r"\bchannels:([1-9][0-9]*)\b",line)
+            fmt = re.search(r"\bfmt:(\w+)\b",line)
+            if not rate or not nb or not ch or not fmt:
+                raise ValueError("incomplete decoded audio profile rate observation")
+            if ch.group(1) != first[1] or fmt.group(1) != first[0]:
+                raise ValueError("decoded audio profile changed before rate observation")
+            rates.add(int(rate.group(1)))
+            if len(rates) != 1:
+                raise ValueError("decoded audio profile changes sample rate; requires separate presentation comparison")
+            seen += 1
+            seen_samples += int(nb.group(1))
+    if seen != count or seen_samples != samples or len(rates) != 1:
+        raise ValueError("decoded audio profile rate observations disagree with frame probe")
+    rate = next(iter(rates))
+    if first[3] is not None and int(first[3]) != rate:
+        raise ValueError("decoded audio profile rate observations disagree")
+    return (*first[:3], str(rate)), count, samples
 
 
 def hash_packets(path, decoded, kind, timeout, video_limit=None):
@@ -235,12 +311,20 @@ def compare(reference, candidate, timeout, require_audio=False, require_audible=
         return dict(equal=False, reason="decoded picture profile or picture count differs",
                     reference=dict(zip(PICTURE_PROFILE, left_profile)), reference_frames=left_count,
                     candidate=dict(zip(PICTURE_PROFILE, right_profile)), candidate_frames=right_count)
+    if len(a) == 2:
+        left_audio, right_audio = audio_profile(reference, timeout), audio_profile(candidate, timeout)
+        if left_audio != right_audio:
+            return dict(equal=False, reason="decoded audio profile or sample count differs",
+                        reference=left_audio, candidate=right_audio)
+        if left_audio[0][1] != str(a[1]["channels"]) or left_audio[0][3] != str(a[1]["sample_rate"]):
+            raise ValueError("decoded audio profile disagrees with stream header")
     matches = {}
     starts = {}
     for kind, label in [("v", "picture"), ("a", "audio")][:len(a)]:
         with hash_packets(reference, a, kind, timeout) as f, \
              hash_packets(candidate, b, kind, timeout) as g:
             n = 0
+            pcm_bytes = 0
             tb = None
             for x, y in zip_longest(records(f), records(g)):
                 if x != y:
@@ -252,10 +336,17 @@ def compare(reference, candidate, timeout, require_audio=False, require_audible=
                     elif isinstance(x, tuple) and n == 0:
                         starts[label] = decoded_start(x[2], tb)
                 n += isinstance(x, tuple)
+                if kind == "a" and isinstance(x, tuple):
+                    size = int(x[4])
+                    if size <= 0:
+                        raise ValueError("invalid decoded PCM packet size")
+                    pcm_bytes += size
             if not n:
                 raise ValueError(f"{label} stream produced no decoded packets")
             if kind == "v" and n != left_count:
                 raise ValueError("decoded picture profile count disagrees with picture hashes")
+            if kind == "a" and pcm_bytes != left_audio[2] * int(left_audio[0][1]) * 8:
+                raise ValueError("decoded audio sample count disagrees with PCM hashes")
             matches[label] = n
     measured = {}
     if require_audible:

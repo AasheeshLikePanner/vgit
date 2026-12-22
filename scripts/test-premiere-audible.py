@@ -71,6 +71,71 @@ class AudibleControls(unittest.TestCase):
         self.assertEqual(report["reference"][1]["codec_name"],"pcm_s16le")
         self.assertEqual(report["candidate"][1]["codec_name"],"pcm_s24le")
 
+    def test_midstream_audio_layout_change_behind_equal_headers_and_pcm_hashes(self):
+        import runpy
+        review = runpy.run_path(str(SCRIPT))
+        def ff(args, data=None):
+            return subprocess.run(["ffmpeg","-hide_banner","-loglevel","error","-threads","1",*args],
+                                  input=data,stdout=subprocess.PIPE,stderr=subprocess.PIPE,check=True,timeout=30).stdout
+        def mp3(source, mono=False):
+            encoded = ff(["-f","lavfi","-i",source,"-t","0.12",*(["-ac","1"] if mono else []),
+                          "-c:a","libmp3lame","-write_xing","0","-f","mp3","-"])
+            if encoded.startswith(b"ID3"):
+                encoded = encoded[10+sum(n<<i for n,i in zip(encoded[6:10],[21,14,7,0])):]
+            return encoded
+        stereo = mp3("anullsrc=r=48000:cl=stereo")
+        mono = mp3("anullsrc=r=48000:cl=mono")
+        tone = mp3("sine=f=440:r=48000", mono=True)
+        def mux(data):
+            return ff(["-f","mp3","-i","pipe:0","-f","lavfi","-i","color=s=32x32:r=24:d=0.7",
+                       "-c:a","copy","-c:v","libx264","-f","matroska","-"],data)
+        left,right=self.root/"switch-late.mkv",self.root/"switch-early.mkv"
+        left.write_bytes(mux(stereo+stereo+mono+tone))
+        right.write_bytes(mux(stereo+mono+mono+tone))
+        a,b=review["metadata"](left),review["metadata"](right)
+        self.assertEqual(a,b)
+        self.assertIn(a[1]["channels"],(1,2)) # headers agree despite internal changes
+        for kind in ("v","a"):
+            with review["hash_packets"](left,a,kind,30) as f, review["hash_packets"](right,b,kind,30) as g:
+                self.assertEqual(list(review["records"](f)),list(review["records"](g)))
+        def decoded_channels(path):
+            result=subprocess.run(["ffprobe","-v","error","-select_streams","a:0","-show_frames",
+                                   "-show_entries","frame=channels","-of","json",str(path)],
+                                  capture_output=True,text=True,check=True,timeout=30)
+            return [frame["channels"] for frame in json.loads(result.stdout)["frames"]]
+        self.assertEqual(decoded_channels(left),[2]*12+[1]*12)
+        self.assertEqual(decoded_channels(right),[2]*6+[1]*18)
+        for flags in ((),("--fast-reject",)):
+            p=subprocess.run([sys.executable,"-B",str(SCRIPT),"--timeout","30","--distinct-files","--require-audible",*flags,left,right],
+                             capture_output=True,text=True,timeout=90)
+            self.assertNotEqual(p.returncode,0,p.stdout)
+            self.assertIn("decoded audio profile",p.stdout+p.stderr)
+
+    def test_midstream_sample_rate_is_observed_before_pcm_normalization(self):
+        import re
+        def ff(args, data=None):
+            return subprocess.run(["ffmpeg","-hide_banner","-loglevel","error","-threads","1",*args],
+                                  input=data,stdout=subprocess.PIPE,stderr=subprocess.PIPE,check=True,timeout=30).stdout
+        def tone(rate):
+            d=ff(["-f","lavfi","-i",f"sine=f=440:r={rate}","-t","0.12","-ac","1","-c:a","libmp3lame",
+                  "-write_xing","0","-f","mp3","-"])
+            if d.startswith(b"ID3"):
+                d=d[10+sum(n<<i for n,i in zip(d[6:10],[21,14,7,0])):]
+            return d
+        data=ff(["-f","mp3","-i","pipe:0","-f","lavfi","-i","color=s=32x32:r=24:d=0.5",
+                 "-c:a","copy","-c:v","libx264","-f","matroska","-"],tone(48000)+tone(24000))
+        a,b=self.root/"rate-switch.mkv",self.root/"rate-switch-copy.mkv"
+        a.write_bytes(data);b.write_bytes(data)
+        probe=subprocess.run(["ffmpeg","-hide_banner","-nostdin","-v","info","-threads","1","-i",str(a),
+                              "-map","0:a:0","-af","ashowinfo","-f","null","-"],capture_output=True,text=True,check=True)
+        rates={int(v) for line in probe.stderr.splitlines() if line.startswith("[Parsed_ashowinfo_")
+               for v in re.findall(r"rate:(\d+)",line)}
+        self.assertEqual(rates,{48000,24000})
+        result=subprocess.run([sys.executable,"-B",str(SCRIPT),"--timeout","30","--distinct-files",
+                               "--require-audio",a,b],capture_output=True,text=True,timeout=90)
+        self.assertNotEqual(result.returncode,0,result.stdout)
+        self.assertIn("decoded audio profile changes sample rate",result.stderr+result.stdout)
+
     def test_silence_and_below_floor_do_not_count_as_audible(self):
         for name in ("silent","low"):
             with self.subTest(name=name):

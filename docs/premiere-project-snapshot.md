@@ -99,3 +99,28 @@ requests, does not reveal the local project path or any snapshot bytes, and
 does not block playback. An unavailable status is not proof that a backup
 was lost. Restore and run `vgit premiere verify-project` as described above
 to verify a specific local file against the revision.
+
+### Observe stored timing in other saved project pairs
+
+The source checkout also includes a read-only, bounded inspector for matching
+placed clips in two independently saved native projects:
+
+```sh
+python3 /path/to/vgit/scripts/premiere-observe-timeline.py before.prproj after.prproj
+```
+
+The inspector follows typed sequence → track group → track → item → subclip →
+clip → source relationships. It compares raw Start, End, InPoint and OutPoint
+only for unique matching sequence/track/ClipID identities with the same
+master and source UID. Numeric file-local object IDs are not compared between
+saves. It reports signed-64-bit-safe decimal tick strings, matched clip count
+and unclassified owner count. A changed source, moved track or missing matching
+clip is **unclassified**, not an inferred insert/delete or ripple. Duplicate,
+wrong-type, shared-owner or invalid timing graphs fail closed.
+
+The exact reviewed pair command above is still the only one that classifies
+the witnessed rolling-cut and nested-tail operations. This broader inspector
+merely observes four stored timing fields: no effects, captions, links, source
+media bytes, native render, or unrelated edits are certified. Even zero
+observed timing differences does not mean the projects are equal. It does not
+write either project or modify VGit's native snapshots.

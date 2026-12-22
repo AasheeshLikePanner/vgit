@@ -93,6 +93,17 @@ a certification of color intent or complete display presentation. Use a
 separately validated HDR workflow rather than removing the tags to make this
 check pass.
 
+The same comparator checks decoded audio sample format, channel count and
+observed layout on every frame before normalizing to PCM. It independently
+observes the decoded sample rate with FFmpeg's audio-frame diagnostics (some
+FFprobe versions omit it), requires stable profile and agreement with the
+stream channel/rate header, and checks frame/sample counts. It refuses
+mid-stream profile switches or unexpected observed audio frame side data.
+Identical normalized PCM hashes can conceal a stereo-to-mono transition;
+a real audible MP3-in-MKV control demonstrated that false-green. Different
+sample rates within one file are also refused. Absence of optional layout
+metadata is not proof of intended channel routing or mix semantics.
+
 ### When a review export is expected to contain audible sound
 
 Run `python3 scripts/compare-premiere-review.py --distinct-files --require-audible original.mov reopened.mov`.
