@@ -70,7 +70,7 @@ test("reset and close/open cycle during pending capture invalidate late reads",a
 });
 test("real UI, real UXP-read adapter, and event handlers complete without any mutating host API",async()=>{
  const fs=require("node:fs"),path=require("node:path"),vm=require("node:vm");
- const dom=new Map(["scratch-next","scratch-reset","scratch-status"].map(k=>[k,{addEventListener(_,cb){this.click=cb;}}]));
+ const dom=new Map(["scratch-next","scratch-reset","scratch-status","exposure-next","exposure-reset","exposure-status"].map(k=>[k,{addEventListener(_,cb){this.click=cb;}}]));
  const listeners=new Map();let value=0.75,file=SOURCE;
  const p={displayName:"Opacity",isTimeVarying:()=>false,getValueAtTime:()=>value},fx={getMatchName:()=> "AE.ADBE Opacity",getParamCount:()=>1,getParam:()=>p};
  const clip={getType:()=>1,getProjectItem:()=>({getId:()=>"asset"}),getMediaType:()=>"video",getTrackIndex:()=>1,

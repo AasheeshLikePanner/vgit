@@ -69,7 +69,15 @@ async function readOnce(ppro, call) {
     const params = [];
     for (let j=0; j<size; j++) {
       const param = await call(() => comp.getParam(j));
-      const label = id(param.displayName);
+      const rawLabel = param.displayName;
+      // The characterized Lumetri fixture has unnamed and whitespace-only native
+      // records. Their indices are retained, but they cannot identify an editable slot.
+      if (name === "AE.ADBE Lumetri" && (rawLabel == null ||
+          (typeof rawLabel === "string" && rawLabel.length <= 1024 && !rawLabel.trim()))) {
+        params.push({label:"",kind:"unobserved",reason:"unnamed Lumetri parameter"});
+        continue;
+      }
+      const label = id(rawLabel);
       const varying = await call(() => param.isTimeVarying());
       valid(typeof varying === "boolean", "Missing time-varying status.");
       if (!varying) {

@@ -34,13 +34,23 @@ def inspect(path):
     require(counts == {"VideoComponentParam": 106, "ArbVideoComponentParam": 24}, "Unexpected parameter record types.")
     exposed = [(slot, node.findtext(".//ParameterID")) for slot, node in refs if node.findtext(".//Name") == "Exposure"]
     require(exposed == [("19", "11")], "Unexpected exposure slot or parameter ID.")
+    labels = {int(slot): node.findtext(".//Name") for slot, node in refs}
+    light = [labels[i] for i in range(18,25)]
+    require(light == ["Light","Exposure","Contrast","Highlights","Shadows","Whites","Blacks"], "Unexpected Light group layout.")
+    exposure = dict(refs)["19"]
+    bounds = [float(exposure.findtext(x)) for x in ("LowerUIBound","UpperUIBound")]
+    require(bounds == [-5,5], "Unexpected Exposure UI bounds.")
+    require(exposure.findtext("StartKeyframe").split(",")[1] == "1.", "Unexpected saved Exposure scalar.")
+    unlabeled = sum(not (label or "").strip() for label in labels.values())
+    require(unlabeled == 52, "Unexpected unnamed group/parameter records.")
     records = list(comp.iter("PremiereFilterPrivateData"))
     require(len(records) == 1 and records[0].get("Encoding") == "base64", "Unexpected private record layout.")
     blob = base64.b64decode(records[0].text.strip(), validate=True)
     require(len(blob) == 128 and hashlib.sha256(blob).hexdigest() == BLOB_SHA, "Unexpected private bytes.")
     return {"source": SOURCE, "fixture_sha256": SHA, "component": "AE.ADBE Lumetri",
             "parameter_refs": len(refs), "saved_parameter_record_types": dict(counts), "exposure_slot": 19,
-            "exposure_parameter_id": 11, "component_private_bytes": len(blob), "component_private_sha256": BLOB_SHA,
+            "exposure_parameter_id": 11, "saved_exposure":1, "exposure_ui_range":bounds,
+            "light_group_slots_18_24":light, "unnamed_saved_records":unlabeled, "component_private_bytes": len(blob), "component_private_sha256": BLOB_SHA,
             "scope": "offline saved-file observations only; private data semantics and native UXP behavior unknown"}
 
 if __name__ == "__main__":

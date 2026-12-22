@@ -39,6 +39,8 @@ A single cloud scrub could start multiple 180-second proxy conversions as the ti
 
 The interactive demo uses prepared renders. The live review server reads source footage and renders new positions on demand. The public numbers describe a GitHub runner reading public S3 footage. [Demo](https://aasheeshlikepanner.github.io/vgit/) · [Reproduction instructions](cloud-benchmark.md)
 
+Local proxy and probe cache writes now reject an observed atomic replacement of a registered source, including replacements with equal byte length and modification time. The regression uses actual PCM decoding for the full proxy, window proxy and probe paths. New local revisions are checked using the repository’s registered ID scheme (sampled identity for large sources, full SHA-256 for legacy full-hash IDs). This is not retroactive validation of existing caches, a full-file proof for sampled IDs, or protection against arbitrary undetectable concurrent writes.
+
 Cloud byte reads use the version checked during media lookup. Strong ETags let the origin reject requests after replacement. Servers that only provide a modification date or no validator offer weaker guarantees. Existing repositories will refill the byte cache under the new keys on demand.
 
 In Chrome, I clicked the dialogue edit from *Tears of Steel*, played both alternatives one at a time, checked that the playhead followed each active video, and changed the selection after keeping it. Only the clicked edit expanded into two choices. After selecting the other three edits, the resolved sequence decoded and played.

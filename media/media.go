@@ -796,10 +796,11 @@ type Proxies struct {
 	Dir string
 	Reg *Registry
 
-	mu       sync.Mutex
-	inflight map[string]*call
-	running  map[string]*exec.Cmd // temp file -> the ffmpeg writing it
-	sem      chan struct{}
+	mu             sync.Mutex
+	inflight       map[string]*call
+	verifiedInputs map[tl.MediaID]proxyInput // last verified local file per media ID
+	running        map[string]*exec.Cmd      // temp file -> the ffmpeg writing it
+	sem            chan struct{}
 	// Nice runs builds at low CPU priority: in a server they happen in the
 	// background, and the frame someone is waiting for must win the CPU.
 	Nice bool
@@ -886,9 +887,78 @@ func (p *Proxies) WinPath(id tl.MediaID, k int64, video bool) string {
 	return filepath.Join(p.Dir, fmt.Sprintf("%s.w%d%s", key(id), k, ext))
 }
 
+// Keep the local file identity observed before probing or encoding starts. A
+// staged take can atomically replace the pathname even when size and mtime
+// are preserved. Do not publish the replacement's samples under the old ID.
+// Cloud reader URLs retain their own remote validation; they are not paths.
+type proxyInput struct {
+	id   tl.MediaID
+	path string
+	info os.FileInfo
+}
+
+func (p *Proxies) proxyInput(id tl.MediaID) (proxyInput, error) {
+	path, err := p.Reg.Readable(id)
+	if err != nil {
+		return proxyInput{}, err
+	}
+	src := proxyInput{id: id, path: path}
+	if !IsURL(path) {
+		src.info, err = os.Stat(path)
+	}
+	return src, err
+}
+
+func (src proxyInput) unchanged() error {
+	if src.info == nil {
+		return nil
+	}
+	now, err := os.Stat(src.path)
+	if err != nil || !os.SameFile(src.info, now) || src.info.Size() != now.Size() || !src.info.ModTime().Equal(now.ModTime()) {
+		return fmt.Errorf("proxy source changed during decode: %s", src.path)
+	}
+	return nil
+}
+
+// Verify the precise input path before publishing newly built cache data:
+// registry stat shortcuts alone cannot distinguish two same-size files
+// with identical mtimes. Verify once per local file revision, not once per
+// window. idLike uses the repository's existing registered identity scheme.
+func (p *Proxies) checkInput(src proxyInput) error {
+	if err := src.unchanged(); err != nil {
+		return err
+	}
+	if src.info == nil || !(strings.HasPrefix(string(src.id), "s1:") || strings.HasPrefix(string(src.id), "sha256:")) {
+		return nil
+	}
+	p.mu.Lock()
+	last, ok := p.verifiedInputs[src.id]
+	p.mu.Unlock()
+	if ok && last.path == src.path && os.SameFile(last.info, src.info) && last.info.Size() == src.info.Size() && last.info.ModTime().Equal(src.info.ModTime()) {
+		return nil
+	}
+	got, err := idLike(src.path, src.id)
+	if err != nil {
+		return err
+	}
+	if got != src.id {
+		return fmt.Errorf("proxy source changed: %s no longer matches %s", src.path, short(src.id))
+	}
+	if err := src.unchanged(); err != nil {
+		return err
+	}
+	p.mu.Lock()
+	if p.verifiedInputs == nil {
+		p.verifiedInputs = make(map[tl.MediaID]proxyInput)
+	}
+	p.verifiedInputs[src.id] = src
+	p.mu.Unlock()
+	return nil
+}
+
 // EnsureWindow builds window k of a long source (video and audio, whichever it has).
 func (p *Proxies) EnsureWindow(ctx context.Context, id tl.MediaID, k int64) error {
-	src, err := p.Reg.Readable(id)
+	src, err := p.proxyInput(id)
 	if err != nil {
 		return err
 	}
@@ -903,8 +973,8 @@ func (p *Proxies) EnsureWindow(ctx context.Context, id tl.MediaID, k int64) erro
 	}
 	from, win := fmt.Sprintf("%.6f", start), fmt.Sprintf("%.3f", WinLen)
 	if pr.Video && !pr.StillImage {
-		if err := p.once(ctx, p.WinPath(id, k, true), func(tmp string) []string {
-			return []string{"-hide_banner", "-loglevel", "error", "-y", "-ss", fmt.Sprintf("%.6f", math.Max(0, vfrom)), "-t", win, "-i", src,
+		if err := p.once(ctx, src, p.WinPath(id, k, true), func(tmp string) []string {
+			return []string{"-hide_banner", "-loglevel", "error", "-y", "-ss", fmt.Sprintf("%.6f", math.Max(0, vfrom)), "-t", win, "-i", src.path,
 				"-map", "0:v:0", "-an", "-vf", pr.Normalize() + "scale=-2:540:flags=lanczos,format=yuv420p",
 				"-c:v", "libx264", "-preset", "ultrafast", "-tune", "fastdecode", "-g", "1", "-crf", "20",
 				"-movflags", "+faststart", "-f", "mp4", tmp}
@@ -913,8 +983,8 @@ func (p *Proxies) EnsureWindow(ctx context.Context, id tl.MediaID, k int64) erro
 		}
 	}
 	if pr.Audio {
-		if err := p.once(ctx, p.WinPath(id, k, false), func(tmp string) []string {
-			return append(append([]string{"-hide_banner", "-loglevel", "error", "-y", "-ss", from, "-t", win, "-i", src}, pr.audioArgs()...), "-vn",
+		if err := p.once(ctx, src, p.WinPath(id, k, false), func(tmp string) []string {
+			return append(append([]string{"-hide_banner", "-loglevel", "error", "-y", "-ss", from, "-t", win, "-i", src.path}, pr.audioArgs()...), "-vn",
 				"-ac", "2", "-ar", "48000", "-c:a", "pcm_s16le", "-f", "wav", tmp)
 		}); err != nil {
 			return err
@@ -929,7 +999,7 @@ func (p *Proxies) AudioPath(id tl.MediaID) string { return filepath.Join(p.Dir, 
 // Ensure builds whichever proxies are missing. Concurrent calls for the same
 // media share one ffmpeg run; at most `parallel` run at once.
 func (p *Proxies) Ensure(ctx context.Context, id tl.MediaID) (video, audio string, err error) {
-	src, err := p.Reg.Readable(id)
+	src, err := p.proxyInput(id)
 	if err != nil {
 		return "", "", err
 	}
@@ -938,10 +1008,10 @@ func (p *Proxies) Ensure(ctx context.Context, id tl.MediaID) (video, audio strin
 		return "", "", err
 	}
 	if pr.Video {
-		if err := p.once(ctx, p.VideoPath(id), func(tmp string) []string {
-			args := []string{"-i", src}
+		if err := p.once(ctx, src, p.VideoPath(id), func(tmp string) []string {
+			args := []string{"-i", src.path}
 			if pr.StillImage {
-				args = []string{"-loop", "1", "-t", "1", "-i", src}
+				args = []string{"-loop", "1", "-t", "1", "-i", src.path}
 			}
 			return append(append([]string{"-hide_banner", "-loglevel", "error", "-y"}, args...),
 				"-map", "0:v:0", "-an", "-vf", pr.Normalize()+"scale=-2:540:flags=lanczos,format=yuv420p",
@@ -953,8 +1023,8 @@ func (p *Proxies) Ensure(ctx context.Context, id tl.MediaID) (video, audio strin
 		video = p.VideoPath(id)
 	}
 	if pr.Audio {
-		if err := p.once(ctx, p.AudioPath(id), func(tmp string) []string {
-			return append(append([]string{"-hide_banner", "-loglevel", "error", "-y", "-i", src}, pr.audioArgs()...), "-vn",
+		if err := p.once(ctx, src, p.AudioPath(id), func(tmp string) []string {
+			return append(append([]string{"-hide_banner", "-loglevel", "error", "-y", "-i", src.path}, pr.audioArgs()...), "-vn",
 				"-ac", "2", "-ar", "48000", "-c:a", "pcm_s16le", "-f", "wav", tmp)
 		}); err != nil {
 			return "", "", err
@@ -972,19 +1042,22 @@ func (p *Proxies) Probe(ctx context.Context, id tl.MediaID) (*Probe, error) {
 	if e := p.Reg.Entry(id); e != nil && e.Probe != nil && e.Probe.Ver >= probeVer {
 		return e.Probe, nil
 	}
-	src, err := p.Reg.Readable(id)
+	src, err := p.proxyInput(id)
 	if err != nil {
 		return nil, err
 	}
 	return p.probe(ctx, id, src)
 }
 
-func (p *Proxies) probe(ctx context.Context, id tl.MediaID, src string) (*Probe, error) {
+func (p *Proxies) probe(ctx context.Context, id tl.MediaID, src proxyInput) (*Probe, error) {
 	if e := p.Reg.Entry(id); e != nil && e.Probe != nil && e.Probe.Ver >= probeVer {
 		return e.Probe, nil
 	}
-	pr, err := ProbeFile(ctx, src)
+	pr, err := ProbeFile(ctx, src.path)
 	if err != nil {
+		return nil, err
+	}
+	if err := p.checkInput(src); err != nil {
 		return nil, err
 	}
 	p.Reg.mu.Lock()
@@ -996,7 +1069,7 @@ func (p *Proxies) probe(ctx context.Context, id tl.MediaID, src string) (*Probe,
 	return pr, nil
 }
 
-func (p *Proxies) once(ctx context.Context, out string, args func(tmp string) []string) error {
+func (p *Proxies) once(ctx context.Context, src proxyInput, out string, args func(tmp string) []string) error {
 	if _, err := os.Stat(out); err == nil {
 		return nil
 	}
@@ -1044,6 +1117,10 @@ func (p *Proxies) once(ctx context.Context, out string, args func(tmp string) []
 		if err != nil {
 			os.Remove(tmp)
 			return fmt.Errorf("proxy %s: %v: %s", filepath.Base(out), err, strings.TrimSpace(stderr.String()))
+		}
+		defer os.Remove(tmp)
+		if err := p.checkInput(src); err != nil {
+			return err
 		}
 		return os.Rename(tmp, out)
 	}()
