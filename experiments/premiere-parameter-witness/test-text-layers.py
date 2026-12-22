@@ -17,7 +17,7 @@ CLI = Path(__file__).with_name("check-text-layers.py")
 @unittest.skipUnless(REF, "set VGIT_TEXT_PROJECT to the pinned fade-in.prproj")
 class TextLayers(unittest.TestCase):
     def setUp(self):
-        self.t = tempfile.TemporaryDirectory()
+        self.t = tempfile.TemporaryDirectory(dir=os.environ.get("VGIT_TEST_SCRATCH_DIR"))
         self.addCleanup(self.t.cleanup)
         self.path = Path(self.t.name, "candidate.prproj")
         self.root = ET.fromstring(gzip.decompress(Path(REF).read_bytes()))
@@ -60,6 +60,33 @@ class TextLayers(unittest.TestCase):
     def test_box_width_only(self):
         r = self.change(lambda p: p.update(mWidth=423), "80")
         self.assertEqual(r["differencesByComponent"]["80"], ["textLayoutAndProperties", "sourcePayloadBytes"])
+
+    def test_real_edit_audit_refuses_all_three_records(self):
+        audit=self.check(0)["referenceEditAudit"]
+        self.assertEqual([(audit[k]["utf16CodeUnits"],audit[k]["fontEntries"],audit[k]["fontSizeEntries"])
+                          for k in ["78","80","81"]], [(13,14,14),(4,5,1),(0,1,1)])
+        for k in ["78","80"]:
+            self.assertIn("instance-name-also-contains-exact-source-text",audit[k]["blockers"])
+            self.assertIn("multiple-indexed-style-entries",audit[k]["blockers"])
+        for row in audit.values():
+            self.assertTrue(row["payloadHasBinaryHash"])
+            self.assertEqual(row["verdict"],"no-supported-offline-substitution")
+
+    def test_storage_identity_drift_with_unchanged_payload_cannot_pass(self):
+        self.idx["91"].find("StartKeyframeValue").set("BinaryHash","different-record")
+        r=self.check(1)
+        self.assertEqual(r["differencesByComponent"],{})
+        self.assertTrue(r["otherParsedXmlChanged"])
+
+    def test_equal_utf16_length_does_not_hide_change_to_populated_multistyle_title(self):
+        def edit(p):
+            old=p["mStyleSheet"]["mText"];new=old.replace("01","02",1)
+            self.assertEqual(len(old.encode("utf-16le")),len(new.encode("utf-16le")))
+            self.assertNotEqual(old,new);p["mStyleSheet"]["mText"]=new
+        r=self.change(edit)
+        self.assertEqual(r["differencesByComponent"],{"78":["text","sourcePayloadBytes"]})
+        self.assertFalse(r["otherParsedXmlChanged"])
+        self.assertIn("instance-name-also-contains-exact-source-text",r["referenceEditAudit"]["78"]["blockers"])
 
     def test_private_data(self):
         self.idx["78"].find("PremiereFilterPrivateData").text = "AQ=="

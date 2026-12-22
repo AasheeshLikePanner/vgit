@@ -107,3 +107,33 @@ func TestSequencePreviewRasterAgreement(t *testing.T) {
 		}
 	}
 }
+
+// This is an explicitly generated clock conversion of the known XML, not an
+// independently exported NTSC Premiere sequence.
+func TestSequenceReviewFractionalClockRequiresExactAdobeTicks(t *testing.T) {
+	b, err := os.ReadFile("testdata/workflow-showcase/premiere-synthetic.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := strings.ReplaceAll(string(b), "<ntsc>FALSE</ntsc>", "<ntsc>TRUE</ntsc>")
+	s = strings.NewReplacer("<pproTicksOut>762048000000</pproTicksOut>", "<pproTicksOut>762810048000</pproTicksOut>", "<pproTicksOut>254016000000</pproTicksOut>", "<pproTicksOut>254270016000</pproTicksOut>").Replace(s)
+	p, err := PlanSequenceReview([]byte(s))
+	if err != nil || p.Overlay.Rate.N != 24000 || p.Overlay.Rate.D != 1001 {
+		t.Fatalf("wrong plan rate: %+v, %v", p, err)
+	}
+	for _, part := range [][2]string{
+		{"<pproTicksOut>762810048000</pproTicksOut>", "<pproTicksOut>762810047999</pproTicksOut>"},
+		{"<pproTicksIn>0</pproTicksIn>", ""},
+		{"<displayformat>NDF</displayformat>", "<displayformat>DF</displayformat>"},
+		{"<frame>0</frame>", "<frame>1</frame>"},
+		{"<ntsc>TRUE</ntsc>", "<ntsc>FALSE</ntsc>"},
+	} {
+		bad := strings.Replace(s, part[0], part[1], 1)
+		if bad == s {
+			t.Fatal("absent test mutation")
+		}
+		if _, e := PlanSequenceReview([]byte(bad)); e == nil {
+			t.Fatal("admitted incompatible clock or tick pair")
+		}
+	}
+}

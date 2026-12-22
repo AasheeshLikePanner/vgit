@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Experimental offline writer for two characterized static Motion scalars, never in-place."""
+"""Experimental offline writer for characterized static Motion scalar or XY fields, never in-place."""
 import argparse
 from decimal import Decimal
 import hashlib
@@ -10,6 +10,7 @@ import runpy
 import sys
 import xml.etree.ElementTree as ET
 import zlib
+from xml.parsers import expat
 
 S = runpy.run_path(str(Path(__file__).with_name("premiere-static-opacity.py")))
 need = S["valid"]
@@ -17,11 +18,19 @@ TICK = S["STATIC_TICK"]
 PRIVATE_HASH = "3805854c-243a-c4be-bd40-a8a40000000e"
 LABELS = ["Position","Scale","Scale Width"," ","Rotation","Anchor Point","Anti-flicker Filter"]
 SPEC = {"Scale":(1,"2","0","10000",0,200), "Rotation":(4,"3","-32768","32767",-360,360)}
+POINT_SLOTS = {"Position": 0, "Anchor Point": 5}
+POINT_SUFFIX = "0,0,0,0,0,0,5,4,0,0,0,0"
+POINT_NUMBER = re.compile(r"(?:0(?:\.[0-9]{1,17})?|1(?:\.0{1,17})?)\Z")
 NUMBER = re.compile(r"-?(?:0|[1-9][0-9]{0,2})(?:\.[0-9]{0,3})?\Z")
 DIGEST = lambda b: hashlib.sha256(b).hexdigest()
 
 
 def decimal_value(value, label):
+    if label in POINT_SLOTS:
+        parts=value.split(":")
+        need(len(parts)==2 and all(POINT_NUMBER.fullmatch(x) for x in parts),
+             "expected two explicit decimal coordinates x:y in [0,1], no exponents")
+        return tuple(map(Decimal,parts))
     need(isinstance(value,str) and NUMBER.fullmatch(value), "expected bounded decimal without exponent")
     num=Decimal(value)
     need(SPEC[label][4] <= num <= SPEC[label][5], "outside experimental scalar range")
@@ -32,6 +41,25 @@ def one(items, msg):
     items=list(items)
     need(len(items)==1,msg)
     return items[0]
+
+
+def point_span(xml, param_id, field):
+    # Locate the selected object by XML nesting, never by the first matching XY.
+    parser=expat.ParserCreate()
+    stack=[]; starts=[]
+    def start(tag,attrs):
+        if len(stack)==2 and stack[-1]==("PointComponentParam",param_id) and tag=="StartKeyframe" and not attrs:
+            starts.append(parser.CurrentByteIndex)
+        stack.append((tag,attrs.get("ObjectID")))
+    parser.StartElementHandler=start
+    parser.EndElementHandler=lambda _: stack.pop()
+    parser.Parse(xml,True)
+    pos=one(starts,"ambiguous point key")
+    prefix=("<StartKeyframe>"+TICK+",").encode("ascii")
+    literal=prefix+field.encode("ascii")+(","+POINT_SUFFIX+"</StartKeyframe>").encode("ascii")
+    need(xml.startswith(literal,pos),"not an exact literal static XY key")
+    pos+=len(prefix)
+    return pos,pos+len(field)
 
 
 def locate(xml, clip_id, fx_id, param_id, label):
@@ -53,6 +81,16 @@ def locate(xml, clip_id, fx_id, param_id, label):
     def attached(path,attr,key):
         ref=one(owners(attr,key),"ambiguous or absent graph reference for "+key)
         return one((obj for obj in root if ref in obj.findall(path)),"wrong owner for "+key)
+    def check_slots(owner, table_path, item_tag):
+        # A unique ObjectRef does not suffice: two DISTINCT references can
+        # still claim the same serialized owner slot. Do not choose one by XML order.
+        table=one(owner.findall(table_path),"ambiguous or missing owner list")
+        seen=set()
+        for item in table:
+            slot=item.get("Index","")
+            need(item.tag==item_tag and re.fullmatch(r"(?:0|[1-9][0-9]{0,9})",slot) and slot not in seen,
+                 "duplicate or unrecognized indexed owner slot in "+table_path)
+            seen.add(slot)
     for key in (clip_id,fx_id,param_id):
         need(re.fullmatch("[1-9][0-9]{0,9}",key) and key in ids,"unknown object ID")
     clip,fx,param=(ids[i] for i in (clip_id,fx_id,param_id))
@@ -64,8 +102,13 @@ def locate(xml, clip_id, fx_id, param_id, label):
     track=attached("ClipTrack/ClipItems/TrackItems/TrackItem","ObjectRef",clip_id)
     need(track.tag=="VideoClipTrack" and bool(track.get("ObjectUID")), "clip is not on a video track")
     group=attached("TrackGroup/Tracks/Track","ObjectURef",track.get("ObjectUID"))
-    need(group.tag=="VideoTrackGroup" and attached("TrackGroups/TrackGroup/Second","ObjectRef",group.get("ObjectID")).tag=="Sequence",
-         "track not on unique native sequence")
+    need(group.tag=="VideoTrackGroup","track not on a video track group")
+    sequence=attached("TrackGroups/TrackGroup/Second","ObjectRef",group.get("ObjectID"))
+    need(sequence.tag=="Sequence","track not on unique native sequence")
+    check_slots(chain,"ComponentChain/Components","Component")
+    check_slots(track,"ClipTrack/ClipItems/TrackItems","TrackItem")
+    check_slots(group,"TrackGroup/Tracks","Track")
+    check_slots(sequence,"TrackGroups","TrackGroup")
     resolved=[ids.get(i.get("ObjectRef")) for i in chain.findall("ComponentChain/Components/Component")]
     need(all(i is not None for i in resolved) and sum(i.findtext("MatchName")=="AE.ADBE Motion" for i in resolved)==1,
          "ambiguous or unresolved Motion chain")
@@ -94,6 +137,17 @@ def locate(xml, clip_id, fx_id, param_id, label):
     params=[ids[r.get("ObjectRef")] for r in refs]
     need([p.findtext("Name") for p in params]==LABELS and
          [p.findtext("ParameterID") for p in params]==list(map(str,range(1,8))),"unknown/localized Motion labels or IDs")
+    if label in POINT_SLOTS:
+        slot=POINT_SLOTS[label]
+        need(params[slot] is param and one(owners("ObjectRef",param_id),"shared parameter") is refs[slot],"wrong point parameter")
+        need(param.tag=="PointComponentParam" and param.attrib=={"ObjectID":param_id,"Version":"3","ClassID":"ca81d347-309b-44d2-acc7-1c572efb973c"} and
+             [n.tag for n in param]==["Name","IsTimeVarying","ParameterControlType","StartKeyframe","ParameterID"] and
+             all(not n.attrib and not len(n) for n in param) and param.findtext("IsTimeVarying")=="false" and
+             param.findtext("ParameterControlType")=="6","animated, cached or unknown static point")
+        fields=param.findtext("StartKeyframe","").split(",")
+        need(len(fields)==14 and fields[0]==TICK and ",".join(fields[2:])==POINT_SUFFIX,"unknown saved point suffix")
+        decimal_value(fields[1],label)
+        return fields[1],point_span(xml,param_id,fields[1])
     slot,control,lo,hi,_,_=SPEC[label]
     need(params[slot] is param and one(owners("ObjectRef",param_id),"shared parameter") is refs[slot],"wrong parameter")
     tags=["Name","IsTimeVarying","ParameterControlType","StartKeyframe","LowerBound","UpperBound","ParameterID"]
@@ -125,8 +179,13 @@ def run(a):
     key=(a.clip_id,a.effect_id,a.param_id,a.parameter)
     field,(start,end)=locate(xml,*key)
     need(decimal_value(field,a.parameter)==old,"stale expected scalar")
-    newfield=format(new,"f")
-    if "." not in newfield: newfield+="."
+    if a.parameter in POINT_SLOTS:
+        # Do not rewrite an unchanged axis just because the supplied formatting differed.
+        prev=field.split(":")
+        newfield=":".join(prev[i] if old[i]==new[i] else format(new[i],"f") for i in range(2))
+    else:
+        newfield=format(new,"f")
+        if "." not in newfield: newfield+="."
     replacement=xml[:start]+newfield.encode("ascii")+xml[end:]
     need(locate(replacement,*key)[0]==newfield,"cannot resolve target after change")
     if a.mode=="edit":S["publish_copy"](a.source,a.scratch,raw,replacement)
@@ -140,7 +199,7 @@ def run(a):
 
 if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__);p.add_argument("mode",choices=["edit","verify"]);p.add_argument("source",type=Path)
-    p.add_argument("--scratch",type=Path,required=True);p.add_argument("--parameter",choices=SPEC.keys(),required=True)
+    p.add_argument("--scratch",type=Path,required=True);p.add_argument("--parameter",choices=[*SPEC,*POINT_SLOTS],required=True)
     for arg in ("clip-id","effect-id","param-id","sha256","expect"):
         p.add_argument("--"+arg,required=True)
     p.add_argument("--set",dest="target",required=True)

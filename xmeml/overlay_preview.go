@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/xml"
 	"fmt"
+	tl "github.com/AasheeshLikePanner/vgit/timeline"
 	"io"
 	"math"
 	"net/url"
@@ -15,7 +16,8 @@ import (
 // OverlayPreviewPlan describes a bounded picture-only reconstruction. It is
 // not an editable import or a claim that arbitrary Premiere effects round-trip.
 type OverlayPreviewPlan struct {
-	Width, Height, FPS, OffsetX, OffsetY int
+	Width, Height, FPS, OffsetX, OffsetY int // FPS is the legacy nominal timebase. Use Rate for physical timing.
+	Rate                                 tl.Rat
 	Base                                 []OverlayPreviewSource
 	Upper                                OverlayPreviewSource
 }
@@ -169,7 +171,31 @@ func (n *overlayNode) shape(single, repeat, attrs string) bool {
 }
 func oi(s string) (int64, bool) { x, e := strconv.ParseInt(s, 10, 64); return x, e == nil }
 func orate(n *overlayNode) bool {
-	return n.shape("timebase ntsc", "", "") && n.val("timebase") == "24" && n.val("ntsc") == "FALSE"
+	return n.shape("timebase ntsc", "", "") && n.val("timebase") == "24" && (n.val("ntsc") == "FALSE" || n.val("ntsc") == "TRUE")
+}
+func overlayRate(n *overlayNode) tl.Rat {
+	if n.val("ntsc") == "TRUE" {
+		return tl.R(24000, 1001)
+	}
+	return tl.I(24)
+}
+
+// Every rate declaration including file and sequence timecode must agree;
+// 23.976 is not 24. This recipe does no frame-rate conversion.
+func oneOverlayClock(n *overlayNode, rate tl.Rat) bool {
+	if n.tag == "rate" && (!orate(n) || overlayRate(n) != rate) {
+		return false
+	}
+	if n.tag == "timecode" && rate.D != 1 && (!n.shape("rate string frame displayformat", "", "") ||
+		n.one("rate") == nil || n.val("displayformat") != "NDF" || n.val("frame") != "0" || n.val("string") != "00:00:00:00") {
+		return false
+	}
+	for _, c := range n.children {
+		if !oneOverlayClock(c, rate) {
+			return false
+		}
+	}
+	return true
 }
 func ostill(n *overlayNode) bool {
 	for _, k := range []string{"pixelaspectratio", "anamorphic", "fielddominance", "alphatype"} {
@@ -280,6 +306,10 @@ func PlanOverlayPreview(data []byte, start, end int64) (OverlayPreviewPlan, erro
 	if !s.shape("uuid duration rate name media timecode labels logginginfo", "", "id TL.SQAudioVisibleBase TL.SQVideoVisibleBase TL.SQVisibleBaseTime TL.SQAVDividerPosition TL.SQHideShyTracks TL.SQHeaderWidth TL.SQDataTrackViewControlState Monitor.ProgramZoomOut Monitor.ProgramZoomIn TL.SQTimePerPixel MZ.EditLine MZ.Sequence.PreviewFrameSizeHeight MZ.Sequence.PreviewFrameSizeWidth MZ.Sequence.AudioTimeDisplayFormat MZ.Sequence.PreviewRenderingClassID MZ.Sequence.PreviewRenderingPresetCodec MZ.Sequence.PreviewRenderingPresetPath MZ.Sequence.PreviewUseMaxRenderQuality MZ.Sequence.PreviewUseMaxBitDepth MZ.Sequence.EditingModeGUID MZ.Sequence.VideoTimeDisplayFormat MZ.WorkOutPoint MZ.WorkInPoint explodedTracks") || !orate(s.one("rate")) {
 		return bad("unsupported sequence settings")
 	}
+	rate := overlayRate(s.one("rate"))
+	if !oneOverlayClock(s, rate) || end*rate.D > 3600*rate.N || (end-start)*rate.D > 60*rate.N {
+		return bad("mixed or unsupported frame clock or timecode")
+	}
 	d, ok := oi(s.val("duration"))
 	if !ok || d < end {
 		return bad("window outside declared duration")
@@ -293,7 +323,7 @@ func PlanOverlayPreview(data []byte, start, end int64) (OverlayPreviewPlan, erro
 		width, height = 1920, 1080
 	}
 	if !m.shape("video audio", "", "") || !v.shape("format", "track", "") || !f.shape("samplecharacteristics", "", "") || !orect(sc, true, width, height) {
-		return bad("expected progressive square-pixel 720p or 1080p video at 24 fps")
+		return bad("expected progressive square-pixel 720p or 1080p video on a matched 24 or 24000/1001 clock")
 	}
 	if audio := m.one("audio"); audio != nil {
 		if !audio.shape("numOutputChannels format outputs", "track", "") {
@@ -416,6 +446,7 @@ func PlanOverlayPreview(data []byte, start, end int64) (OverlayPreviewPlan, erro
 		return bad("lower pictures leave an uncovered tail")
 	}
 	plan.Width, plan.Height, plan.FPS = width, height, 24
+	plan.Rate = rate
 	return plan, nil
 }
 
@@ -426,13 +457,20 @@ func previewSource(defs map[string]*overlayNode, c *overlayNode, ts, te, lo, hi 
 	if !a || !b || i < 0 || o > 24*60*60 || o <= i || o-i != te-ts || !orate(c.one("rate")) || !ostill(c) {
 		return none, false
 	}
+	rate := overlayRate(c.one("rate"))
+	// For the new fractional-rate shape require both independent Adobe
+	// tick declarations in addition to the XML frame offsets.
+	if rate.D != 1 && (c.one("pproTicksIn") == nil || c.one("pproTicksOut") == nil) {
+		return none, false
+	}
+	ticksPerFrame := int64(254016000000) * rate.D / rate.N
 	for _, k := range []string{"pproTicksIn", "pproTicksOut"} {
 		if len(c.list(k)) != 0 {
 			w := i
 			if k == "pproTicksOut" {
 				w = o
 			}
-			if ticks, ok := oi(c.val(k)); !ok || ticks != w*10584000000 {
+			if ticks, ok := oi(c.val(k)); !ok || ticks != w*ticksPerFrame {
 				return none, false
 			}
 		}

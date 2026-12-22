@@ -42,7 +42,7 @@ def normalized(value):
                       separators=(",", ":")).encode("ascii")
 
 
-def load(path, pinned=False):
+def load(path, pinned=False, edit_audit=None):
     with Path(path).open("rb") as stream:
         packed = stream.read(LIMIT + 1)
     need(len(packed) <= LIMIT, "compressed input exceeds diagnostic limit")
@@ -95,17 +95,36 @@ def load(path, pinned=False):
             "documentProperties": digest(normalized({k: v for k, v in doc.items() if k != "mTextParam"})),
             "sourcePayloadBytes": digest(raw),
         }
-        # Keep all graph data, including the binding, private component state and non-source
-        # controls, in the independent remainder check. Remove only the payload and its
-        # storage hash (covered by exact decoded-byte comparison); preserve all other attrs.
+        if edit_audit is not None:
+            # Describe only the pinned author's baseline, not arbitrary candidate title text.
+            need(pinned, "edit audit only supports the pinned reference")
+            text = sheet["mText"]
+            families = sheet["mFontName"]["mParamValues"]
+            sizes = sheet["mFontSize"]["mParamValues"]
+            blockers = ["unverified-source-payload-storage-metadata"]
+            if not text:
+                blockers.append("empty-text-cannot-take-a-different-equal-length-replacement")
+            if text and comp.findtext("Component/InstanceName") == text:
+                blockers.append("instance-name-also-contains-exact-source-text")
+            if len(families)>1 or len(sizes)>1:
+                blockers.append("multiple-indexed-style-entries")
+            edit_audit[oid] = {
+                "sourceParameter": pid, "utf16CodeUnits": len(text.encode("utf-16le"))//2,
+                "fontEntries":len(families), "fontSizeEntries":len(sizes),
+                "shadowMapEntries":len(doc.get("mShadowFontMap", [])),
+                "payloadHasBinaryHash":bool(value.get("BinaryHash")),
+                "verdict":"no-supported-offline-substitution", "blockers":blockers,
+            }
+        # Compare the payload via its actual bytes above. Retain *all* attributes here:
+        # especially BinaryHash, whose maintenance semantics have not been established.
         value.text = "source-payload-compared-separately"
-        value.attrib.pop("BinaryHash", None)
     need(result, "no identified text components")
     return result, digest(ET.tostring(root))
 
 
 def compare(reference, candidate):
-    before, rest = load(reference, True)
+    edit_audit = {}
+    before, rest = load(reference, True, edit_audit)
     after, other = load(candidate)
     need(set(before) == set(after), "text component IDs changed; cannot pair by label or order")
     changes = {}
@@ -116,7 +135,7 @@ def compare(reference, candidate):
             changes[key] = delta
     rest_changed = rest != other
     return {"scope": "pinned-creator-source-text-records", "sourceRecordsCompared": len(before),
-            "differencesByComponent": changes, "otherParsedXmlChanged": rest_changed,
+            "referenceEditAudit":edit_audit,"differencesByComponent": changes, "otherParsedXmlChanged": rest_changed,
             "status": "drift" if changes or rest_changed else "matched-saved-state",
             "nativeRenderVerified": False, "nativeEditabilityVerified": False}
 

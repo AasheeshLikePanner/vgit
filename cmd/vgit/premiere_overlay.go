@@ -79,7 +79,7 @@ func cmdPremiereOverlayPreview(args []string) error {
 	stop, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	mp4 := filepath.Join(stage, "picture.mp4")
-	if err := play.RenderPremiereOverlayAtRaster(stop, mp4, base, upper, plan.OffsetX, plan.OffsetY, play.PreviewRaster{Width: plan.Width, Height: plan.Height}); err != nil {
+	if err := play.RenderPremiereOverlayAtRate(stop, mp4, base, upper, plan.OffsetX, plan.OffsetY, play.PreviewRaster{Width: plan.Width, Height: plan.Height}, plan.Rate); err != nil {
 		return err
 	}
 	// Publish only a fully verified file and do not clobber an existing or

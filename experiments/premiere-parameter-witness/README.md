@@ -139,9 +139,42 @@ python3 scripts/premiere-motion-scalar-scratch.py edit shake.prproj \
 ```
 Use `verify` in place of `edit` to independently read the same pair. Both
 resolve ownership through the clip, component chain, video track and sequence.
+Each indexed ownership list on that path must have distinct, unambiguous slot numbers;
+a new source digest does not make two references occupying the same slot safe.
 The candidate must match the exact expected decompressed byte string, including
 all other parameters, private fields, and sibling animation. Recompressing
 changes the container bytes. Tests use three distinct creator projects (shake,
 mask exercise, progress bar); six actual file edits cover both controls in each.
 Run `VGIT_CREATOR_MOTION_ROOT=/path/to/Premiere_materials python3 scripts/test-premiere-motion-scalar-scratch.py -v`.
 No claim about Premiere's live graph, save/reopen, or rendered pixels.
+
+**Why the pinned titles are read-only.** This saved creator clip (55, component
+chain 65) has two populated titles and one empty title. In both populated titles
+the same complete Unicode string occurs twice: inside the source payload and in
+the component's plain XML InstanceName. Their font maps have 14 and 5 explicit
+indices respectively, with additional shadow-font metadata. Entries are not proof
+of 14 or 5 *distinct styles*. The third title cannot take a different string of
+the same UTF-16 length because it is empty. Replacing one code unit inside a
+run would not establish that the second copy and the payload's BinaryHash metadata
+are consistent. The audit therefore refuses all three as offline write targets.
+A native authoring/resave pair is needed to characterize which related fields
+Premiere updates. A byte-identical payload with *changed* BinaryHash metadata
+is now reported as XML drift rather than silently treated as preserved.
+
+**Static Position and Anchor Point.** The same opt-in scratch command also
+accepts `--parameter Position` or `--parameter 'Anchor Point'`, with
+`--expect x:y --set x:y` in raw saved coordinates, not screen pixels. This
+subset only accepts finite plain decimals in [0,1], up to 17 fractional
+digits; it does not infer coordinates from sequence or media dimensions.
+For the shake example above, choose `--param-id 100 --parameter 'Anchor Point'
+--expect 0.5:0.5 --set 0.5:0.125`. That clip's Position **is animated**
+and is refused. Do not use this to adjust motion paths.
+
+Only a v3 PointComponentParam with explicit static flag, expected owner and
+no cached or animated values is eligible. The entire serialized suffix must
+be the fixture-observed `0,0,0,0,0,0,5,4,0,0,0,0`; its semantics are not
+guessed or rewritten. After writing, only the coordinate field in decompressed
+XML may differ. An unchanged axis retains its original numeric spelling. Tests
+exercise five real static edits across three creator projects plus animated,
+unexpected suffix/tangent, precision/range and wrong-parameter checks. The
+native UI result, coordinate conversion and final pixels are still unverified.

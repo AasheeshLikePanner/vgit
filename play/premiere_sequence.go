@@ -42,7 +42,15 @@ func RenderPremiereSequenceReview(ctx context.Context, output string, steps []Se
 
 // RenderPremiereSequenceAtRaster accepts a bounded plan with private staged inputs.
 func RenderPremiereSequenceAtRaster(ctx context.Context, output string, steps []SequenceReviewInput, total int64, raster PreviewRaster) error {
-	if !raster.valid() || len(steps) < 2 || len(steps) > 16 || total < 3 || total > 1440 {
+	return RenderPremiereSequenceAtRate(ctx, output, steps, total, raster, tl.I(24))
+}
+
+// RenderPremiereSequenceAtRate emits one silent review on the declared source frame grid.
+func RenderPremiereSequenceAtRate(ctx context.Context, output string, steps []SequenceReviewInput, total int64, raster PreviewRaster, rate tl.Rat) error {
+	if !validPreviewRate(rate) {
+		return errors.New("unsupported review clock")
+	}
+	if !raster.valid() || len(steps) < 2 || len(steps) > 16 || total < 3 || total > 60*rate.N/rate.D {
 		return errors.New("invalid sequence review recipe")
 	}
 	args := []string{"-hide_banner", "-v", "error", "-xerror", "-nostdin", "-y", "-filter_complex_threads", "1"}
@@ -66,21 +74,21 @@ func RenderPremiereSequenceAtRaster(ctx context.Context, output string, steps []
 				return errors.New("black generator only supported as final step")
 			}
 			blacks++
-			graph = append(graph, fmt.Sprintf("color=c=black:s=%dx%d:r=24,trim=end_frame=%d,setpts=PTS-STARTPTS,format=yuv420p%s", raster.Width, raster.Height, n, out))
+			graph = append(graph, fmt.Sprintf("color=c=black:s=%dx%d:r=%s,trim=end_frame=%d,setpts=PTS-STARTPTS,format=yuv420p%s", raster.Width, raster.Height, rate.String(), n, out))
 		case "source", "overlay":
 			if s.In < 0 || s.Out <= s.In || s.Out-s.In != n || s.File == "" {
 				return errors.New("invalid source step")
 			}
 			if step.Kind == "overlay" {
 				overs++
-				if s.In != 0 || s.Out > 240 {
+				if s.In != 0 || s.Out > 10*rate.N/rate.D {
 					return errors.New("invalid Overlay window")
 				}
 			}
 			bound, ok := checked[s.File]
 			if !ok {
 				var err error
-				bound, err = overlayInputFrames(ctx, s.File, raster)
+				bound, err = overlayInputFrames(ctx, s.File, raster, rate)
 				if err != nil {
 					return err
 				}
@@ -102,15 +110,20 @@ func RenderPremiereSequenceAtRaster(ctx context.Context, output string, steps []
 	if sum != total || overs != 1 || blacks != 1 {
 		return errors.New("incomplete sequence review recipe")
 	}
-	graph = append(graph, fmt.Sprintf("%sconcat=n=%d:v=1:a=0,settb=1/24,setpts=N[v]", labels.String(), len(steps)), fmt.Sprintf("anullsrc=r=48000:cl=stereo,atrim=end_sample=%d,asetpts=PTS-STARTPTS[a]", total*2000))
-	args = append(args, "-filter_complex", strings.Join(graph, ";"), "-map", "[v]", "-map", "[a]", "-r", "24", "-fps_mode", "cfr", "-c:v", "libx264", "-threads:v", "2", "-preset", "fast", "-crf", "12", "-pix_fmt", "yuv420p", "-c:a", "aac", "-threads:a", "1", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", "-f", "mp4", output)
+	graph = append(graph, fmt.Sprintf("%sconcat=n=%d:v=1:a=0,settb=%d/%d,setpts=N[v]", labels.String(), len(steps), rate.D, rate.N), fmt.Sprintf("anullsrc=r=48000:cl=stereo,atrim=end_sample=%d,asetpts=PTS-STARTPTS[a]", total*(48000*rate.D/rate.N)))
+	args = append(args, "-filter_complex", strings.Join(graph, ";"), "-map", "[v]", "-map", "[a]", "-r", rate.String(), "-fps_mode", "cfr", "-c:v", "libx264", "-threads:v", "2", "-preset", "fast", "-crf", "12", "-pix_fmt", "yuv420p", "-c:a", "aac", "-threads:a", "1", "-ar", "48000", "-ac", "2", "-movie_timescale", "48000", "-video_track_timescale", "24000", "-movflags", "+faststart", "-f", "mp4", output)
 	b, err := exec.CommandContext(ctx, "ffmpeg", args...).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("render sequence review: %w: %s", err, strings.TrimSpace(string(b)))
 	}
-	probe, err := media.ProbeReviewRender(ctx, output, media.ReviewProfile{Width: raster.Width, Height: raster.Height, Rate: tl.I(24), Frames: total, AudioCh: 2, AudioHz: 48000})
+	probe, err := media.ProbeReviewRender(ctx, output, media.ReviewProfile{Width: raster.Width, Height: raster.Height, Rate: rate, Frames: total, AudioCh: 2, AudioHz: 48000})
 	if err != nil {
 		return fmt.Errorf("verify sequence timing/coverage: %w", err)
+	}
+	want := tl.R(total*rate.D, rate.N)
+	wantSamples := total * (48000 * rate.D / rate.N)
+	if !probe.AudioStreamDuration.Eq(want) || probe.DecodedAudioSamples < wantSamples || probe.DecodedAudioSamples-wantSamples >= 1024 {
+		return errors.New("silent AAC coverage does not exactly span the sequence")
 	}
 	if probe.VideoCodec != "h264" || probe.AudioCodec != "aac" {
 		return errors.New("incorrect output codecs")

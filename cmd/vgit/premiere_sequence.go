@@ -20,7 +20,7 @@ func cmdPremiereSequenceReview(args []string) error {
 	}
 	fs := flag.NewFlagSet("preview-sequence", flag.ContinueOnError)
 	dir := fs.String("media-dir", "", "directory containing input media")
-	out := fs.String("o", "", "new same-raster 24 fps MP4 with a silent stereo track")
+	out := fs.String("o", "", "new matched frame-rate and raster MP4 with a silent stereo track")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
@@ -107,16 +107,16 @@ func cmdPremiereSequenceReview(args []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 	defer cancel()
 	raster := play.PreviewRaster{Width: plan.Overlay.Width, Height: plan.Overlay.Height}
-	if err := play.RenderPremiereOverlayAtRaster(ctx, overlay, lower, upper, plan.Overlay.OffsetX, plan.Overlay.OffsetY, raster); err != nil {
+	if err := play.RenderPremiereOverlayAtRate(ctx, overlay, lower, upper, plan.Overlay.OffsetX, plan.Overlay.OffsetY, raster, plan.Overlay.Rate); err != nil {
 		return err
 	}
 	result := filepath.Join(stage, "sequence.mp4")
-	if err := play.RenderPremiereSequenceAtRaster(ctx, result, steps, plan.Frames, raster); err != nil {
+	if err := play.RenderPremiereSequenceAtRate(ctx, result, steps, plan.Frames, raster, plan.Overlay.Rate); err != nil {
 		return err
 	}
 	if err := os.Link(result, *out); err != nil {
 		return fmt.Errorf("publish new sequence review: %w", err)
 	}
-	fmt.Printf("%s: %d frames, %dx%d/24, silent 48 kHz stereo; read-only offline review (not an Adobe export or editable import)\n", *out, plan.Frames, raster.Width, raster.Height)
+	fmt.Printf("%s: %d frames, %dx%d at %s fps, silent 48 kHz stereo; read-only offline review (not an Adobe export or editable import)\n", *out, plan.Frames, raster.Width, raster.Height, plan.Overlay.Rate)
 	return nil
 }

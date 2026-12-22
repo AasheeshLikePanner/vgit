@@ -23,7 +23,7 @@ CLI=Path(__file__).with_name("premiere-motion-scalar-scratch.py")
 @unittest.skipUnless(SOURCE,"set VGIT_CREATOR_MOTION_ROOT to pinned creator fixture root")
 class Motion(unittest.TestCase):
     def setUp(self):
-        t=tempfile.TemporaryDirectory();self.addCleanup(t.cleanup)
+        t=tempfile.TemporaryDirectory(dir=os.environ.get("VGIT_TEST_SCRATCH_DIR"));self.addCleanup(t.cleanup)
         self.base=Path(t.name);self.src=self.base/"source.prproj";self.out=self.base/"VGit-scratch-output.prproj"
         self.load(0)
     def load(self,i):
@@ -52,6 +52,56 @@ class Motion(unittest.TestCase):
                     self.assertEqual(float(copy.text.split(",")[1]),float(target))
                     copy.text=orig.text;self.assertEqual(ET.tostring(ra),ET.tostring(rb));self.out.unlink()
                     self.assertEqual(self.src.read_bytes(),self.orig)
+    def test_five_actual_static_point_edits_three_projects(self):
+        cases=[(0,"Anchor Point","100","0.5:0.5","0.500:0.125"),
+               (1,"Position","463","0.5:0.5","0.25:0.5"),
+               (1,"Anchor Point","468","0.1041666641831398:0.5","0.25:0.5"),
+               (2,"Position","324","0.5:0.31481480598449707","0.25:0.75"),
+               (2,"Anchor Point","329","0.5:0.5","0.5:0.75")]
+        for i,label,pid,old,new in cases:
+            with self.subTest(project=i,parameter=label):
+                self.load(i);req={"parameter":label,"param-id":pid,"expect":old,"set":new}
+                r=self.invoke(**req);self.assertEqual(r,self.invoke(mode="verify",**req))
+                a,b=map(gzip.decompress,(self.orig,self.out.read_bytes()))
+                lo,tail=r["untouchedPrefixBytes"],r["untouchedSuffixBytes"]
+                self.assertEqual(a[:lo],b[:lo]);self.assertEqual(a[-tail:],b[-tail:])
+                self.assertEqual(a[lo:-tail].decode(),old)
+                expected="0.5:0.125" if i==0 else new
+                self.assertEqual(b[lo:-tail].decode(),expected)
+                ra,rb=map(ET.fromstring,(a,b))
+                xpath=f"PointComponentParam[@ObjectID='{pid}']/StartKeyframe"
+                initial,reopened=ra.find(xpath),rb.find(xpath)
+                row=reopened.text.split(",");self.assertEqual(row[1],expected)
+                row[1]=old;reopened.text=",".join(row)
+                self.assertEqual(ET.tostring(ra),ET.tostring(rb))
+                self.assertEqual(self.orig,self.src.read_bytes());self.out.unlink()
+
+    def test_refuse_animated_position_no_implicit_fallback_to_static_anchor(self):
+        self.load(0)
+        self.invoke(1,**{"parameter":"Position","param-id":"95","expect":"0.5:0.5","set":"0.25:0.5"})
+        self.invoke(1,**{"parameter":"Position","param-id":"100","expect":"0.5:0.5","set":"0.25:0.5"})
+        self.assertFalse(self.out.exists())
+
+    def test_invalid_point_numeric_range_and_stale_expectation(self):
+        self.load(2)
+        for val in ("0.5","0.5:NaN","0.5:1.5","0.5:0.5:1","0.5:1e-2","0.5:-0.3"):
+            self.invoke(1,**{"parameter":"Anchor Point","param-id":"329","expect":"0.5:0.5","set":val})
+        self.invoke(1,**{"parameter":"Anchor Point","param-id":"329","expect":"0.5:0.501","set":"0.25:0.5"})
+        self.assertFalse(self.out.exists())
+
+    def test_unknown_tangents_or_cached_coordinates_refused_with_fresh_digest(self):
+        self.load(0)
+        for kind in ("suffix","cache","varying"):
+            def mutate(r):
+                node=r.find("PointComponentParam[@ObjectID='100']")
+                if kind=="suffix":
+                    k=node.find("StartKeyframe");k.text=k.text[:-1]+"1"
+                elif kind=="cache":ET.SubElement(node,"CurrentValue").text="0.5:0.5"
+                else:node.find("IsTimeVarying").text="true"
+            self.mutate(mutate)
+            self.invoke(1,**{"parameter":"Anchor Point","param-id":"100","expect":"0.5:0.5","set":"0.25:0.5"})
+            self.assertFalse(self.out.exists())
+
     def test_actual_animated_scale_and_cached_scalar(self):
         self.load(1);self.invoke(1,**{"clip-id":"117","effect-id":"327","param-id":"427","expect":"166"})
         self.load(2);self.invoke(1,**{"clip-id":"149","effect-id":"235","param-id":"301","expect":"60"})
@@ -85,6 +135,33 @@ class Motion(unittest.TestCase):
             ET.SubElement(r.find("VideoComponentParam[@ObjectID='96']"),"UnknownPrivate")
         for f in (extra_owner,wrong_blob,animation,unknown):
             self.mutate(f);self.invoke(1);self.assertFalse(self.out.exists())
+    def test_duplicate_real_sibling_timeline_slot_refuses_even_with_new_pin(self):
+        self.load(2)  # The creator progress-bar track contains item 161 in slot 0 and 162 in slot 1.
+        def collision(root):
+            table=next(t for t in root.findall("VideoClipTrack/ClipTrack/ClipItems/TrackItems")
+                       if t.find("TrackItem[@ObjectRef='161']") is not None)
+            left,right=table.findall("TrackItem")
+            self.assertEqual([left.attrib,right.attrib],[{"Index":"0","ObjectRef":"161"},{"Index":"1","ObjectRef":"162"}])
+            right.set("Index",left.get("Index"))
+        self.mutate(collision)
+        self.invoke(1)
+        self.assertFalse(self.out.exists())
+    def test_unknown_component_slot_or_duplicate_video_track_slot(self):
+        def bad_component(root):
+            refs=root.findall("VideoComponentChain/ComponentChain/Components/Component[@ObjectRef='85']")
+            self.assertEqual(len(refs),1); del refs[0].attrib["Index"]
+        def duplicate_track(root):
+            track=next(t for t in root.findall("VideoClipTrack")
+                       if t.find("ClipTrack/ClipItems/TrackItems/TrackItem[@ObjectRef='62']") is not None)
+            table=next(t for t in root.findall("VideoTrackGroup/TrackGroup/Tracks")
+                       if any(i.get("ObjectURef")==track.get("ObjectUID") for i in t))
+            self.assertGreater(len(table),1);table[1].set("Index",table[0].get("Index"))
+        def duplicate_sequence_group(root):
+            table=root.find("Sequence/TrackGroups")
+            self.assertGreater(len(table),1);table[1].set("Index",table[0].get("Index"))
+        for fn in (bad_component,duplicate_track,duplicate_sequence_group):
+            with self.subTest(change=fn.__name__):
+                self.mutate(fn);self.invoke(1);self.assertFalse(self.out.exists())
     def test_same_number_elsewhere_does_not_validate_tampered_candidate(self):
         self.invoke();raw=gzip.decompress(self.out.read_bytes());path=raw.index(b"<TrackItem ");i=raw.index(b"Index=",path)+7
         self.out.write_bytes(gzip.compress(raw[:i]+b"9"+raw[i+1:],mtime=0));self.invoke(1,mode="verify")

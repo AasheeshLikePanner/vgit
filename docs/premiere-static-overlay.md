@@ -15,7 +15,7 @@ vgit premiere preview-overlay cut.xml -media-dir ./media \
 The file must not already exist. Provide every used source by its exported
 MP4 basename inside the specified directory. Original XML paths are not
 opened. Sources are copied to bounded private staging. This preview requires
-matching full XML source frame counts and one common raster (1280×720 or 1920×1080), 24fps, untagged, progressive, square-pixel,
+matching full XML source frame counts and one common raster (1280×720 or 1920×1080), exact 24 or 24000/1001 fps, untagged, progressive, square-pixel,
 SDR video inputs. Embedded source audio is ignored; a timeline with an
 authored audio edit is still unsupported and the output never contains audio. Only a static even-pixel vertical translation with
 unit scale, no crop or rotation, and 100% opacity is accepted. A grade,
@@ -26,7 +26,7 @@ Premiere's full XML remains subject to the normal import checks. For exact
 native rendering, editable effects, or the original audio mix, use the
 licensed Adobe host. A local MP4 preview is not a native render receipt.
 
-The [1080p synthetic control](premiere-sequence-review.md#1080p-offline-control-not-an-adobe-export) is not a second Adobe reference.
+The [1080p synthetic control](premiere-sequence-review.md#1080p-offline-control-not-an-adobe-export) and [fractional-rate controls](premiere-sequence-review.md#240001001-offline-control-not-an-adobe-export) are not additional Adobe references.
 
 ## Published Adobe reference
 

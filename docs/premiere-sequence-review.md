@@ -2,7 +2,7 @@
 
     vgit premiere preview-sequence cut.xml -media-dir /path/to/source-clips -o new-review.mp4
 
-This read-only command renders **one** same-size 720p or 1080p H.264 MP4 at 24 fps with a silent 48 kHz
+This read-only command renders **one** same-size 720p or 1080p H.264 MP4 at exact 24 or 24000/1001 fps with a silent 48 kHz
 stereo AAC track. No checkout, repo, Adobe app, intermediate timeline export
 or changes to the supplied XML. It refuses an existing destination. This is
 offline **review**, not native Premiere export or an editable import.
@@ -12,7 +12,7 @@ and tail duration from the document. It does not consult a saved example,
 hard-code its cut times or substitute an export for the input footage.
 It accepts only this combination:
 
-* Contiguous, unmodified, enabled bottom-track media with exact 24 fps source
+* Contiguous, unmodified, enabled bottom-track media with exact same-clock source
   trims, followed by a single static zero-RGBA Color generator over **nothing
   beneath it**. In this reviewed shape both opacity interpretations yield a
   black background. A matte over picture content or a nonblack color is refused.
@@ -23,7 +23,7 @@ It accepts only this combination:
   audio. Missing music, sound effects or other authored audio are not simulated.
 * 1–12 ordinary source clips, a sequence of at most 60 s, an Overlay of at
   most 10 s, ≤4 lower source segments under it, progressive untagged square-pixel
-  720p/24 or 1080p/24 SDR media. All sources and the sequence must agree; no resizing or frame-rate conversion. Other effect/track/source blockers are refused, **including
+  720p or 1080p SDR media at 24 or 24000/1001. All sources and the sequence must agree; no resizing or frame-rate conversion. Other effect/track/source blockers are refused, **including
   those outside the Overlay interval**.
 
 Supply the correct local media directory. The XML names do not contain content
@@ -71,3 +71,31 @@ pixels at 1080p; shifting it two pixels gives a substantially different result.
 The first lower segment beneath the Overlay is just one frame. The check
 catches a held upper picture at that cut, even if duration and PTS all pass.
 No 1080p Adobe-produced reference or native save/reopen was used.
+
+## 24000/1001 offline control (not an Adobe export)
+
+    python3 scripts/test-premiere-sequence-1080.py ./vgit --ntsc
+    python3 scripts/test-premiere-sequence-1080.py ./vgit --ntsc --720p
+
+The fractional clock is not rounded to 24. Every frame is exactly 10,594,584,000
+Premiere ticks and spans 2,002 samples at 48 kHz. Picture, sequence, source file,
+timecode and declared clip rates must all agree. The fractional-rate path
+requires zero-origin non-drop timecode when present, both source tick offsets,
+and refuses a one-tick disagreement. The
+MP4 movie timescale is chosen so neither picture nor audio presentation ends
+need rounding: in the 15-frame control the last presented sample is #30,029
+(zero-based); 30,720 samples decode because AAC pads its final coded block.
+The test checks all 15 picture times, independently computes moving Overlay
+pixels across a one-frame lower edit, and requires no audible signal.
+
+Optional independent input set: the two MIT-licensed synthetic inputs in
+[KyleTryon's fixture](https://github.com/KyleTryon/adobe-project-skills/tree/032f88de7fdf0372475e963fb9fd8cbd89b11587/fixtures/premiere-pro/media)
+are 479-frame clip-a.mp4 and clip-b.mp4 files with burned-in frame counters and
+audible stereo beeps. Use the unmodified files:
+
+    python3 scripts/test-premiere-sequence-1080.py ./vgit --ntsc --public-ntsc-media /your/local/media
+
+This control builds its **own** NTSC XML test edit using those inputs, validates
+the source file digests, and compares against independently decoded source
+pixels. It does not render that author's native Premiere project, validate
+authored audio, or introduce a second Adobe reference.
