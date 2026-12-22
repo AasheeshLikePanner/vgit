@@ -992,6 +992,13 @@ func (r *Renderer) run(ctx context.Context, p *Piece, out string) (string, error
 		}
 		return "", fmt.Errorf("render piece %d: %v: %s", p.Index, err, strings.TrimSpace(stderr.String()))
 	}
+	if missing == "" && filepath.Ext(out) == ".mp4" {
+		if n, exact := exactPictureOnlyFrames(p); exact {
+			if err := checkPreviewPictureCount(ctx, tmp, n); err != nil {
+				return "", err
+			}
+		}
+	}
 	if err := os.Rename(tmp, out); err != nil {
 		return "", err
 	}
