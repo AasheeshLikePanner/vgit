@@ -46,6 +46,9 @@ func exportXML(t *tl.Timeline, locate func(tl.MediaID) (string, error)) ([]byte,
 	if hasPayload(t.Extra["otio.markers"]) {
 		return nil, errors.New("OTIO sequence markers cannot be carried into Premiere XML")
 	}
+	if err := checkCompositionRanges(t); err != nil {
+		return nil, err
+	}
 	var sm sequenceMeta
 	if err := readMeta(t.Extra["otio.metadata"], &sm); err != nil {
 		return nil, err
@@ -86,7 +89,7 @@ func exportXML(t *tl.Timeline, locate func(tl.MediaID) (string, error)) ([]byte,
 	}
 	positions := map[tl.ItemID]position{}
 	fileIDs := map[string]string{}
-	hasDissolve := false
+	hasDissolve, hasEndBlack := false, false
 	dissolveClock, canDissolve := clockForRate(t.Rate)
 	for _, lane := range lanes {
 		l := t.Lanes[lane]
@@ -129,7 +132,7 @@ func exportXML(t *tl.Timeline, locate func(tl.MediaID) (string, error)) ([]byte,
 			if err != nil {
 				return nil, fmt.Errorf("clip %q: %w", item.Name, err)
 			}
-			if item.Kind == tl.KTransition && lane == 0 && kind == "video" && len(lanes) == 1 && len(ids) == 3 && ix == 1 && canDissolve && string(item.Props[dissolveClock.prop]) == "true" {
+			if item.Kind == tl.KTransition && lane == 0 && kind == "video" && len(lanes) == 1 && ix == 1 && canDissolve && ((len(ids) == 3 && string(item.Props[dissolveClock.prop]) == "true") || (len(ids) == 4 && t.Items[ids[2]].Kind == tl.KGap && string(item.Props[endBlackProp]) == "true")) {
 				transitionCut = s
 				continue
 			}
@@ -162,7 +165,7 @@ func exportXML(t *tl.Timeline, locate func(tl.MediaID) (string, error)) ([]byte,
 			if err := exportDissolve(t, ids, &tr, transitionCut); err != nil {
 				return nil, err
 			}
-			hasDissolve = true
+			hasDissolve, hasEndBlack = true, tr.EndBlack
 		}
 		(*dst).Tracks = append((*dst).Tracks, tr)
 	}
@@ -231,8 +234,8 @@ func exportXML(t *tl.Timeline, locate func(tl.MediaID) (string, error)) ([]byte,
 	out.WriteByte('\n')
 	if hasDissolve {
 		round, _, err := parseXML(out.Bytes())
-		if err != nil || round.Media.Video == nil || len(round.Media.Video.Tracks) != 1 || !round.Media.Video.Tracks[0].Dissolve {
-			return nil, errors.New("cannot encode centered dissolve without losing its calibrated XML shape")
+		if err != nil || round.Media.Video == nil || len(round.Media.Video.Tracks) != 1 || !round.Media.Video.Tracks[0].Dissolve || round.Media.Video.Tracks[0].EndBlack != hasEndBlack {
+			return nil, errors.New("cannot encode dissolve without losing its calibrated XML shape")
 		}
 	}
 	return out.Bytes(), nil

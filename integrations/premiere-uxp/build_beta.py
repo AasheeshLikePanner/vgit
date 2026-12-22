@@ -17,9 +17,9 @@ from zipfile import ZIP_STORED, ZipFile, ZipInfo
 PLUGIN = Path(__file__).resolve().parent
 ROOT = PLUGIN.parent.parent
 ARCHIVE_ROOT = "vgit-premiere-uxp"
-RUNTIME = ("effects.js", "index.html", "manifest.json", "panel.css", "panel.js", "preset.js", "render-direct.js", "render.js", "workflow.js")
+RUNTIME = ("effects.js", "index.html", "manifest.json", "offline-media-preflight.js", "panel.css", "panel.js", "preset.js", "render-direct.js", "render.js", "workflow.js")
 DOCS = ("README.md", "SMOKE.md")
-TESTS = ("effects.test.js", "render.test.js", "workflow.test.js")
+TESTS = ("effects.test.js", "offline-media-preflight.test.js", "render.test.js", "workflow.test.js")
 
 
 def source(path):

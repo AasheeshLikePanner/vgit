@@ -354,7 +354,7 @@ test("repeated requests get distinct fresh directories and never reuse a populat
 
 test("real panel entrypoint keeps queue status separate from interchange and suppresses double clicks", async () => {
   const h = fixture();
-  const ids = ["refresh", "export", "import", "effects", "render", "render-support", "render-status", "render-direct", "inspect-direct", "release-direct", "render-direct-support", "render-direct-status", "selection", "tracks", "selection-identity", "status"];
+  const ids = ["refresh", "export", "import", "effects", "check-offline-media", "offline-media-status", "render", "render-support", "render-status", "render-direct", "inspect-direct", "release-direct", "render-direct-support", "render-direct-status", "selection", "tracks", "selection-identity", "status"];
   const nodes = new Map(ids.map((id) => [id, {
     callbacks: [], disabled: true, textContent: "", attributes: {},
     addEventListener(event, callback) { assert.equal(event, "click"); this.callbacks.push(callback); },
@@ -371,6 +371,7 @@ test("real panel entrypoint keeps queue status separate from interchange and sup
       };
       if (name === "./render.js") return { createRenderWorkflow: () => h.renderer };
       if (name === "./render-direct.js") return require("../render-direct.js");
+      if (name === "./offline-media-preflight.js") return require("../offline-media-preflight.js");
       if (name === "./effects.js") return require("../effects.js");
       if (name === "./workflow.js") return require("../workflow.js");
       throw new Error(`unexpected module ${name}`);
@@ -744,7 +745,7 @@ test("direct export treats refusal, throw, and timeout separately without retryi
 });
 
 async function mountRenderPanel(h, directOptions = {}) {
-  const ids = ["refresh", "export", "import", "effects", "render", "render-support", "render-status", "render-direct", "inspect-direct", "release-direct", "render-direct-support", "render-direct-status", "selection", "tracks", "selection-identity", "status"];
+  const ids = ["refresh", "export", "import", "effects", "check-offline-media", "offline-media-status", "render", "render-support", "render-status", "render-direct", "inspect-direct", "release-direct", "render-direct-support", "render-direct-status", "selection", "tracks", "selection-identity", "status"];
   const nodes = new Map(ids.map((id) => [id, {
     callbacks: [], disabled: true, textContent: "", attributes: {},
     addEventListener(_event, callback) { this.callbacks.push(callback); },

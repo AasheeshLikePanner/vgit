@@ -36,3 +36,13 @@ For each source geometry, this runs three independent project imports: the origi
 
 
 **Rate calibration.** To test 24 fps or 24000/1001, add the same `--fps 24` or `--fps 24000/1001` to the fixture create/check and XML render test commands. In FCP7 XML the latter is `timebase=24, ntsc=TRUE`, **not** a decimal timebase. The 12-frame cut offset is 127008000000 Adobe ticks at 24 fps or 127135008000 ticks at 24000/1001 fps, from [254016000000 ticks per second](https://community.adobe.com/questions-729/parsing-pproticksin-pproticksout-1368616). Sequence, transition, both clips, file definitions and sample characteristics must agree. Missing, mixed, or otherwise unsupported clocks are not normalized into a supported case. The two new-rate tests are constructed from the 30 fps public transition's shape; they are not Adobe-produced golden exports.
+
+## Fade to black with a genuine black gap
+
+A second independently tested shape uses the same Apache-2.0 Premiere export: the video Cross Dissolve with `alignment=end-black`, original interval [538,557), and 160876800000 cut-point ticks (19 frames at 30 fps). Here the outgoing clip ends at the **end** of the transition; its source out is not extended as if another clip were overlapping. The following video clip starts after a nonempty gap. VGit preserves the transition and the gap as separate timeline items. Trimming/slipping either source can be merged without shifting the transition into the gap.
+
+This release recognizes this shape only for two opaque clips on one silent progressive 30 fps video track, with the same tested dimensions as above. It does not claim support for an end-black event over another video layer (which may reveal that layer), a dip-to-black two-source transition, empty/missing gaps, fades at other rates, or arbitrary native transitions. The full producer project remains blocked if other parts exceed supported scope.
+
+    python3 -B scripts/test-premiere-end-black.py /path/to/vgit
+
+The fixture copies the real transition element, relocates it onto a single track, and uses generated frame-ID sources. It checks all 90 frames, with a fade crossing the two-second piece boundary, a six-frame black hold, and a subsequent hard cut. FFmpeg independently computes the decaying source brightness; source identity and fade shape are measured on 16 strips per frame, including all black-hold frames. A zero difference across decoded VGit outputs proves XML/OTIO interchange here; it cannot certify Premiere's render.

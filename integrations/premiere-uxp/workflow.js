@@ -25,8 +25,26 @@ async function currentSelection(ppro, read = (operation) => operation()) {
   return { project: active, projectGuid, projectPath, sequence };
 }
 
-async function getMetadata(ppro) {
-  const before = await currentSelection(ppro);
+// Bounds read-only observations. A pending native promise cannot be cancelled, but
+// its late settlement cannot start another native read or publish a stale result.
+async function boundedObservation(ms, observe) {
+  let timer, stopped = false;
+  const end = Date.now() + ms;
+  const expired = new Error("Observation deadline");
+  const check = () => { if (stopped || Date.now() >= end) throw expired; };
+  const read = async operation => { check(); const result = await operation(); check(); return result; };
+  try {
+    return await Promise.race([new Promise((_, reject) => {
+      timer = setTimeout(() => { stopped = true; reject(expired); }, ms);
+    }), Promise.resolve().then(() => observe(read)).then(value => { check(); return value; })]);
+  } catch (e) {
+    if (e === expired || Date.now() >= end) return { state: "deadline" };
+    throw e;
+  } finally { stopped = true; clearTimeout(timer); }
+}
+
+async function getMetadata(ppro, read) {
+  const before = await currentSelection(ppro, read);
   if (before.state === "selection-changed") return before;
   const { project, projectPath, sequence } = before;
   if (!project) return { state: "no-project" };
@@ -35,11 +53,12 @@ async function getMetadata(ppro) {
   const sequenceGuid = guidString(sequence.guid);
   if (!key) return { state: "selection-changed" };
   const [video, audio, captions] = await Promise.all([
-    sequence.getVideoTrackCount(),
-    sequence.getAudioTrackCount(),
-    sequence.getCaptionTrackCount(),
+    read(() => sequence.getVideoTrackCount()),
+    read(() => sequence.getAudioTrackCount()),
+    read(() => sequence.getCaptionTrackCount()),
   ]);
-  if (stableSelectionKey(await currentSelection(ppro)) !== key) {
+  if (![video,audio,captions].every(n => Number.isSafeInteger(n) && n >= 0)) throw new Error("Invalid sequence track counts.");
+  if (stableSelectionKey(await currentSelection(ppro, read)) !== key) {
     return { state: "selection-changed" };
   }
   return { state: "ready", project: project.name, sequence: sequence.name,
@@ -98,9 +117,10 @@ function stableSelectionKey({ project, projectGuid, projectPath, sequence }) {
   return sequenceGuid ? JSON.stringify([JSON.stringify([projectGuid, sequenceGuid]), projectPath]) : null;
 }
 
-function createWorkflow(ppro, fs, now = () => new Date()) {
+function createWorkflow(ppro, fs, now = () => new Date(), {metadataTimeoutMs = 5000} = {}) {
+  const limit = Number.isSafeInteger(metadataTimeoutMs) && metadataTimeoutMs > 0 ? Math.min(metadataTimeoutMs, 5000) : 5000;
   return {
-    getMetadata: () => getMetadata(ppro),
+    getMetadata: () => boundedObservation(limit, read => getMetadata(ppro, read)),
     async exportSequence(expectedKey) {
       const conversion = ppro.ProjectConverter;
       if (typeof conversion?.exportAsFinalCutProXML !== "function") {
@@ -243,4 +263,4 @@ function sameRenderShape(a, b) {
     a.tracks.every((count, index) => count === b.tracks[index]);
 }
 
-module.exports = { createOutputFolder, createWorkflow, currentSelection, isXmeml, nativeJoin, stableSelectionKey, observedRenderShape, sameRenderShape, createRenderPreparation };
+module.exports = { boundedObservation, createOutputFolder, createWorkflow, currentSelection, isXmeml, nativeJoin, stableSelectionKey, observedRenderShape, sameRenderShape, createRenderPreparation };

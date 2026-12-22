@@ -101,7 +101,9 @@ func (a *featureAudit) sequence(seq *sequence, whereSeq string) {
 			for _, e := range tr.Extra {
 				a.element(where, group.kind, e)
 			}
-			if tr.Dissolve {
+			if tr.EndBlack {
+				a.add(where, "transitionitem", "transition", cutModel, "19-frame video fade to black into a gap at 30 fps (XML review, not native parity)", nil)
+			} else if tr.Dissolve {
 				a.add(where, "transitionitem", "transition", cutModel, "centered Cross Dissolve: 12/13 frames at the declared sequence rate (XML review, not native parity)", nil)
 			}
 			a.trackSettings(where, group.kind, tr)

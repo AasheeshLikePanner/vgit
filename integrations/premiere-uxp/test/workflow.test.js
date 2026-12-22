@@ -362,7 +362,7 @@ test("xmeml preflight accepts Premiere/VGit preambles but rejects foreign roots 
 
 test("the plugin entrypoint wires buttons once and presents the completed result", async () => {
   const vm = require("node:vm");
-  const ids = ["refresh", "export", "import", "effects", "render", "render-support", "render-status", "render-direct", "inspect-direct", "release-direct", "render-direct-support", "render-direct-status", "selection", "tracks", "selection-identity", "status"];
+  const ids = ["refresh", "export", "import", "effects", "check-offline-media", "offline-media-status", "render", "render-support", "render-status", "render-direct", "inspect-direct", "release-direct", "render-direct-support", "render-direct-status", "selection", "tracks", "selection-identity", "status"];
   const nodes = new Map(ids.map((id) => [id, {
     callbacks: [], disabled: false, textContent: "", attributes: {},
     addEventListener(event, cb) { assert.equal(event, "click"); this.callbacks.push(cb); },
@@ -381,6 +381,7 @@ test("the plugin entrypoint wires buttons once and presents the completed result
       if (name === "./workflow.js") return { createWorkflow: () => h.workflow };
       if (name === "./render.js") return require("../render.js");
       if (name === "./render-direct.js") return require("../render-direct.js");
+      if (name === "./offline-media-preflight.js") return require("../offline-media-preflight.js");
       if (name === "./effects.js") return require("../effects.js");
       throw new Error(`unexpected module ${name}`);
     },
@@ -394,6 +395,19 @@ test("the plugin entrypoint wires buttons once and presents the completed result
   assert.equal(nodes.get("export").disabled, false);
   assert.equal(nodes.get("render").disabled, true);
   assert.match(nodes.get("render-support").textContent, /does not expose review rendering/);
+  assert.equal(nodes.get("check-offline-media").disabled, false);
+  // This host has no ClipProjectItem API; no false clear, picker, or render call.
+  await nodes.get("check-offline-media").callbacks[0]();
+  assert.match(nodes.get("offline-media-status").textContent, /No result/);
+  assert.deepEqual(h.history, []);
+  const liveMetadata = h.workflow.getMetadata;
+  h.workflow.getMetadata = async () => ({state:"deadline"});
+  await nodes.get("refresh").callbacks[0]();
+  assert.match(nodes.get("selection").textContent, /timed out/);
+  assert.equal(nodes.get("check-offline-media").disabled, true);
+  assert.equal(nodes.get("export").disabled, true);
+  assert.equal(nodes.get("offline-media-status").textContent, "");
+  h.workflow.getMetadata = liveMetadata;
   show();
   await new Promise(setImmediate);
   assert.equal(nodes.get("export").callbacks.length, 1);

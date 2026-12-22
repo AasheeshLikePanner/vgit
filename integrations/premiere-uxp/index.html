@@ -34,6 +34,8 @@
     <section class="review" aria-label="Review video">
       <h2>Review video</h2>
       <p>Export the active sequence with your .epr video preset.</p>
+      <div class="actions"><sp-button id="check-offline-media" variant="secondary" disabled>Check for offline media</sp-button></div>
+      <p id="offline-media-status" class="operation-status" role="status" aria-atomic="true"></p>
       <div class="actions">
         <sp-button id="render" variant="secondary" disabled>Queue in Media Encoder</sp-button>
         <sp-button id="render-direct" variant="secondary" disabled>Request in Premiere</sp-button>

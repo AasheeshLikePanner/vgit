@@ -3,6 +3,7 @@
 const ppro = require("premierepro");
 const { entrypoints, storage } = require("uxp");
 const { createWorkflow } = require("./workflow.js");
+const { preflightOfflineMedia } = require("./offline-media-preflight.js");
 const { createEffectInspector } = require("./effects.js");
 const { createRenderWorkflow } = require("./render.js");
 const { createDirectRenderWorkflow } = require("./render-direct.js");
@@ -21,6 +22,8 @@ function wire() {
   const refresh = document.getElementById("refresh");
   const exportButton = document.getElementById("export");
   const importButton = document.getElementById("import");
+  const mediaButton = document.getElementById("check-offline-media");
+  const mediaStatus = document.getElementById("offline-media-status");
   const effectsButton = document.getElementById("effects");
   const renderButton = document.getElementById("render");
   const renderSupportNote = document.getElementById("render-support");
@@ -52,6 +55,7 @@ function wire() {
     refresh.disabled = importButton.disabled = value;
     effectsButton.disabled = exportButton.disabled = value || !canExport;
     const renderBlocked = value || !canExport || renderPending || directBlocksRender() || !!ameHold;
+    mediaButton.disabled = renderBlocked;
     renderButton.disabled = renderBlocked || !!renderUnavailable;
     directButton.disabled = renderBlocked || !!directUnavailable;
     inspectButton.disabled = value || !directRequest;
@@ -65,6 +69,7 @@ function wire() {
   }
 
   async function refreshSelection() {
+    mediaStatus.textContent = ""; // Even the same sequence may have been relinked.
     canExport = false;
     displayedSelectionKey = null;
     renderUnavailable = renderer.unavailableReason();
@@ -88,7 +93,9 @@ function wire() {
       identity.textContent = `Project path reported by Premiere: ${current.projectPath || "not available"}\nSequence GUID: ${current.sequenceGuid}`;
     } else {
       tracks.textContent = identity.textContent = "";
-      if (current.state === "selection-changed") {
+      if (current.state === "deadline") {
+        selection.textContent = "Refresh timed out. Premiere did not confirm the active sequence. Try Refresh again.";
+      } else if (current.state === "selection-changed") {
         selection.textContent = "Could not confirm the active sequence. Use Refresh.";
       } else {
         selection.textContent = current.state === "no-project"
@@ -102,6 +109,7 @@ function wire() {
     if (/active sequence (differs|changed)|sequence (duration|frame size or track counts) changed/i.test(error?.message || "")) {
       canExport = false;
       displayedSelectionKey = null;
+      mediaStatus.textContent = "";
       selection.textContent = "The active sequence changed. Use Refresh.";
       tracks.textContent = identity.textContent = "";
     }
@@ -167,6 +175,26 @@ function wire() {
   exportButton.addEventListener("click", () => run("Choose a folder for the new XML export…", () => workflow.exportSequence(displayedSelectionKey)));
   effectsButton.addEventListener("click", () => run("Choose a folder for the clip effect inventory…", () => inspectEffects(displayedSelectionKey)));
   importButton.addEventListener("click", () => run("Choose XML you trust, then a folder for a new review project…", workflow.importIntoNewProject, true));
+  mediaButton.addEventListener("click", async () => {
+    if (busy || !canExport || renderPending || directBlocksRender() || !!ameHold) return;
+    setBusy(true);
+    setStatus("Checking direct timeline clips…", false, mediaStatus);
+    try {
+      const r = await preflightOfflineMedia(ppro, displayedSelectionKey);
+      if (r.state === "stale-selection") {
+        invalidateSelectionIfStale(new Error("The active sequence changed."));
+        setStatus("Sequence changed. Refresh and check again.", true, mediaStatus);
+      } else if (r.state === "observed" || r.state === "partial") {
+        setStatus("Premiere reports " + r.offline + " offline among " + r.checked + " checked clip references." +
+          (r.examples.length ? " " + r.examples.join(", ") + "." : "") +
+          " Not checked: " + r.nested + " nested/multicam/merged, " + r.unknown + " unknown. Not a media identity or render check.",
+          r.offline > 0 || r.state === "partial", mediaStatus);
+      } else {
+        setStatus(r.state === "deadline" ? "Media check timed out. No result." : "Could not check these clips. No result.", true, mediaStatus);
+      }
+    } catch (_) { setStatus("Premiere could not complete the media check. No result.", true, mediaStatus); }
+    finally { await finishOperation(); }
+  });
   renderButton.addEventListener("click", async () => {
     if (busy || renderPending || directBlocksRender() || !!ameHold || renderUnavailable || !canExport) return;
     setBusy(true);

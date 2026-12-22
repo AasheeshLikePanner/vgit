@@ -258,7 +258,7 @@ func importTrack(kind string, index int, tr track, files map[string]*sourceFile,
 	sort.SliceStable(tr.Clips, func(i, j int) bool { return *tr.Clips[i].Start < *tr.Clips[j].Start })
 	for ci, c := range tr.Clips {
 		if tr.Dissolve && ci == 1 {
-			kids = append(kids, dissolveItem(seqRate))
+			kids = append(kids, dissolveItem(seqRate, tr.EndBlack))
 		}
 		if start := *c.Start; start > end {
 			kids = append(kids, gap(start-end, seqRate))

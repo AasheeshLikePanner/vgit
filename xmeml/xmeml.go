@@ -91,6 +91,7 @@ type clip struct {
 }
 
 type track struct {
+	EndBlack bool       `xml:"-"`
 	Dissolve bool       `xml:"-"`
 	Attrs    []xml.Attr `xml:",any,attr"`
 	Enabled  string     `xml:"enabled,omitempty"`

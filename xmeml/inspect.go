@@ -50,6 +50,9 @@ func Inspect(data []byte) (result *Inspection, err error) {
 		if seq.Media.Video != nil && len(seq.Media.Video.Tracks) == 1 && seq.Media.Video.Tracks[0].Dissolve {
 			result.Scope = "Bounded XML review: centered 25-frame video Cross Dissolve at the reported frame rate. Native Adobe fidelity and media availability are not checked."
 		}
+		if seq.Media.Video != nil && len(seq.Media.Video.Tracks) == 1 && seq.Media.Video.Tracks[0].EndBlack {
+			result.Scope = "Bounded XML review: 19-frame video fade to black into a gap at 30 fps. Native Adobe fidelity and media availability are not checked."
+		}
 		if rate, err := seq.Rate.value(); err == nil {
 			result.FrameRate = rate.String()
 		}

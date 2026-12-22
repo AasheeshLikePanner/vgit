@@ -879,7 +879,9 @@ func (r *Renderer) Render(ctx context.Context, p *Piece, ext string) (string, er
 	}
 	r.mu.Lock()
 	f := r.inflight[out]
-	if f == nil {
+	// The last waiter cancels its encoder. It may still be reaping the
+	// process, but a new request must never join that canceled flight.
+	if f == nil || f.waiters == 0 {
 		fctx, cancel := context.WithCancel(context.Background())
 		f = &flight{done: make(chan struct{}), cancel: cancel}
 		r.inflight[out] = f
@@ -891,7 +893,9 @@ func (r *Renderer) Render(ctx context.Context, p *Piece, ext string) (string, er
 			})
 			cancel()
 			r.mu.Lock()
-			delete(r.inflight, out)
+			if r.inflight[out] == f {
+				delete(r.inflight, out) // do not evict a newer retry
+			}
 			r.mu.Unlock()
 			close(f.done)
 		}()
