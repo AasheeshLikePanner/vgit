@@ -239,6 +239,14 @@ func transitionOffsets(tr *tl.Item) (in, out tl.Rat) {
 	in = tr.Out.Div(tl.I(2))
 	var rt struct{ Value, Rate float64 }
 	if json.Unmarshal(tr.Props["otio.in_offset"], &rt) == nil && rt.Rate > 0 && rt.Value >= 0 {
+		// Use the exact timeline clock for integer frame offsets expressed at that
+		// clock. Rounding 24000/1001 to 23.976 shifts a 12-frame handle.
+		if tr.Rate.N > 0 && rt.Rate == tr.Rate.Float() && rt.Value == math.Trunc(rt.Value) && rt.Value <= 1e9 {
+			var x tl.Rat
+			if tl.Try(func() { x = tl.I(int64(rt.Value)).Div(tr.Rate) }) == nil && !tr.Out.Less(x) {
+				return x, tr.Out.Sub(x)
+			}
+		}
 		var x tl.Rat
 		if tl.Try(func() {
 			x = tl.R(int64(math.Round(rt.Value*1000)), 1000).Div(tl.R(int64(math.Round(rt.Rate*1000)), 1000))

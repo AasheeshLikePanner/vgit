@@ -102,7 +102,7 @@ func (a *featureAudit) sequence(seq *sequence, whereSeq string) {
 				a.element(where, group.kind, e)
 			}
 			if tr.Dissolve {
-				a.add(where, "transitionitem", "transition", cutModel, "centered Cross Dissolve: 12/13 frames at 30 fps (XML review, not native parity)", nil)
+				a.add(where, "transitionitem", "transition", cutModel, "centered Cross Dissolve: 12/13 frames at the declared sequence rate (XML review, not native parity)", nil)
 			}
 			a.trackSettings(where, group.kind, tr)
 			for ci, c := range tr.Clips {

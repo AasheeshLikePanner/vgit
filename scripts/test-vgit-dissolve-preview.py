@@ -15,11 +15,11 @@ f = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(f)
 
 
-def otio():
+def otio(fps=30):
     def obj(typ, **k):
         return {"OTIO_SCHEMA":typ, **k}
     def rt(v):
-        return obj("RationalTime.1", rate=30, value=v)
+        return obj("RationalTime.1", rate=float(fps), value=v)
     def rng(s,d):
         return obj("TimeRange.1", start_time=rt(s), duration=rt(d))
     def clip(name,start):
@@ -33,14 +33,14 @@ def otio():
                tracks=obj("Stack.1",children=[track]))
 
 
-def measure(path):
+def measure(path,fps=30):
     probe = json.loads(subprocess.check_output(["ffprobe","-v","error","-threads","1","-select_streams","v",
         "-show_entries","frame=best_effort_timestamp:stream=time_base,width,height","-of","json",str(path)]))
     stream, = probe["streams"]
     if stream["width"]*9 != stream["height"]*16:
         raise ValueError("unexpected aspect ratio")
     pts = [int(z["best_effort_timestamp"])*Fraction(stream["time_base"]) for z in probe["frames"]]
-    if pts != [Fraction(t,30) for t in range(72)]:
+    if pts != [Fraction(t)/fps for t in range(72)]:
         raise ValueError("wrong duration, timing or frame count")
     # Review output is scaled/lossy. Reduce to the authored grid and use the
     # stripe interiors, rather than pretending this is an exact-pixel result.

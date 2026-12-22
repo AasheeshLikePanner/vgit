@@ -87,6 +87,7 @@ func exportXML(t *tl.Timeline, locate func(tl.MediaID) (string, error)) ([]byte,
 	positions := map[tl.ItemID]position{}
 	fileIDs := map[string]string{}
 	hasDissolve := false
+	dissolveClock, canDissolve := clockForRate(t.Rate)
 	for _, lane := range lanes {
 		l := t.Lanes[lane]
 		var tm trackMeta
@@ -128,7 +129,7 @@ func exportXML(t *tl.Timeline, locate func(tl.MediaID) (string, error)) ([]byte,
 			if err != nil {
 				return nil, fmt.Errorf("clip %q: %w", item.Name, err)
 			}
-			if item.Kind == tl.KTransition && lane == 0 && kind == "video" && len(lanes) == 1 && len(ids) == 3 && ix == 1 && string(item.Props[dissolveProp]) == "true" {
+			if item.Kind == tl.KTransition && lane == 0 && kind == "video" && len(lanes) == 1 && len(ids) == 3 && ix == 1 && canDissolve && string(item.Props[dissolveClock.prop]) == "true" {
 				transitionCut = s
 				continue
 			}

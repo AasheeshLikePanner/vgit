@@ -10,12 +10,35 @@ import (
 )
 
 // The calibrated mapping is intentionally not a generic transition reader.
-// 30 fps, two progressive opaque video clips, one centered 25-frame ramp.
+// Matched calibrated rates, two progressive opaque video clips, one centered 25-frame ramp.
 const dissolveProp = "xmeml.center_dissolve_30_25"
 const dissolveEffect = "<effect><name>Cross Dissolve</name><effectid>Cross Dissolve</effectid><effectcategory>Dissolve</effectcategory><effecttype>transition</effecttype><mediatype>video</mediatype><wipecode>0</wipecode><wipeaccuracy>100</wipeaccuracy><startratio>0</startratio><endratio>1</endratio><reverse>FALSE</reverse></effect>"
 
-func n30(n *overlayNode) bool {
-	return n.shape("timebase ntsc", "", "") && n.val("timebase") == "30" && n.val("ntsc") == "FALSE"
+type dissolveClock struct {
+	rate             tl.Rat
+	base, ntsc, prop string
+}
+
+var dissolveClocks = []dissolveClock{
+	{tl.I(30), "30", "FALSE", dissolveProp},
+	{tl.I(24), "24", "FALSE", "xmeml.center_dissolve_24_25"},
+	{tl.R(24000, 1001), "24", "TRUE", "xmeml.center_dissolve_24000_1001_25"},
+}
+
+func clockForRate(r tl.Rat) (dissolveClock, bool) {
+	for _, c := range dissolveClocks {
+		if c.rate.Eq(r) {
+			return c, true
+		}
+	}
+	return dissolveClock{}, false
+}
+func (c dissolveClock) matches(n *overlayNode) bool {
+	return n.shape("timebase ntsc", "", "") && n.val("timebase") == c.base && n.val("ntsc") == c.ntsc
+}
+func (c dissolveClock) ticks() string {
+	// All supported clocks divide Adobe's fixed ticks/second exactly.
+	return fmt.Sprint(12 * int64(254016000000) * c.rate.D / c.rate.N)
 }
 func trueOrAbsent(n *overlayNode, k string) bool { return n.one(k) == nil || n.val(k) == "TRUE" }
 func intptr(x int64) *int64                      { return &x }
@@ -25,12 +48,12 @@ func dissolveSize(n *overlayNode) string {
 	}
 	return n.val("width") + "x" + n.val("height")
 }
-func exactSc(n *overlayNode) bool {
-	return n.shape("width height rate anamorphic pixelaspectratio fielddominance", "", "") && n30(n.one("rate")) &&
+func (clock dissolveClock) exactSc(n *overlayNode) bool {
+	return n.shape("width height rate anamorphic pixelaspectratio fielddominance", "", "") && clock.matches(n.one("rate")) &&
 		(dissolveSize(n) == "320x180" || dissolveSize(n) == "1280x720" || dissolveSize(n) == "1920x1080") && n.val("pixelaspectratio") == "square" && n.val("anamorphic") == "FALSE" && n.val("fielddominance") == "none"
 }
-func dissolveNode(cut int64) opaque {
-	return opaque{XMLName: xml.Name{Local: "transitionitem"}, Inner: fmt.Sprintf("<start>%d</start><end>%d</end><alignment>center</alignment><cutPointTicks>101606400000</cutPointTicks><rate><timebase>30</timebase><ntsc>FALSE</ntsc></rate>%s", cut-12, cut+13, dissolveEffect)}
+func (clock dissolveClock) dissolveNode(cut int64) opaque {
+	return opaque{XMLName: xml.Name{Local: "transitionitem"}, Inner: fmt.Sprintf("<start>%d</start><end>%d</end><alignment>center</alignment><cutPointTicks>%s</cutPointTicks><rate><timebase>%s</timebase><ntsc>%s</ntsc></rate>%s", cut-12, cut+13, clock.ticks(), clock.base, clock.ntsc, dissolveEffect)}
 }
 
 // Only inspect the second, bounded tree for a plausible transition candidate.
@@ -48,12 +71,20 @@ func recognizeDissolve(data []byte, s *sequence) {
 	if err != nil || root.tag != "xmeml" || !root.shape("sequence", "", "version") || root.attr("version") != "4" {
 		return
 	}
+	r, err := s.Rate.value()
+	if err != nil {
+		return
+	}
+	clock, ok := clockForRate(r)
+	if !ok {
+		return
+	}
 	seq := root.one("sequence")
-	if !seq.shape("name duration rate media", "", "id") || !n30(seq.one("rate")) || !seq.one("media").shape("video", "", "") {
+	if !seq.shape("name duration rate media", "", "id") || !clock.matches(seq.one("rate")) || !seq.one("media").shape("video", "", "") {
 		return
 	}
 	video := seq.one("media").one("video")
-	if !video.shape("format track", "", "") || !video.one("format").shape("samplecharacteristics", "", "") || !exactSc(video.one("format").one("samplecharacteristics")) {
+	if !video.shape("format track", "", "") || !video.one("format").shape("samplecharacteristics", "", "") || !clock.exactSc(video.one("format").one("samplecharacteristics")) {
 		return
 	}
 	sc := video.one("format").one("samplecharacteristics")
@@ -71,8 +102,8 @@ func recognizeDissolve(data []byte, s *sequence) {
 		return
 	}
 	n := track.one("transitionitem")
-	if !n.shape("start end alignment cutPointTicks rate effect", "", "") || !n30(n.one("rate")) ||
-		n.val("alignment") != "center" || n.val("cutPointTicks") != "101606400000" {
+	if !n.shape("start end alignment cutPointTicks rate effect", "", "") || !clock.matches(n.one("rate")) ||
+		n.val("alignment") != "center" || n.val("cutPointTicks") != clock.ticks() {
 		return
 	}
 	fx := n.one("effect")
@@ -96,7 +127,7 @@ func recognizeDissolve(data []byte, s *sequence) {
 	for i, k := range track.list("clipitem") {
 		c := &tr.Clips[i]
 		if !k.shape("name enabled duration rate start end in out file", "", "id frameBlend") || c.ID == "" ||
-			(k.attr("frameBlend") != "" && k.attr("frameBlend") != "FALSE") || !trueOrAbsent(k, "enabled") || !n30(k.one("rate")) {
+			(k.attr("frameBlend") != "" && k.attr("frameBlend") != "FALSE") || !trueOrAbsent(k, "enabled") || !clock.matches(k.one("rate")) {
 			return
 		}
 		for _, key := range []string{"start", "end", "in", "out", "duration"} {
@@ -106,8 +137,8 @@ func recognizeDissolve(data []byte, s *sequence) {
 		}
 		f := k.one("file")
 		if !f.shape("name pathurl rate duration media", "", "id") || c.File == nil || c.File.ID == "" || f.val("pathurl") == "" ||
-			!n30(f.one("rate")) || !f.one("media").shape("video", "", "") || !f.one("media").one("video").shape("samplecharacteristics", "", "") ||
-			!exactSc(f.one("media").one("video").one("samplecharacteristics")) || dissolveSize(f.one("media").one("video").one("samplecharacteristics")) != dissolveSize(sc) {
+			!clock.matches(f.one("rate")) || !f.one("media").shape("video", "", "") || !f.one("media").one("video").shape("samplecharacteristics", "", "") ||
+			!clock.exactSc(f.one("media").one("video").one("samplecharacteristics")) || dissolveSize(f.one("media").one("video").one("samplecharacteristics")) != dissolveSize(sc) {
 			return
 		}
 		dur, ok := oi(f.val("duration"))
@@ -131,25 +162,31 @@ func recognizeDissolve(data []byte, s *sequence) {
 }
 
 func dissolveItem(rate tl.Rat) itemMap {
+	clock, _ := clockForRate(rate)
 	return itemMap{"OTIO_SCHEMA": "Transition.1", "name": "Cross Dissolve", "transition_type": "SMPTE_Dissolve",
 		"in_offset": rationalTime(12, rate), "out_offset": rationalTime(13, rate),
-		"metadata": itemMap{"vgit": itemMap{"props": itemMap{dissolveProp: true}}}}
+		"metadata": itemMap{"vgit": itemMap{"props": itemMap{clock.prop: true}}}}
 }
 
 func exportDissolve(t *tl.Timeline, ids []tl.ItemID, tr *track, cut int64) error {
-	fail := errors.New("centered Premiere dissolve no longer fits the calibrated 30 fps, 12/13-handle layout")
-	if len(ids) != 3 || len(tr.Clips) != 2 || cut <= 12 || len(tr.Extra) != 0 || !t.Rate.Eq(tl.I(30)) {
+	fail := errors.New("centered Premiere dissolve no longer fits the calibrated 12/13-handle layout")
+	clock, ok := clockForRate(t.Rate)
+	if !ok {
+		return fail
+	}
+	if len(ids) != 3 || len(tr.Clips) != 2 || cut <= 12 || len(tr.Extra) != 0 {
 		return fail
 	}
 	it := t.Items[ids[1]]
-	if it.Kind != tl.KTransition || it.Name != "Cross Dissolve" || !it.In.IsZero() || !it.Out.Eq(tl.R(25, 30)) || !it.Rate.Eq(t.Rate) || string(it.Props[dissolveProp]) != "true" || len(it.Props) != 2 {
+	if it.Kind != tl.KTransition || it.Name != "Cross Dissolve" || !it.In.IsZero() || !it.Out.Eq(tl.I(25).Div(clock.rate)) || !it.Rate.Eq(t.Rate) || string(it.Props[clock.prop]) != "true" || len(it.Props) != 2 {
 		return fail
 	}
 	var off struct {
-		Value, Rate int64
-		Schema      string `json:"OTIO_SCHEMA"`
+		Value  int64
+		Rate   float64
+		Schema string `json:"OTIO_SCHEMA"`
 	}
-	if json.Unmarshal(it.Props["otio.in_offset"], &off) != nil || off.Value != 12 || off.Rate != 30 || off.Schema != "RationalTime.1" {
+	if json.Unmarshal(it.Props["otio.in_offset"], &off) != nil || off.Value != 12 || off.Rate != clock.rate.Float() || off.Schema != "RationalTime.1" {
 		return fail
 	}
 	a, b := &tr.Clips[0], &tr.Clips[1]
@@ -164,7 +201,7 @@ func exportDissolve(t *tl.Timeline, ids []tl.ItemID, tr *track, cut int64) error
 	b.In = intptr(*b.In - 12)
 	b.Duration = fb.Duration
 	tr.Dissolve = true
-	tr.Extra = []opaque{dissolveNode(cut)}
+	tr.Extra = []opaque{clock.dissolveNode(cut)}
 	return nil
 }
 

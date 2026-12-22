@@ -23,14 +23,17 @@ def raw(values):
     return b"".join(bytes([v]) * (W // 16) for v in values) * H
 
 
-def encode(path, frames):
+def encode(path, frames, fps=FPS):
     subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-filter_threads", "1", "-n",
                     "-f", "rawvideo", "-pixel_format", "gray", "-video_size", f"{W}x{H}",
-                    "-framerate", str(FPS), "-i", "pipe:0", "-an", "-c:v", "png", "-threads", "1",
+                    "-framerate", str(fps), "-i", "pipe:0", "-an", "-c:v", "png", "-threads", "1",
                     "-pix_fmt", "rgb24", str(path)], input=b"".join(raw(f) for f in frames), check=True)
 
 
-def create(out):
+def create(out, fps=FPS):
+    fps = Fraction(fps)
+    if fps not in (24, 30, Fraction(24000,1001)): raise ValueError("unsupported fixture rate")
+    timebase, ntsc = (24, "TRUE") if fps.denominator != 1 else (fps.numerator, "FALSE")
     out.mkdir(parents=True, exist_ok=False)
     tree = ET.parse(TEMPLATE)
     trans = copy.deepcopy(next(n for n in tree.findall(".//transitionitem") if n.findtext("alignment") == "center"))
@@ -39,13 +42,17 @@ def create(out):
         raise ValueError("unexpected Adobe fixture")
     trans.find("start").text, trans.find("end").text = str(FIRST), str(END)
 
+    trans.find("rate/timebase").text = str(timebase)
+    trans.find("rate/ntsc").text = ntsc
+    trans.find("cutPointTicks").text = str(12*254016000000/fps)
+
     def field(parent, name, value):
         ET.SubElement(parent, name).text = str(value)
 
     def rate(node):
         r = ET.SubElement(node, "rate")
-        field(r, "timebase", FPS)
-        field(r, "ntsc", "FALSE")
+        field(r, "timebase", timebase)
+        field(r, "ntsc", ntsc)
 
     def format_(node):
         sc = ET.SubElement(node, "samplecharacteristics")
@@ -66,7 +73,7 @@ def create(out):
         if side == "B":
             track.append(trans)
         asset = out / (side + ".mov")
-        encode(asset, [bands(side, t) for t in range(90)])
+        encode(asset, [bands(side, t) for t in range(90)], fps)
         clip = ET.SubElement(track, "clipitem", id="clip-" + side)
         field(clip, "name", asset.name)
         field(clip, "duration", 90)
@@ -83,7 +90,7 @@ def create(out):
     ET.ElementTree(root).write(out / "center.xml", encoding="utf-8", xml_declaration=True)
 
 
-def decoded(path):
+def decoded(path, fps=FPS):
     p = json.loads(subprocess.check_output(["ffprobe", "-v", "error", "-threads", "1", "-select_streams", "v",
         "-read_intervals", "%+#75", "-show_entries", "stream=width,height,time_base:frame=best_effort_timestamp",
         "-of", "json", str(path)]))
@@ -91,7 +98,7 @@ def decoded(path):
         raise ValueError("expected one video stream")
     s = p["streams"][0]
     pts = [int(frame["best_effort_timestamp"]) * Fraction(s["time_base"]) for frame in p["frames"]]
-    if (s["width"], s["height"]) != (W, H) or pts != [Fraction(i, FPS) for i in range(N)]:
+    if (s["width"], s["height"]) != (W, H) or pts != [Fraction(i)/fps for i in range(N)]:
         raise ValueError("wrong dimensions, frame count, timestamps or rate")
     data = subprocess.check_output(["ffmpeg", "-nostdin", "-v", "error", "-threads", "1", "-filter_threads", "1",
         "-i", str(path), "-map", "0:v:0", "-fps_mode", "passthrough", "-frames:v", str(N+1), "-f", "rawvideo",
@@ -128,21 +135,24 @@ def check(frames):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     subs = ap.add_subparsers(dest="op", required=True)
-    subs.add_parser("create").add_argument("directory", type=Path)
+    creator = subs.add_parser("create")
+    creator.add_argument("directory", type=Path)
     p = subs.add_parser("check")
     p.add_argument("movie", type=Path)
     p.add_argument("--reference", type=Path, help="independent same-preset lossless export")
+    for cmd in (creator, p):
+        cmd.add_argument("--fps", type=Fraction, choices=(24, 30, Fraction(24000,1001)), default=Fraction(30))
     args = ap.parse_args()
     if args.op == "create":
-        create(args.directory)
+        create(args.directory,args.fps)
         return
-    frames = decoded(args.movie)
+    frames = decoded(args.movie,args.fps)
     weights = check(frames)
     print("fixture source/timing markers passed; incoming weights:", [round(w,3) for w in weights[FIRST:END]])
     if args.reference:
         if args.movie.samefile(args.reference):
             raise ValueError("candidate and reference designate the same file")
-        ref = decoded(args.reference)
+        ref = decoded(args.reference,args.fps)
         check(ref)
         bad = [i for i in range(N) if frames[i] != ref[i]]
         if bad:

@@ -101,3 +101,40 @@ func TestDissolveGuard(t *testing.T) {
 		})
 	}
 }
+
+func TestDissolveFrameClock(t *testing.T) {
+	for _, tt := range []struct {
+		flag, ticks string
+		rate        tl.Rat
+	}{
+		{"FALSE", "127008000000", tl.I(24)}, {"TRUE", "127135008000", tl.R(24000, 1001)},
+	} {
+		t.Run(tt.rate.String(), func(t *testing.T) {
+			s := strings.NewReplacer("<timebase>30</timebase>", "<timebase>24</timebase>", "<ntsc>FALSE</ntsc>", "<ntsc>"+tt.flag+"</ntsc>", "101606400000", tt.ticks).Replace(calibration(t))
+			cut, err := Import([]byte(s), nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tr := cut.Items[cut.Storyline[1]]
+			if !cut.Rate.Eq(tt.rate) || tr.Kind != tl.KTransition || !tr.Out.Eq(tl.I(25).Div(tt.rate)) {
+				t.Fatal("wrong transition timing", tr)
+			}
+			x, err := Export(cut, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(x), "<cutPointTicks>"+tt.ticks+"</cutPointTicks>") {
+				t.Fatal("wrong exported cut point")
+			}
+			if _, err := Import(x, cut, nil); err != nil {
+				t.Fatal(err)
+			}
+			for _, pair := range [][2]string{{tt.ticks, "101606400000"}, {tt.ticks, "127135007999"}, {"<timebase>24</timebase>", "<timebase>30</timebase>"}, {"<ntsc>" + tt.flag + "</ntsc>", "<ntsc>bad</ntsc>"}} {
+				bad := strings.Replace(s, pair[0], pair[1], 1)
+				if _, err := Import([]byte(bad), nil, nil); err == nil {
+					t.Fatal("passed wrong rate or off-grid ticks", pair)
+				}
+			}
+		})
+	}
+}
