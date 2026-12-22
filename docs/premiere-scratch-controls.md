@@ -227,3 +227,34 @@ Repeat with `verify` for a read-only check. For the reverse test use the 52
 file as source, SHA-256
 `14fe04999b79430011f39853225d8f465fe39fb13a45b94fda9c659ef26c9e67`,
 and `--expect-cut-frame 70`. No Adobe playback, reopening, or export is verified.
+
+### Read-only native timing comparison
+
+`scripts/premiere-compare-timeline-pair.py` compares the two independently
+saved rolling-cut fixtures (`35_razor.prproj` and `52_roll.prproj`) or the two
+nested-tail fixtures (`44_slide.prproj` and `45_move.prproj`). Both directions
+are supported. The exact compressed-file digests must match the reviewed pair;
+a recompressed, edited or cross-family file is not classified. The report
+validates the same ownership and link constraints as the scratch witnesses,
+but never creates, edits or reopens a project.
+
+```sh
+python3 scripts/premiere-compare-timeline-pair.py 35_razor.prproj 52_roll.prproj
+python3 scripts/premiere-compare-timeline-pair.py 44_slide.prproj 45_move.prproj
+```
+
+JSON reports `classified-reviewed-pair` (exit 0) only for those known pairs
+after both sides' scoped records have been validated. It lists the sequence
+and track UIDs, stable ClipIDs, four rolling-cut or two tail-trim timing fields,
+and the specific linked-audio or neighbor bounds observed unchanged. The
+timeline fields Start/End and source fields InPoint/OutPoint are distinct.
+Ticks are decimal strings so they can be used without JavaScript integer
+truncation. Frames refer to the reviewed source's exact frame duration. No
+numeric local ObjectID is inferred as a stable cross-save identity.
+
+For unsupported, unreadable, identical or substituted inputs, exit 2 means
+`unclassified` with no timing claims. Even for a classified pair,
+`otherProjectDifferences: "not-classified"` explicitly leaves every change
+outside the timing witness unclassified. No effects, visual or audible parity,
+Adobe save/reopen, import or editable merge is claimed. This is not a generic
+timeline diff. It runs from the source checkout, not the packaged CLI.

@@ -21,7 +21,7 @@ function host(verified={parameter_refs:130,light_group_slots_18_24:shape,exposur
   begin:async()=>{await e.next();listeners.get("C")({id,path:original});cfg.path=scratch;await e.next();},cycle:()=>{listeners.get("C")({id,path:scratch});listeners.get("O")({id,path:scratch});}};
 }
 async function full(h){
- await h.begin();h.cfg.value=0;await h.e.next();h.cycle();await h.e.next();h.cfg.path=original;h.cfg.value=1;
+ await h.begin();h.cfg.value=0;await h.e.next();h.cycle();await h.e.next();h.cfg.path=original;h.cfg.value=1;h.listeners.get("O")({id,path:original});
  const result=await h.e.next();assert.equal(result.state,"done");assert.match(result.text,/Lumetri Exposure at zero/);
  assert.match(result.text,/private grade data, LUTs and rendered color are not verified/);
 }

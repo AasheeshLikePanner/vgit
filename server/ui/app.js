@@ -910,9 +910,11 @@ async function applyReviewedMerge(merge, button) {
 function renderDetail(c, tlj, diff) {
   const d = $("#detail");
   const items = tlj.timeline.items;
+  const snapshot = el("p", { class: "muted", role: "status" }, "Local Premiere backup status: checking…");
   const kids = [
     el("h3", {}, c.message),
     el("p", { class: "muted" }, `${c.author} · ${new Date(c.time).toLocaleString()} · ${c.parents?.length > 1 ? "merge" : "version"} ${short(c.hash)}`),
+    snapshot,
     el("button", { type: "button", onclick: () => openReview(c) }, "Review version"),
   ];
   if (c.parents?.length) { // history moves in editing words: undo this change, take it into another idea
@@ -937,6 +939,20 @@ function renderDetail(c, tlj, diff) {
 
   kids.push(changeSection(c, diff));
   d.replaceChildren(...kids);
+  // A snapshot is mutable local storage, unlike the immutable timeline/diff
+  // reads. Do not coalesce/cache it or block playback on its status.
+  const request = versionRequest;
+  const current = () => request === versionRequest && state.commit === c.hash && snapshot.isConnected;
+  api(`/api/premiere-snapshot?rev=${encodeURIComponent(c.hash)}`).then((out) => {
+    if (!current()) return;
+    snapshot.textContent = out.commit === c.hash && out.status === "present-unverified"
+      ? "Local Premiere snapshot entry present (not verified) · timeline review only"
+      : out.commit === c.hash && out.status === "absent"
+      ? "No local Premiere snapshot · VGit timeline review"
+      : "Local Premiere backup status unavailable";
+  }).catch(() => {
+    if (current()) snapshot.textContent = "Local Premiere backup status unavailable";
+  });
 }
 
 function syncWarnings(warnings, items) {

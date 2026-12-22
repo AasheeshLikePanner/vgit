@@ -83,3 +83,18 @@ python3 scripts/test-premiere-track-fader-mute.py \
   /path/to/py-premiere/samples/models/minimal /path/to/py-premiere/samples/models/minimal \
   "/path/to/遮罩練習/遮罩練習01.prproj" "/path/to/遮罩練習/IMG_8445.MOV" "/path/to/遮罩練習/遮罩.mp4"
 ```
+
+## Graduated audio timeline stress fixture
+
+A separate [MIT-licensed producer corpus](https://github.com/Chiritsumo-Tsumugi/Premiere-Audio-Routing-Integrity-Doctor/tree/0984c2ee023c816fb6f9d1ea4a096e03a71d1877/reports/lifecycle-qualification-20261029/run-20261031-0828-linear-fixture) contains 1, 16, 128, 256, 512 and 1,024 placements of reused audio in six independently saved projects. All six have one populated audio track out of three, no video placements, and contiguous one-second audio items. The largest is 17:04 long with 59,797 decoded XML elements (125,095 compressed bytes, 3,395,020 decoded). This is useful recovery stress evidence, not an example of 1,024 independent video layers.
+
+A separate opt-in test checks the publisher's exact file hashes and placement counts, makes a native snapshot against a neutral private XML revision, and retries it with read-only binding permissions as an ordinary non-root user. It then restores, verifies the bytes, rejects a deliberately corrupted disposable restore, and checks that neither the original nor any binding changed.
+
+~~~sh
+go build -o /tmp/vgit-corpus-bin ./cmd/vgit
+python3 scripts/test-premiere-linear-snapshots.py /tmp/vgit-corpus-bin /path/to/linear-fixture --runs 1
+~~~
+
+This requires actual pinned files, not any synthetic approximations. It uses temporary local repositories and emits measurements to stdout. The optional `--runs 5` repeats each project five times. The permission test is for non-root POSIX; it is not a Windows/macOS runtime certification. Timings depend on hardware, filesystem, and concurrent load. No project, source media, or Adobe render is bundled.
+
+The earlier independent five-run check restored 30/30 exact files; a later duplicate-capture regression passed nine read-only retries and restores, covering all six projects including three trials at 1,024 placements. These are opaque backup/recovery tests. They do not establish editable effects, a complete native timeline importer, or Adobe rendering.

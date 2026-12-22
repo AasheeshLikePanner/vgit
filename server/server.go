@@ -55,6 +55,7 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("GET /api/branches", s.branches)
 	m.HandleFunc("GET /api/log", s.log)
 	m.HandleFunc("GET /api/timeline", s.timeline)
+	m.HandleFunc("GET /api/premiere-snapshot", s.nativeSnapshotStatus)
 	m.HandleFunc("GET /api/diff", s.diff)
 	m.HandleFunc("GET /api/review/{rev}", s.review)
 	m.HandleFunc("POST /api/review/{rev}", s.recordReview)

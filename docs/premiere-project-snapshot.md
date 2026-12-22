@@ -70,3 +70,32 @@ recognized scalar *and* unrelated project bytes changed, the scalar is reported
 but the rest is not treated as equivalent. Exit 1 indicates an invalid input,
 unknown baseline or stale reviewed hash. No outcome verifies native reopening
 or how the project sounds.
+
+For the exact reviewed rolling-cut or nested-tail pairs, use the independently
+saved snapshots as the inputs to the source checkout's read-only timing
+comparison. For example, after restoring and verifying both projects as above:
+
+```sh
+python3 /path/to/vgit/scripts/premiere-compare-timeline-pair.py before.prproj after.prproj
+```
+
+Only the reviewed `35_razor` / `52_roll` and `44_slide` / `45_move` pairs are
+classified (in either direction). It reports the scoped timing fields by
+stable ClipID, track UID and sequence, and validated linked-audio or neighbor
+bounds. Exit 2 means unclassified; a successful scoped classification does not
+account for unrelated project changes or certify native rendering. The command
+does not modify either restored file. It requires the matching source checkout.
+
+### Review status in the web UI
+
+The version detail shows whether this machine has a local Premiere snapshot
+entry for the exact selected VGit revision. “Present (not verified)” is only
+a filesystem observation, not a digest, render, editable merge or native
+reopen claim. The snapshot is not a synchronized commit object: another
+machine may legitimately show “No local Premiere snapshot” for the same cut.
+
+The status request is separate from the immutable timeline and diff
+requests, does not reveal the local project path or any snapshot bytes, and
+does not block playback. An unavailable status is not proof that a backup
+was lost. Restore and run `vgit premiere verify-project` as described above
+to verify a specific local file against the revision.

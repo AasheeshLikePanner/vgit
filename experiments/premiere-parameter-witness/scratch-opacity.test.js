@@ -21,8 +21,8 @@ function setup(){
 }
 test("ordered scratch change plus host close/open, exact reread and untouched source",async()=>{
  const h=setup();await h.ready();assert.equal(h.e.view().state,"close");h.fire("closed");assert.equal(h.e.view().state,"open");
- h.fire("opened");assert.equal((await h.e.next()).state,"original");assert.equal(h.events.closed.size,0);
- h.path(SOURCE,75);assert.equal((await h.e.next()).state,"done");assert.equal(h.reads(),5);
+ h.fire("opened");assert.equal((await h.e.next()).state,"openSource");assert.equal(h.events.closed.size,1);
+ h.path(SOURCE,75);h.fire("opened",{id:ID,path:SOURCE});assert.equal((await h.e.next()).state,"done");assert.equal(h.reads(),5);assert.equal(h.events.closed.size,0);
 });
 test("repeated reads, opened before closed, wrong GUID or wrong path cannot substitute for a close event",async()=>{
  const h=setup();await h.ready();h.fire("opened");h.fire("closed",{id:"another",path:SCRATCH});h.fire("closed",{id:ID,path:SOURCE});
@@ -59,7 +59,7 @@ test("missing lifecycle or partial registration cannot pass and handlers are inv
 test("losing edit on reopen or changing original keeps exercise incomplete",async()=>{
  const h=setup();await h.ready();h.fire("closed");h.fire("opened");
  h.path(SCRATCH,75);await assert.rejects(h.e.next(),/does not retain/);
- h.path(SCRATCH,0);await h.e.next();h.path(SOURCE,0);await assert.rejects(h.e.next(),/no longer matches/);
+ h.path(SCRATCH,0);await h.e.next();h.path(SOURCE,0);h.fire("opened",{id:ID,path:SOURCE});await assert.rejects(h.e.next(),/no longer matches/);
  assert.equal(h.e.view().state,"original");
 });
 test("reset and close/open cycle during pending capture invalidate late reads",async()=>{
@@ -87,7 +87,7 @@ test("real UI, real UXP-read adapter, and event handlers complete without any mu
  await next.click();assert.equal(next.disabled,true);listeners.get("closed")({id:ID,path:SOURCE});file=SCRATCH;await next.click();assert.match(status.textContent,/Only in that scratch copy/);
  value=0;await next.click();assert.equal(next.disabled,true);listeners.get("closed")({id:ID,path:file});
  listeners.get("opened")({id:ID,path:file});assert.equal(next.disabled,false);await next.click();
- file=SOURCE;value=0.75;await next.click();assert.match(status.textContent,/original selected clip retained/);
+ assert.equal(next.disabled,true);file=SOURCE;value=0.75;listeners.get("opened")({id:ID,path:SOURCE});await next.click();assert.match(status.textContent,/original selected clip retained/);
  assert.equal(next.disabled,true);assert.equal(listeners.size,0);dom.get("scratch-reset").click();assert.equal(next.disabled,false);
 });
 
@@ -104,4 +104,46 @@ test("reopening source before edit or during a pending scratch reread invalidate
  let resolve;h.delay(()=>new Promise(r=>{resolve=r;}));const observed=h.e.next();
  h.fire("opened",{id:ID,path:SOURCE});resolve(snap(SCRATCH,0));await assert.rejects(observed,/changed during/);
  assert.equal(h.e.view().state,"invalid");
+});
+
+test("matching scratch lifecycle during initial baseline, edit or reopened readback cannot publish stale observations",async()=>{
+ for(const stage of ["scratch","edit","reread"]){
+  const h=setup();await h.closeSource();h.path(SCRATCH,75);
+  if(stage!=="scratch")await h.e.next();
+  if(stage==="reread"){h.path(SCRATCH,0);await h.e.next();h.fire("closed");h.fire("opened");}
+  assert.equal(h.e.view().state,stage);
+  let resolve;h.delay(()=>new Promise(r=>{resolve=r;}));const pending=h.e.next();
+  // A matching duplicate OPENED alone in reread still signals a possible new
+  // instance. An exact close/open cycle at earlier phases must also cancel.
+  if(stage!=="reread")h.fire("closed");
+  h.fire("opened");
+  resolve(snap(SCRATCH,stage==="scratch"?75:0));
+  await assert.rejects(pending,/lifecycle changed during capture/);
+  assert.equal(h.e.view().state,stage);
+  h.delay(null);h.path(SCRATCH,stage==="scratch"?75:0);
+  assert.equal((await h.e.next()).state,stage==="scratch"?"edit":stage==="edit"?"close":"openSource");
+ }
+});
+test("same-path wrong GUID and same-GUID wrong path events do not poison an in-flight baseline",async()=>{
+ const h=setup();await h.closeSource();h.path(SCRATCH,75);let resolve;h.delay(()=>new Promise(r=>{resolve=r;}));
+ const pending=h.e.next();h.fire("closed",{id:"different",path:SCRATCH});h.fire("opened",{id:ID,path:"/media/other.prproj"});
+ resolve(snap(SCRATCH,75));assert.equal((await pending).state,"edit");
+});
+test("final original check requires observed matching reopen and refuses an in-flight original replacement",async()=>{
+ const h=setup();await h.ready();h.fire("closed");h.fire("opened");
+ assert.equal((await h.e.next()).state,"openSource");h.path(SOURCE,75);
+ await assert.rejects(h.e.next(),/native events/);
+ h.fire("opened",{id:ID,path:SCRATCH});h.fire("opened",{id:"different",path:SOURCE});
+ assert.equal(h.e.view().state,"openSource");
+ h.fire("opened",{id:ID,path:SOURCE});assert.equal(h.e.view().state,"original");
+ let resolve;h.delay(()=>new Promise(r=>{resolve=r;}));const pending=h.e.next();
+ h.fire("closed",{id:ID,path:SOURCE});h.fire("opened",{id:ID,path:SOURCE});
+ resolve(snap(SOURCE,75));await assert.rejects(pending,/lifecycle changed during capture/);
+ h.delay(null);assert.equal((await h.e.next()).state,"done");assert.equal(h.events.closed.size,0);
+});
+test("bounded observation event buffer refuses a flood instead of silently missing a close",async()=>{
+ const h=setup();await h.closeSource();h.path(SCRATCH,75);
+ let resolve;h.delay(()=>new Promise(r=>{resolve=r;}));const pending=h.e.next();
+ for(let i=0;i<129;i++)h.fire("opened",{id:"other"+i,path:"/media/other.prproj"});
+ resolve(snap(SCRATCH,75));await assert.rejects(pending,/lifecycle changed during capture/);
 });

@@ -16,6 +16,8 @@ import time
 VIDEO = "width height pix_fmt sample_aspect_ratio field_order color_range color_space color_transfer color_primaries chroma_location"
 AUDIO = "sample_rate channels channel_layout"
 TIMING = "time_base start_pts duration_ts"
+PICTURE_PROFILE = ("width height pix_fmt sample_aspect_ratio interlaced_frame top_field_first "
+                   "color_range color_space color_transfer color_primaries chroma_location").split()
 
 
 def local_demux(path):
@@ -48,6 +50,63 @@ def metadata(path, timeout=60):
         raise ValueError("HDR PQ/HLG requires a separate presentation comparison")
     return [{k: s.get(k) for k in ("codec_type codec_name profile " + TIMING + " " + fields).split()}
             for s, fields in [(vid[0], VIDEO)] + ([(aud[0], AUDIO)] if aud else [])]
+
+
+def picture_profile(path, timeout):
+    """Check observed decoded presentation metadata, not only container headers."""
+    command = ["ffprobe", "-v", "error", "-threads", "2", *local_demux(path),
+               "-select_streams", "v:0", "-show_frames", "-show_entries",
+               "frame=" + ",".join(PICTURE_PROFILE) + ":frame_side_data=side_data_type",
+               "-of", "compact=p=1:nk=0", str(path)]
+    first = None
+    count = 0
+    # Keep long frame reports on disk; decoded pictures stay inside FFprobe.
+    with tempfile.TemporaryFile(mode="w+t", encoding="utf-8") as output:
+        result = subprocess.run(command, stdout=output, stderr=subprocess.PIPE,
+                                check=True, timeout=timeout)
+        if result.stderr:
+            raise ValueError("ffprobe reported errors in decoded picture metadata")
+        output.seek(0)
+        for line in output:
+            if not line.strip():
+                continue
+            fields = line.strip().split("|")
+            if fields[0] != "frame":
+                # Some FFprobe versions print nested side data on its own
+                # line. Still inspect it, but do not count it as a picture.
+                if fields[0] != "side_data":
+                    raise ValueError("invalid decoded picture metadata")
+                row = None
+            else:
+                row = {}
+            for field in fields[1:]:
+                if not field or field == "side_data":
+                    continue
+                key, sep, value = field.partition("=")
+                if key == "side_data_type" or key.endswith(":side_data_type"):
+                    # Common encoder-identification SEI is not display data.
+                    # Other observed per-frame side data requires review.
+                    if value != "H.26[45] User Data Unregistered SEI message":
+                        raise ValueError(f"frame {max(count - (row is None), 0)} side data requires separate review: {value}")
+                elif row is not None and sep and key in PICTURE_PROFILE and key not in row:
+                    row[key] = value
+                else:
+                    raise ValueError("invalid decoded picture metadata field")
+            if row is None:
+                continue
+            if any(not row.get(k) for k in ("width", "height", "pix_fmt", "color_transfer")):
+                raise ValueError("incomplete decoded picture metadata")
+            if row["color_transfer"] in {"smpte2084", "arib-std-b67"}:
+                raise ValueError(f"frame {count} HDR PQ/HLG requires a separate presentation comparison")
+            profile = tuple(row.get(k) for k in PICTURE_PROFILE)
+            if first is None:
+                first = profile
+            elif profile != first:
+                raise ValueError(f"frame {count} changes decoded picture profile; requires separate presentation comparison")
+            count += 1
+    if first is None:
+        raise ValueError("picture stream produced no decoded profile observations")
+    return first, count
 
 
 def hash_packets(path, decoded, kind, timeout, video_limit=None):
@@ -170,6 +229,12 @@ def compare(reference, candidate, timeout, require_audio=False, require_audible=
     if a != b:
         return dict(equal=False, reason="stream codec, profile, geometry, color, layout, or timing differs",
                     reference=a, candidate=b)
+    left_profile, left_count = picture_profile(reference, timeout)
+    right_profile, right_count = picture_profile(candidate, timeout)
+    if left_profile != right_profile or left_count != right_count:
+        return dict(equal=False, reason="decoded picture profile or picture count differs",
+                    reference=dict(zip(PICTURE_PROFILE, left_profile)), reference_frames=left_count,
+                    candidate=dict(zip(PICTURE_PROFILE, right_profile)), candidate_frames=right_count)
     matches = {}
     starts = {}
     for kind, label in [("v", "picture"), ("a", "audio")][:len(a)]:
@@ -189,6 +254,8 @@ def compare(reference, candidate, timeout, require_audio=False, require_audible=
                 n += isinstance(x, tuple)
             if not n:
                 raise ValueError(f"{label} stream produced no decoded packets")
+            if kind == "v" and n != left_count:
+                raise ValueError("decoded picture profile count disagrees with picture hashes")
             matches[label] = n
     measured = {}
     if require_audible:

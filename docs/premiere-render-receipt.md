@@ -82,11 +82,16 @@ References: [Adobe EncoderManager](https://developer.adobe.com/premiere/uxp/ppro
 [FFprobe](https://ffmpeg.org/ffprobe.html), and [VGit's Premiere fidelity gates](premiere-fidelity.md).
 
 
-The decoded review comparator refuses streams tagged PQ or HLG. Equal
-decoded HDR samples can carry different mastering information, which raw
-picture hashes do not compare. Untagged acceptance is not a certification of
-the input's color intent. Use a separately validated HDR workflow rather than
-removing the tags to make this check pass.
+The decoded review comparator refuses streams or individual decoded pictures
+tagged PQ or HLG. It also checks observed per-picture geometry, pixel format,
+aspect ratio, interlace and color profile, and refuses mid-stream profile
+changes or nontrivial observed frame side data. Matching stream headers and
+decoded picture hashes can hide a changed color profile within a file.
+Ordinary unregistered encoder SEI messages are not interpreted. This remains
+a conservative comparison of observed metadata, decoded pixels and audio, not
+a certification of color intent or complete display presentation. Use a
+separately validated HDR workflow rather than removing the tags to make this
+check pass.
 
 ### When a review export is expected to contain audible sound
 

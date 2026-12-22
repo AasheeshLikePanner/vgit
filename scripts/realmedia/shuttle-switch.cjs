@@ -44,11 +44,11 @@ async function main() {
     }
     assert.notEqual(expected[a], expected[b],"choose two revisions with different first-segment media");
     class Node extends EventTarget {
-      children=[]; dataset={}; style={}; hidden=true; paused=true; currentTime=0; readyState=0;
+      children=[]; dataset={}; style={}; hidden=true; paused=true; currentTime=0; readyState=0; isConnected=true;
       clientWidth=1000; scrollLeft=0; classList={toggle(){}, add(){}, remove(){}};
       getBoundingClientRect(){return {left:0};} setPointerCapture(){}
       async decode(){await (await fetch(this.src)).arrayBuffer();}
-      setAttribute(k,v){this[k]=v;} append(...kids){this.children.push(...kids);} replaceChildren(){} observe(){} removeAttribute(){}
+      setAttribute(k,v){this[k]=v;} append(...kids){this.children.push(...kids);} replaceChildren(...kids){for(const child of this.children)if(child && typeof child==="object")child.isConnected=false;this.children=kids;for(const child of kids)if(child && typeof child==="object")child.isConnected=true;} observe(){} removeAttribute(){}
       pause(){this.paused=true;} play(){this.paused=false;return Promise.resolve();}
     }
     class SourceBuffer extends EventTarget {
@@ -100,6 +100,29 @@ async function main() {
     const at = () => run("video.currentTime");
     const ready = h => run("player.commit")===h && run("player.sb?.hashes[0]")===expected[h];
     await until(()=>ready(a),"initial UI version never consumed the exact prepared MP4");
+    // Optional API/UI sidecar status QA. Caller must use a disposable fixture
+    // with a real snapshot on A and none on B.
+    if (process.env.VGIT_NATIVE_SNAPSHOT_STATUS) {
+      const statusPath = h => "/api/premiere-snapshot?rev="+h;
+      const visible = () => doc.querySelector("#detail").children.find(n => n?.role==="status")?.textContent || "";
+      await until(()=>visible().includes("entry present (not verified)"), "initial snapshot status missing");
+      let release;
+      const gate=metadataGate={path:statusPath(a),released:new Promise(r=>release=r)};
+      const older=run("pickCommit("+JSON.stringify(a)+",0,true)");
+      await until(()=>gate.held,"A snapshot status did not arrive");
+      await run("pickCommit("+JSON.stringify(b)+",0,true)");
+      await until(()=>ready(b)&&visible().includes("No local Premiere snapshot"),"unbound B status missing");
+      release();await older;await sleep(100);
+      assert(visible().includes("No local Premiere snapshot"),"obsolete A status overwrote B");
+      failPath=statusPath(a);
+      await run("pickCommit("+JSON.stringify(a)+",0,true)");
+      await until(()=>ready(a)&&visible().includes("status unavailable"),"status failure blocked or mislabeled A");
+      failPath=undefined;
+      await run("pickCommit("+JSON.stringify(a)+",0,true)");
+      await until(()=>ready(a)&&visible().includes("entry present (not verified)"),"status did not recover on fresh request");
+      console.log(JSON.stringify({boundA:true,unboundB:true,staleStatusIgnored:true,statusFailureDidNotBlockExactPlayback:true,retryRecovered:true}));
+      return;
+    }
     // Optional QA: one viewer alternates two actual versions, then scrubs frame
     // 30. Only the metadata response delivery is held, not the media or decoding.
     if (process.env.VGIT_AUDIT_SWITCHES) {

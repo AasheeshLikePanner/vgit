@@ -87,6 +87,73 @@ class PrefixControls(unittest.TestCase):
                 self.assertEqual((strict.returncode, fast.returncode), (2, 2), strict.stdout + fast.stdout)
                 self.assertEqual((strict.stdout, fast.stdout), ("", ""))
 
+    def test_midstream_profile_changes_behind_identical_headers_and_pixels(self):
+        # Create three tiny pictures once. Change only the SPS VUI of the
+        # repeated second segment, not its compressed picture payload.
+        def ff(*args):
+            subprocess.run(["ffmpeg", "-nostdin", "-v", "error", *map(str, args)],
+                           check=True, timeout=30)
+        segment = self.dir / "profile-segment.264"
+        ff("-f", "lavfi", "-i", "testsrc2=s=64x48:r=24", "-frames:v", 3,
+           "-threads", 1, "-c:v", "libx264", "-preset", "ultrafast", "-bf", 0,
+           "-color_range", "tv", "-colorspace", "bt709",
+           "-color_primaries", "bt709", "-color_trc", "bt709", "-f", "h264", segment)
+        tone = self.dir / "profile-tone.m4a"
+        ff("-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=0.25",
+           "-c:a", "aac", tone)
+        src = segment.read_bytes()
+        videos = {}
+        for name, change in [("plain", None), ("pq", "colour_primaries=9:transfer_characteristics=16"),
+                             ("sdr", "colour_primaries=5")]:
+            second = src
+            if change is not None:
+                tagged = self.dir / (name + "-segment.264")
+                ff("-i", segment, "-c", "copy", "-bsf:v", "h264_metadata=" + change,
+                   "-f", "h264", tagged)
+                second = tagged.read_bytes()
+            raw = self.dir / (name + "-profile.264")
+            raw.write_bytes(src + second)
+            picture = self.dir / (name + "-profile-video.mp4")
+            ff("-r", 24, "-i", raw, "-c:v", "copy", picture)
+            video = self.dir / (name + "-profile-av.mp4")
+            ff("-i", picture, "-i", tone, "-map", "0:v:0", "-map", "1:a:0",
+               "-c", "copy", video)
+            videos[name] = video
+
+        def cli(left, right, fast=False):
+            args = [sys.executable, "-B", str(SCRIPT), "--distinct-files", "--require-audible",
+                    "--timeout", "30"]
+            if fast:
+                args.append("--fast-reject")
+            return subprocess.run(args + [str(left), str(right)], capture_output=True,
+                                  text=True, timeout=120)
+
+        ref = videos["plain"]
+        same = self.dir / "same-profile-av.mp4"
+        shutil.copyfile(ref, same)
+        good = cli(ref, same, fast=True)
+        self.assertEqual(good.returncode, 0, good.stderr)
+        self.assertEqual(json.loads(good.stdout)["decoded_packets"]["picture"], 6)
+
+        baseline = REVIEW.metadata(ref, 30)
+        for name, detail in [("pq", "frame 3 HDR PQ/HLG"),
+                             ("sdr", "frame 3 changes decoded picture profile")]:
+            with self.subTest(change=name):
+                candidate = videos[name]
+                self.assertEqual(REVIEW.metadata(candidate, 30), baseline)
+                # Explicitly demonstrate why header+payload-only comparison
+                # cannot distinguish these files; both picture and PCM hashes
+                # are identical despite the changed frame metadata.
+                for kind in ("v", "a"):
+                    with REVIEW.hash_packets(ref, baseline, kind, 30) as a, \
+                         REVIEW.hash_packets(candidate, baseline, kind, 30) as b:
+                        self.assertEqual(list(REVIEW.records(a)), list(REVIEW.records(b)))
+                for fast in (False, True):
+                    rejected = cli(ref, candidate, fast)
+                    self.assertEqual(rejected.returncode, 2, rejected.stdout + rejected.stderr)
+                    self.assertIn(detail, rejected.stderr)
+                    self.assertEqual(rejected.stdout, "")
+
     def test_prefix_timeout_is_inconclusive(self):
         with patch.object(REVIEW, "metadata", side_effect=subprocess.TimeoutExpired("ffprobe", 1)):
             self.assertIsNone(REVIEW.reject_first_frame(self.ref, self.first, 1))

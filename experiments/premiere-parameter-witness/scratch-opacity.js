@@ -29,7 +29,7 @@ function sameFile(a,b){insist(a.path===b.path,"Wrong active project path.");matc
 function createScratchExercise(ppro,onChange=()=>{},read=capture, targetName="opacity") {
   insist(Object.prototype.hasOwnProperty.call(targets,targetName),"Unsupported scratch scalar.");
   const spec=targets[targetName], scope=(targetName==="exposure" ? " Only the visible Exposure scalar; private grade data, LUTs and rendered color are not verified." : "");
-  let state="source",source,scratch,edited,sourceValue,epoch=0,cycle=0,busy=false;
+  let state="source",source,scratch,edited,sourceValue,epoch=0,cycle=0,busy=false,observation;
   const subscriptions=[];
   const instructions={
     source:"Select one clip in the untouched source project. Its static "+spec.title+" must be nonzero.",
@@ -40,11 +40,12 @@ function createScratchExercise(ppro,onChange=()=>{},read=capture, targetName="op
     close:"Save and close the named scratch project. Waiting for its close event.",
     open:"Reopen the saved scratch file. Waiting for its open event.",
     reread:"Select the same clip in the reopened scratch project and check its "+spec.title+".",
-    original:"Open the untouched source, select the original clip, and recheck its baseline.",
+    openSource:"Reopen the untouched source file. Waiting for its exact open event.",
+    original:"Select the original clip in the reopened source and recheck its baseline.",
     done:"Observed scratch "+spec.title+" at zero after matching close/open events; original selected clip retained its baseline. Not a renderer, merge, or full-effect test."
   };
   function view(){return {state,text:instructions[state]+scope,source:source?.path,scratch:scratch?.path,
-    baseline:sourceValue,waiting:state==="closeSource" || state==="invalid" || state==="close" || state==="open" || state==="done"};}
+    baseline:sourceValue,waiting:state==="closeSource" || state==="invalid" || state==="close" || state==="open" || state==="openSource" || state==="done"};}
   function set(next){state=next;onChange(view());}
   function detach(){for(const [type,fn] of subscriptions.splice(0)){
     try {ppro.EventManager.removeGlobalEventListener(type,fn,false);}catch(_){/* epoch invalidates stale handlers */}
@@ -54,16 +55,44 @@ function createScratchExercise(ppro,onChange=()=>{},read=capture, targetName="op
     const m=ppro.EventManager,c=ppro.Constants?.ProjectEvent, generation=epoch;
     insist(typeof m?.addGlobalEventListener==="function" && typeof m?.removeGlobalEventListener==="function" &&
       typeof c?.CLOSED==="string" && typeof c?.OPENED==="string" && c.CLOSED!==c.OPENED,"Required Adobe project lifecycle events unavailable.");
-    const wanted=e=>generation===epoch && e?.id===scratch?.identity.projectId && e?.path===scratch?.path;
-    const sourceEvent=e=>generation===epoch && source && e?.id===source.identity.projectId && e?.path===source.path;
-    const closed=e=>{
-      if(sourceEvent(e) && state==="closeSource"){cycle++;set("scratch");return;}
-      if(wanted(e) && (state==="close" || state==="reread")){cycle++;set("open");}};
-    const opened=e=>{
-      if(sourceEvent(e) && ["scratch","edit","close","open","reread"].includes(state)){
-        cycle++;set("invalid");return;
+    const matches=(e,s)=>!!s && e?.id===s.identity.projectId && e?.path===s.path;
+    // The first scratch capture has no stored scratch identity yet. Retain only
+    // primitive event identities during a pending observation, then compare with
+    // its returned identity. A matching event makes the observation stale, even
+    // when it would not move the lifecycle state machine.
+    const remember=e=>{
+      let id,path;
+      try {({id,path}=e||{});}catch(_){if(observation)observation.lost=true;return null;}
+      if(typeof id!=="string" || !id || id.length>1024 ||
+          typeof path!=="string" || !path || path.length>8192){
+        if(observation)observation.lost=true;
+        return null;
       }
-      if(wanted(e) && state==="open"){cycle++;set("reread");}};
+      const entry={id,path};
+      if(observation){
+        if(observation.events.length===128)observation.lost=true;
+        else observation.events.push(entry);
+      }
+      return entry;
+    };
+    const closed=raw=>{
+      if(generation!==epoch)return;
+      const e=remember(raw);
+      if(matches(e,source)){
+        if(state==="closeSource"){cycle++;set("scratch");return;}
+        if(state==="original"){cycle++;set("openSource");return;}
+      }
+      if(matches(e,scratch) && (state==="close" || state==="reread")){cycle++;set("open");}};
+    const opened=raw=>{
+      if(generation!==epoch)return;
+      const e=remember(raw);
+      if(matches(e,source)){
+        if(["scratch","edit","close","open","reread"].includes(state)){
+          cycle++;set("invalid");return;
+        }
+        if(state==="openSource"){cycle++;set("original");return;}
+      }
+      if(matches(e,scratch) && state==="open"){cycle++;set("reread");}};
     try {for(const [type,fn] of [[c.CLOSED,closed],[c.OPENED,opened]]) {
       subscriptions.push([type,fn]);m.addGlobalEventListener(type,fn,false);
     }}catch(error){epoch++;detach();throw error;}
@@ -72,9 +101,12 @@ function createScratchExercise(ppro,onChange=()=>{},read=capture, targetName="op
     insist(!busy,"Observation already in progress.");
     insist(!view().waiting,"The required native events have not occurred, or the exercise already finished.");
     const stage=state, generation=epoch, observedCycle=cycle;busy=true;
+    const observedEvents={events:[],lost:false};observation=observedEvents;
     try {
       const snap=await read(ppro);
-      insist(generation===epoch && state===stage && observedCycle===cycle,"Exercise or project lifecycle changed during capture; retry.");
+      insist(generation===epoch && state===stage && observedCycle===cycle && !observedEvents.lost &&
+        !observedEvents.events.some(e=>e.id===snap.identity.projectId && e.path===snap.path),
+        "Exercise or project lifecycle changed during capture; retry.");
       const pos=targetSlot(snap,spec);
       if(stage==="source") {
         insist(pos.value!==0 && !/(^|[\\/])vgit-scratch-/i.test(snap.path),"Start on a nonzero "+spec.title+" in the original, not in the scratch copy.");
@@ -92,13 +124,13 @@ function createScratchExercise(ppro,onChange=()=>{},read=capture, targetName="op
         edited=snap;set("close");
       } else if(stage==="reread") {
         sameFile(edited,snap);insist(same(edited.components,snap.components),"Reopened scratch does not retain the observed edit.");
-        epoch++;detach();set("original");
+        set("openSource");
       } else if(stage==="original"){
         sameFile(source,snap);insist(same(source.components,snap.components),"Untouched source no longer matches its baseline.");
-        set("done");
+        epoch++;detach();set("done");
       }
       return view();
-    } finally{busy=false;}
+    } finally{observation=undefined;busy=false;}
   }
   return {next,reset,view};
 }
