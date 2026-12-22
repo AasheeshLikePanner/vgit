@@ -95,3 +95,57 @@ Replace `edit` with `verify` for read-only verification. In the other direction,
 use the sampling file as source, its SHA-256
 `df8e129f4da4b9a08a8f2996cbba4077b28b45d8c77aeed908d5e80dc73e077a`,
 and `--expect sampling`.
+
+### Transfer the native audio-track mute between two creator saves
+
+The [fixture author's provenance and tests](https://github.com/Pouf/py-premiere/blob/fa267d0e381dd6394f7030e5b813871afbcd2a91/tests/roundtrip/test_track_mute.py)
+identify model 06 as the unmuted source for model 17, saved after Premiere's
+scripting API muted A1. Model 17's separate API dump confirms the muted
+audio track. On both exact saves the sequence, stereo A1, component chain,
+fader 126, sibling volume parameter and clip placement match. The selected
+Mute parameter 153 explicitly holds a true start sentinel/current value in
+model 17; in model 06 these two fields are absent, **not** explicit false.
+Other parts of the two saved projects differ, including revision counters.
+
+The offline fixture-pair experiment copies just the demonstrated 105-byte
+record from the donor, or removes those bytes when using the unmuted donor.
+It never substitutes the reference project or its revision counters. Both
+transfer directions have full decoded-XML checks; neither writes in place.
+Use the actual Git LFS project contents from the pinned upstream revision.
+
+```sh
+python3 scripts/premiere-fader-mute-pair.py edit 06_api.prproj --reference 17_audio_mute.prproj \
+  --track-uid 883f2bfb-7059-4759-955e-86d174309a2d --expect unmuted \
+  --reviewed-sha256 0fa81e713c2403620bce7e9f647604817db55bf3e9b02a751269e34370fd43f2 \
+  --scratch VGit-scratch-muted.prproj
+```
+
+Repeat with `verify` to check the exact scratch file. For the opposite
+direction swap source and reference, use the independently reviewed model
+17 digest, expect `muted`, and choose a different unused sibling path.
+This is one independently authored pair, not a generic audio mixer, and
+no Adobe reopen or render of either scratch result is claimed.
+
+### Move one saved Additive Dissolve between clip head and tail
+
+`scripts/premiere-dissolve-edge-pair.py` takes only the pinned author-saved
+`07_transitions.prproj` and `27_transition_tail.prproj` from
+[Pouf/py-premiere](https://github.com/Pouf/py-premiere/tree/fa267d0e381dd6394f7030e5b813871afbcd2a91/samples/models/minimal).
+Both have the same Seq A video track, clip 98, source subclip 124 and Legacy
+Additive Dissolve 99. Moving that transition to the opposite edge on a scratch
+copy changes its attachment, span, alignment and incoming/outgoing flags as
+one operation. Its duration stays 245794348800 Premiere ticks. The complete
+clip and transition records must match the donor; all other original bytes in
+the decoded XML must stay untouched. This does not support transitions
+between two clips, arbitrary durations, other effects, or rendering in Adobe.
+
+```sh
+python3 scripts/premiere-dissolve-edge-pair.py edit 07_transitions.prproj \
+  --reference 27_transition_tail.prproj --scratch VGit-scratch-tail.prproj \
+  --reviewed-sha256 b52c419dfaa1d8823ef2a8c82165ea8d99c54ff544ad8edbc28e45e4777ef790 --expect head
+```
+
+Use `verify` instead of `edit` for read-only verification. The inverse starts
+from the tail file's SHA-256
+`a3d8a88e2514026f956059779aefcc8da6313bb7d4f56582478fc4827c150f8c`
+with `--expect tail`.

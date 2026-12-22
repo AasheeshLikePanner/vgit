@@ -103,9 +103,11 @@ func capturePremiereProject(ctx context.Context, project, binding, rev string) (
 	if err := checkPremiereSnapshotDirectory(binding); err != nil {
 		return zero, err
 	}
-	if info, err := os.Lstat(project); err != nil {
+	source, err := os.Lstat(project)
+	if err != nil {
 		return zero, err
-	} else if !info.Mode().IsRegular() {
+	}
+	if !source.Mode().IsRegular() {
 		return zero, errors.New("the source project must be a regular file, not a symlink")
 	}
 	f, err := os.CreateTemp(filepath.Dir(binding), ".capture-*")
@@ -137,6 +139,36 @@ func capturePremiereProject(ctx context.Context, project, binding, rev string) (
 	}
 	if err := f.Close(); err != nil {
 		return zero, err
+	}
+	if err := ctx.Err(); err != nil {
+		return zero, err
+	}
+	// Editor saves can replace the named project while we validate and sync
+	// the staged copy, well after copyRenderInput's last source check.
+	checkSource := func() error {
+		now, err := os.Lstat(project)
+		if err != nil {
+			return fmt.Errorf("saved Premiere project changed before publishing; retry after saving: %w", err)
+		}
+		if !now.Mode().IsRegular() || !sameRenderFile(source, now) {
+			return errors.New("saved Premiere project changed before publishing; retry after saving")
+		}
+		return nil
+	}
+	if err := checkSource(); err != nil {
+		return zero, err
+	}
+	// Rehash the bounded compressed source: an in-place save can preserve
+	// its size and filesystem timestamp. Never decode the source twice.
+	actual, err := copyRenderInput(ctx, project, io.Discard, maxPremiereSnapshot)
+	if err != nil {
+		return zero, fmt.Errorf("cannot recheck saved Premiere project before publishing; retry after saving: %w", err)
+	}
+	if err := checkSource(); err != nil {
+		return zero, err
+	}
+	if actual != d {
+		return zero, errors.New("saved Premiere project changed before publishing; retry after saving")
 	}
 	if err := ctx.Err(); err != nil {
 		return zero, err

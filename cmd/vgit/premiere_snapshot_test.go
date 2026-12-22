@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 const snapshotTestRev = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -287,5 +288,116 @@ func TestPremiereSnapshotRefusesLegacyInvalidProjectOnRestore(t *testing.T) {
 	}
 	if _, err := os.Lstat(out); !os.IsNotExist(err) {
 		t.Fatalf("published malformed restore: %v", err)
+	}
+}
+
+// Use the existing context checkpoint after the staged header has been
+// written, validated and closed. This places an ordinary editor save between
+// reading the source and publishing the binding without relying on sleeps.
+type snapshotCheckpoint struct {
+	context.Context
+	atCheckpoint func()
+}
+
+func (c snapshotCheckpoint) Err() error {
+	c.atCheckpoint()
+	return c.Context.Err()
+}
+
+func TestPremiereCaptureRefusesResaveAfterReadingBeforePublishing(t *testing.T) {
+	for _, action := range []string{"replace", "in-place", "preserved-mtime", "unavailable"} {
+		t.Run(action, func(t *testing.T) {
+			d := t.TempDir()
+			src, binding, repl := filepath.Join(d, "source.prproj"), filepath.Join(d, "saved.snapshot"), filepath.Join(d, "ready.prproj")
+			original := makeSnapshotProject(t, src, "<PremiereData><A/></PremiereData>")
+			updated := makeSnapshotProject(t, repl, "<PremiereData><B/></PremiereData>")
+			if bytes.Equal(original, updated) || len(original) != len(updated) {
+				t.Fatal("need distinct same-sized saves")
+			}
+			origInfo, err := os.Stat(src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			done := false
+			ctx := snapshotCheckpoint{context.Background(), func() {
+				if done {
+					return
+				}
+				matches, err := filepath.Glob(filepath.Join(d, ".capture-*"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(matches) != 1 {
+					return
+				}
+				buf, err := os.ReadFile(matches[0])
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !bytes.HasPrefix(buf, []byte(snapshotMagic)) {
+					return
+				}
+				done = true
+				if action == "unavailable" {
+					// Simulate Save As moving the source out of view.
+					if err := os.Rename(src, filepath.Join(d, "moved.prproj")); err != nil {
+						t.Fatal(err)
+					}
+					return
+				}
+				if action == "replace" {
+					// Same size, content and timestamp: identity alone must detect
+					// the replacement. After refusal, the next saved bytes can bind.
+					if err := os.WriteFile(repl, original, 0600); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Chtimes(repl, origInfo.ModTime(), origInfo.ModTime()); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Rename(repl, src); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					if err := os.WriteFile(src, updated, 0600); err != nil {
+						t.Fatal(err)
+					}
+					// Avoid depending on host filesystem timestamp granularity.
+					ts := origInfo.ModTime()
+					if action != "preserved-mtime" {
+						ts = ts.Add(2 * time.Second)
+					}
+					if err := os.Chtimes(src, ts, ts); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}}
+			if _, err := capturePremiereProject(ctx, src, binding, snapshotTestRev); !done || err == nil || !strings.Contains(err.Error(), "before publishing; retry after saving") {
+				t.Fatalf("resave=%v, capture=%v", done, err)
+			}
+			if _, err := os.Lstat(binding); !os.IsNotExist(err) {
+				t.Fatalf("stale binding exists: %v", err)
+			}
+			if m, err := filepath.Glob(filepath.Join(d, ".capture-*")); err != nil || len(m) != 0 {
+				t.Fatalf("left staging %v, %v", m, err)
+			}
+			if action == "replace" || action == "unavailable" {
+				if err := os.WriteFile(src, updated, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := capturePremiereProject(context.Background(), src, binding, snapshotTestRev); err != nil {
+				t.Fatal(err)
+			}
+			restore := filepath.Join(d, "out.prproj")
+			if _, err := restorePremiereProject(context.Background(), binding, snapshotTestRev, restore); err != nil {
+				t.Fatal(err)
+			}
+			for _, p := range []string{src, restore} {
+				got, err := os.ReadFile(p)
+				if err != nil || !bytes.Equal(got, updated) {
+					t.Fatalf("wrong saved bytes: %s, %v", p, err)
+				}
+			}
+		})
 	}
 }

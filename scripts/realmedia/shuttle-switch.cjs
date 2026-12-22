@@ -69,7 +69,7 @@ async function main() {
       setInterval:(fn,ms)=>{const t=setInterval(fn,ms);timers.add(t);return t;}, clearInterval,
       location:new URL(base),fetch:async(u,o)=>{
         const response=await fetch(new URL(u,base),o);
-        if (metadataGate && u==="/api/timeline?rev="+metadataGate.revision) {
+        if (metadataGate && u===(metadataGate.path || "/api/timeline?rev="+metadataGate.revision)) {
           const gate=metadataGate; metadataGate=null;
           gate.held=true;
           await gate.released;
@@ -131,6 +131,47 @@ async function main() {
     await sleep(250);
     assert.equal(at(),expectedTime,"J issued during metadata load bled into new A");
     console.log(JSON.stringify({jDuringMetadataLoadStayedWithOldView:true}));
+    // The same video and MSE buffer are deliberately reused. An obsolete
+    // range listener must not pause its replacement on a later timeupdate.
+    run("const rangeResults=[]; const ranges=[]; const originalRange=player.range.bind(player);"+
+        "player.range=(...args)=>{const id=ranges.length; const pending=originalRange(...args);"+
+        "ranges.push(pending); pending.then(done=>rangeResults[id]=done); return pending;}");
+    const clock = t => run("video.currentTime="+t+";video.dispatchEvent(new Event('timeupdate'))");
+    const mark = (lo, hi) => {
+      run("player.seek("+lo+")"); key("i"); run("player.seek("+hi+")"); key("o");
+      key(String.fromCharCode(92));
+    };
+    mark(0.2,0.9);
+    await until(()=>!run("video.paused") && Math.abs(at()-0.2)<1e-6,"first range never started");
+    mark(1.1,1.9);
+    await until(()=>!run("video.paused") && Math.abs(at()-1.1)<1e-6,"second range never started");
+    // Let the async range() continuation install before delivering a video tick.
+    await sleep(20);
+    clock(1.25);
+    await new Promise(resolve=>setImmediate(resolve));
+    console.log(JSON.stringify({position:at(),replacementStillPlaying:!run("video.paused"),
+      previousCompleted:run("rangeResults[0]"),samePreparedMediaExact:ready(a)}));
+    assert(!run("video.paused"),"obsolete range paused replacement before its own endpoint");
+    assert.equal(run("rangeResults[0]"),false,"previous range must resolve interrupted");
+    clock(1.92);
+    await until(()=>run("rangeResults[1]")===true,"replacement did not finish at its endpoint");
+    assert(run("video.paused") && ready(a));
+    console.log(JSON.stringify({onlyReplacementReachedEnd:true}));
+    // Even a range still loading a different revision cannot take playback
+    // away from the newer request once its real manifest arrives late.
+    const manifest = metadataGate = {path:"/api/play/"+b+"/pieces.json"};
+    manifest.released = new Promise(r => {manifest.release=r;});
+    const oldRange = run("player.range("+JSON.stringify(b)+",0.2,0.9)");
+    await until(()=>manifest.held,"stale manifest was not held");
+    const newRange = run("player.range("+JSON.stringify(a)+",1.1,1.9)");
+    await until(()=>ready(a) && !run("video.paused"),"replacement failed to load before old manifest");
+    manifest.release();
+    assert.equal(await oldRange,false);
+    assert.equal(await run("player.range("+JSON.stringify(a)+",1.5,1.1)"),false);
+    clock(1.25); assert(!run("video.paused") && ready(a));
+    clock(1.92); assert.equal(await newRange,true);
+    assert.equal(run("player.activeRange"),null,"completed range retained active owner");
+    console.log(JSON.stringify({heldOldManifestIgnored:true,newRangeEnded:true}));
   } finally {
     for (const t of timers) clearInterval(t);
     child.kill("SIGINT");

@@ -21,7 +21,10 @@ The snapshot is intentionally opaque. VGit cannot prove that the supplied
 project is the one represented by the selected timeline revision, reopen it
 in Premiere, or merge native effects. None of the commands edits a timeline,
 restores linked media, fonts, LUTs or plug-ins, or changes the original.
-Capture a saved copy after Premiere finishes writing it. The development
+Capture a saved copy after Premiere finishes writing it. Capture rechecks the
+source's compressed bytes, identity, size and modification time before publishing.
+If an editor save changes the file during validation, retry once saving is
+finished. This is not a lock: edits after the final check, or unsaved changes in Premiere, are not detected. The development
 preview accepts gzip Premiere project containers up to 128 MiB, with
 256 MiB expanded size maximum, and requires one well-formed PremiereData
 XML document. Capture and restore reject truncated XML and cap nesting at 512

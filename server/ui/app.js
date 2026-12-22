@@ -283,25 +283,35 @@ class Player {
   // Resolve on the target, end of media or interruption, including a pause
   // before the browser has emitted its first timeupdate.
   async range(commit, from, to) {
-    if (!await this.load(commit, Math.max(0, from)) || !this.sb) return false;
-    to = Math.min(to, this.duration);
-    if (from >= to) return false;
-    const { signal } = this.requests;
-    const v = this.v;
-    return new Promise((resolve) => {
-      const listeners = new AbortController();
-      const finish = (completed) => { listeners.abort(); resolve(completed); };
-      const options = { signal: listeners.signal };
-      signal.addEventListener("abort", () => finish(false), options);
-      v.addEventListener("pause", () => { if (v.paused) finish(v.ended); }, options);
-      v.addEventListener("ended", () => finish(true), options);
-      v.addEventListener("error", () => finish(false), options);
-      v.addEventListener("pieceerror", () => finish(false), options);
-      v.addEventListener("timeupdate", () => {
-        if (v.currentTime >= to) { finish(true); v.pause(); }
-      }, options);
-      v.play().catch(() => finish(false));
-    });
+    // A reversed or empty mark must not orphan a range that is already playing.
+    if (Math.max(0, from) >= (this.sb && this.commit === commit ? Math.min(to, this.duration) : to)) return false;
+    // Same-revision ranges reuse the source buffer, so a new range must retire
+    // the old endpoint listener even when no media request is cancelled.
+    this.activeRange?.abort();
+    const active = this.activeRange = new AbortController();
+    try {
+      if (!await this.load(commit, Math.max(0, from)) || active.signal.aborted || !this.sb) return false;
+      to = Math.min(to, this.duration);
+      if (from >= to) return false;
+      const signal = AbortSignal.any([this.requests.signal, active.signal]);
+      const v = this.v;
+      return await new Promise((resolve) => {
+        const listeners = new AbortController();
+        const finish = (completed) => { listeners.abort(); resolve(completed); };
+        const options = { signal: listeners.signal };
+        signal.addEventListener("abort", () => finish(false), options);
+        v.addEventListener("pause", () => { if (v.paused) finish(v.ended); }, options);
+        v.addEventListener("ended", () => finish(true), options);
+        v.addEventListener("error", () => finish(false), options);
+        v.addEventListener("pieceerror", () => finish(false), options);
+        v.addEventListener("timeupdate", () => {
+          if (v.currentTime >= to) { finish(true); v.pause(); }
+        }, options);
+        v.play().catch(() => finish(false));
+      });
+    } finally {
+      if (this.activeRange === active) this.activeRange = null;
+    }
   }
 
 }
