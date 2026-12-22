@@ -117,3 +117,31 @@ XML. Exactly one ASCII digit changes; the **178,113 unchanged bytes** include al
 overwriting existing outputs, or merge/render claim. Atomic no-overwrite creation
 uses the existing static Opacity helper. Native Premiere may reconcile private
 state on open, and Adobe rendering and editable save/reopen remain unverified.
+
+### Reusable offline scratch edit: intrinsic Motion Scale or Rotation
+`scripts/premiere-motion-scalar-scratch.py` edits one **saved** static Scale
+or Rotation record on a new disposable copy. Unlike the single-file Exposure
+experiment it checks the observed schema and explicit reviewed input digest,
+not a built-in list of accepted project hashes. Experimental scope: native
+project versions 38/40, Motion v8, English seven-slot intrinsic Motion, known
+private bytes, uniform Scale, v9 static scalar without cached values. Scale
+range is 0–200%; Rotation accepts −360 through +360 degrees. Other versions,
+localized labels, shared owners, caches or target animation are refused.
+Neither source file changes nor automatic Adobe opens/saves are part of editing.
+
+Example on the [pinned creator shake project](https://github.com/louis70109/Premiere_materials/tree/057aeee4907ce02216aa3682f096e7ba1f80e092/%E9%9C%87%E5%8B%9501)
+with the input copied locally as `shake.prproj`:
+```sh
+python3 scripts/premiere-motion-scalar-scratch.py edit shake.prproj \
+  --scratch VGit-scratch-shake.prproj --clip-id 62 --effect-id 85 --param-id 96 \
+  --parameter Scale --expect 100 --set 75 \
+  --sha256 f22582eb831505f86da70d0cb078e62e36f17477055ee3b6eb3615a162d527a2
+```
+Use `verify` in place of `edit` to independently read the same pair. Both
+resolve ownership through the clip, component chain, video track and sequence.
+The candidate must match the exact expected decompressed byte string, including
+all other parameters, private fields, and sibling animation. Recompressing
+changes the container bytes. Tests use three distinct creator projects (shake,
+mask exercise, progress bar); six actual file edits cover both controls in each.
+Run `VGIT_CREATOR_MOTION_ROOT=/path/to/Premiere_materials python3 scripts/test-premiere-motion-scalar-scratch.py -v`.
+No claim about Premiere's live graph, save/reopen, or rendered pixels.

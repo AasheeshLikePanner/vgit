@@ -28,11 +28,24 @@ func (s OverlayPreviewInput) checkFrameCount(actual int64) error {
 	return nil
 }
 
+// PreviewRaster is always a matched square-pixel progressive input/output raster.
+type PreviewRaster struct{ Width, Height int }
+
+func (r PreviewRaster) valid() bool {
+	return r == (PreviewRaster{1280, 720}) || r == (PreviewRaster{1920, 1080})
+}
+
 // RenderPremiereOverlayPreview is a narrow picture-only renderer, not Premiere.
-// It only accepts matched SDR 720p/24 mp4 video and a static pixel translation.
+// This compatibility entry point keeps the original 720p/24 profile.
 func RenderPremiereOverlayPreview(ctx context.Context, output string, base []OverlayPreviewInput, upper OverlayPreviewInput, dx, dy int) error {
-	const w, h, fps = 1280, 720, 24
-	if len(base) == 0 || len(base) > 4 || dx != 0 || dy < -360 || dy > 360 || dy%2 != 0 ||
+	return RenderPremiereOverlayAtRaster(ctx, output, base, upper, dx, dy, PreviewRaster{1280, 720})
+}
+
+// RenderPremiereOverlayAtRaster accepts only the two fixed-size SDR rasters at 24 fps.
+func RenderPremiereOverlayAtRaster(ctx context.Context, output string, base []OverlayPreviewInput, upper OverlayPreviewInput, dx, dy int, raster PreviewRaster) error {
+	const fps = 24
+	w, h := raster.Width, raster.Height
+	if !raster.valid() || len(base) == 0 || len(base) > 4 || dx != 0 || dy < -h/2 || dy > h/2 || dy%2 != 0 ||
 		upper.In < 0 || upper.Out <= upper.In || upper.Out-upper.In > 240 {
 		return fmt.Errorf("unsupported static overlay preview geometry or range")
 	}
@@ -55,7 +68,7 @@ func RenderPremiereOverlayPreview(ctx context.Context, output string, base []Ove
 		n, ok := checked[s.File]
 		if !ok {
 			var err error
-			n, err = overlayInputFrames(ctx, s.File)
+			n, err = overlayInputFrames(ctx, s.File, raster)
 			if err != nil {
 				return fmt.Errorf("preview source %d: %w", i+1, err)
 			}
@@ -74,8 +87,11 @@ func RenderPremiereOverlayPreview(ctx context.Context, output string, base []Ove
 			fmt.Fprintf(&lower, "[s%d]", i)
 		}
 	}
+	// A one-picture concat segment has zero inferred duration. Before
+	// framesync joins the other source, stamp the cut by validated frame
+	// count; otherwise one upper frame is held across the lower edit.
 	if len(base) > 1 {
-		graph = append(graph, fmt.Sprintf("%sconcat=n=%d:v=1:a=0[lower]", lower.String(), len(base)))
+		graph = append(graph, fmt.Sprintf("%sconcat=n=%d:v=1:a=0,settb=1/24,setpts=N[lower]", lower.String(), len(base)))
 	} else {
 		graph = append(graph, lower.String()+"null[lower]")
 	}
@@ -107,7 +123,7 @@ func absOverlay(v int) int {
 	return v
 }
 
-func overlayInputFrames(ctx context.Context, name string) (int64, error) {
+func overlayInputFrames(ctx context.Context, name string, raster PreviewRaster) (int64, error) {
 	b, err := exec.CommandContext(ctx, "ffprobe", "-v", "error", "-protocol_whitelist", "file", "-f", "mov",
 		"-enable_drefs", "0", "-use_absolute_path", "0", "-of", "json",
 		"-select_streams", "v:0", "-show_entries", "stream=nb_frames,sample_aspect_ratio,pix_fmt,color_range,color_space,color_primaries,color_transfer,field_order:stream_side_data", name).Output()
@@ -142,7 +158,7 @@ func overlayInputFrames(ctx context.Context, name string) (int64, error) {
 		!unknown(s.Range) || !unknown(s.Matrix) || !unknown(s.Primary) || !unknown(s.Gamma) || len(s.Side) != 0 {
 		return 0, fmt.Errorf("expected untagged progressive square-pixel SDR video no longer than two minutes")
 	}
-	if _, err := media.ProbeReviewVideoSource(ctx, name, media.ReviewProfile{Width: 1280, Height: 720, Rate: tl.I(24), Frames: n}); err != nil {
+	if _, err := media.ProbeReviewVideoSource(ctx, name, media.ReviewProfile{Width: raster.Width, Height: raster.Height, Rate: tl.I(24), Frames: n}); err != nil {
 		return 0, err
 	}
 	return n, nil

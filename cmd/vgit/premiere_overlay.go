@@ -53,9 +53,6 @@ func cmdPremiereOverlayPreview(args []string) error {
 	if err != nil {
 		return err
 	}
-	if plan.Width != 1280 || plan.Height != 720 || plan.FPS != 24 {
-		return fmt.Errorf("the static Overlay preview requires exactly 1280x720 at 24 fps")
-	}
 	root, err := os.OpenRoot(*mediaDir)
 	if err != nil {
 		return err
@@ -82,7 +79,7 @@ func cmdPremiereOverlayPreview(args []string) error {
 	stop, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	mp4 := filepath.Join(stage, "picture.mp4")
-	if err := play.RenderPremiereOverlayPreview(stop, mp4, base, upper, plan.OffsetX, plan.OffsetY); err != nil {
+	if err := play.RenderPremiereOverlayAtRaster(stop, mp4, base, upper, plan.OffsetX, plan.OffsetY, play.PreviewRaster{Width: plan.Width, Height: plan.Height}); err != nil {
 		return err
 	}
 	// Publish only a fully verified file and do not clobber an existing or

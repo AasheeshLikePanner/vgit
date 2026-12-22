@@ -204,7 +204,7 @@ func PlanSequenceReview(data []byte) (SequenceReview, error) {
 		if n.val("enabled") != "FALSE" || !plainReviewClip(n) {
 			return fail("unsupported inactive item")
 		}
-		if _, ok := previewSource(defs, n, l, h, l, h); !ok {
+		if _, ok := previewSource(defs, n, l, h, l, h, overlay.Width, overlay.Height); !ok {
 			return fail("ambiguous inactive source")
 		}
 	}
@@ -223,13 +223,13 @@ func PlanSequenceReview(data []byte) (SequenceReview, error) {
 			if a >= b {
 				return true
 			}
-			s, ok := previewSource(defs, n, l, h, a, b)
+			s, ok := previewSource(defs, n, l, h, a, b, overlay.Width, overlay.Height)
 			if ok {
 				plan.Steps = append(plan.Steps, ReviewStep{Kind: "source", Frames: b - a, Source: s})
 			}
 			return ok
 		}
-		if _, ok := previewSource(defs, n, l, h, l, h); !ok {
+		if _, ok := previewSource(defs, n, l, h, l, h, overlay.Width, overlay.Height); !ok {
 			return fail("invalid source or timing")
 		}
 		if !appendSource(l, min(h, ulo)) {

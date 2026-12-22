@@ -36,3 +36,31 @@ The check follows the sequence, track, clip, effect and parameter ownership
 links before comparing the two independent representations. It reports tick
 positions and trim, not a rendered result. FCP7 clip-level automation remains
 blocked even if the XML retains a static value alongside the keys.
+
+### Two different “Barbershop Promo” lesson files
+
+Do not use the sequence name alone as provenance. Adobe's [Mix audio like a
+pro](https://www.adobe.com/learn/premiere-pro/web/professional-audio-mix)
+starter (`Social-Promo-Audio-Project.prproj`, SHA-256
+`0f84de1069e7d0f3d7cc73f95739c0a6094dfc58303aa4e4cba7a1965831bb4b`)
+has four placed audio clips, all with default volume and no explicit clip
+effect. It does not contain a populated `Keyframes` record.
+
+The [Color Match and Curves lesson](https://www.adobe.com/learn/premiere-pro/web/color-match-and-curves)
+distributes a later same-ID sequence in `Social-Promo-Color-Project.prproj`
+(SHA-256 `935a0b9e9ad0c63e7dc20a9c14b8ca5571db290c6a2219e065e6d3c079d115ca`).
+Following the active audio track → music clip → component chain leads to
+non-intrinsic filter `f14fee7d-fe5f-4202-b790-f53209e56411`. Its seven
+keys are all on **Left** (parameter slot 3): 0, 5.034, 5.834, 22.098,
+22.898, 28.638 and 29.438 seconds. **Right** has its own distinct static
+value. The filter has 36 parameter slots including Link Sliders and Link
+Keyframes, dB-labeled controls, and 1,206 bytes of opaque state. A pair of
+numbers in one channel is not an intrinsic, linked stereo clip-gain ramp.
+Neither public ZIP contains the FCP7 XML for that automation. No stock assets
+are redistributed.
+
+Apple's [FCP7 interchange DTD](https://developer.apple.com/library/archive/documentation/AppleApplications/Reference/FinalCutPro_XML/DTD/DTD.html)
+permits optional interpolation fields on both the parameter and individual
+keys, plus Bézier handles. The existence of those fields in the format does
+not identify the interpolation law of this native filter. No linear-automation
+preview or editable-merge claim is based on this lesson.

@@ -2,7 +2,7 @@
 
     vgit premiere preview-sequence cut.xml -media-dir /path/to/source-clips -o new-review.mp4
 
-This read-only command renders **one** 1280×720/24 H.264 MP4 with a silent 48 kHz
+This read-only command renders **one** same-size 720p or 1080p H.264 MP4 at 24 fps with a silent 48 kHz
 stereo AAC track. No checkout, repo, Adobe app, intermediate timeline export
 or changes to the supplied XML. It refuses an existing destination. This is
 offline **review**, not native Premiere export or an editable import.
@@ -23,7 +23,7 @@ It accepts only this combination:
   audio. Missing music, sound effects or other authored audio are not simulated.
 * 1–12 ordinary source clips, a sequence of at most 60 s, an Overlay of at
   most 10 s, ≤4 lower source segments under it, progressive untagged square-pixel
-  720p/24 SDR media. Other effect/track/source blockers are refused, **including
+  720p/24 or 1080p/24 SDR media. All sources and the sequence must agree; no resizing or frame-rate conversion. Other effect/track/source blockers are refused, **including
   those outside the Overlay interval**.
 
 Supply the correct local media directory. The XML names do not contain content
@@ -35,7 +35,7 @@ and stereo audio coverage/silence, then publishes a new file without overwriting
 Cross Dissolves and other separately supported VGit shapes are not covered by
 this particular whole-sequence command.
 
-## Independent producer comparison
+## Published Adobe comparison (720p/24 only)
 
     python3 scripts/test-premiere-sequence-review.py ./vgit --fetch
 
@@ -58,3 +58,16 @@ fed to VGit. Performance/quality results here concern this 13-second sequence:
 Unlike the ordinary importer's edits, this command does not turn Motion or the
 matte into editable native objects. Use the original project / verified snapshot
 when native authoring is required.
+
+## 1080p offline control (not an Adobe export)
+
+    python3 scripts/test-premiere-sequence-1080.py ./vgit
+
+This test uses a 15-frame synthetic timeline, four colored input charts and an
+independent pixel calculation on the decoded source frames (Python/NumPy).
+It checks the output's frame times, cut order, source offsets, exact black tail
+and stereo silence. A normalized vertical displacement of −0.105556 is −114
+pixels at 1080p; shifting it two pixels gives a substantially different result.
+The first lower segment beneath the Overlay is just one frame. The check
+catches a held upper picture at that cut, even if duration and PTS all pass.
+No 1080p Adobe-produced reference or native save/reopen was used.

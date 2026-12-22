@@ -180,12 +180,12 @@ func ostill(n *overlayNode) bool {
 	}
 	return true
 }
-func orect(n *overlayNode, sequence bool) bool {
+func orect(n *overlayNode, sequence bool, width, height int) bool {
 	keys := "rate width height pixelaspectratio anamorphic fielddominance"
 	if sequence {
 		keys += " codec colordepth"
 	}
-	return n.shape(keys, "", "") && orate(n.one("rate")) && n.val("width") == "1280" && n.val("height") == "720" && ostill(n) && (!sequence || len(n.list("colordepth")) == 0 || n.val("colordepth") == "24")
+	return n.shape(keys, "", "") && orate(n.one("rate")) && n.val("width") == strconv.Itoa(width) && n.val("height") == strconv.Itoa(height) && ostill(n) && (!sequence || len(n.list("colordepth")) == 0 || n.val("colordepth") == "24")
 }
 func ospan(n *overlayNode) (int64, int64, bool) {
 	s, a := oi(n.val("start"))
@@ -211,7 +211,7 @@ func ocheckedEffect(f *overlayNode, id string) (map[string]*overlayNode, bool) {
 	}
 	return m, true
 }
-func otranslation(filters []*overlayNode) (int, int, bool) {
+func otranslation(filters []*overlayNode, width, height int) (int, int, bool) {
 	if len(filters) != 2 {
 		return 0, 0, false
 	}
@@ -248,12 +248,12 @@ func otranslation(filters []*overlayNode) (int, int, bool) {
 	if !a || !b || ax != 0 || ay != 0 {
 		return 0, 0, false
 	}
-	x *= 1280
-	y *= 720
+	x *= float64(width)
+	y *= float64(height)
 	rx, ry := math.Round(x), math.Round(y)
 	// Require nearly integral offsets (Premiere serializes six decimal places)
 	// and even coordinates for the explicitly supported 4:2:0 raster.
-	if math.Abs(x-rx) > 0.001 || math.Abs(y-ry) > 0.001 || math.Abs(rx) >= 1280 || math.Abs(ry) >= 720 || int(rx)%2 != 0 || int(ry)%2 != 0 {
+	if math.Abs(x-rx) > 0.001 || math.Abs(y-ry) > 0.001 || math.Abs(rx) >= float64(width) || math.Abs(ry) >= float64(height) || int(rx)%2 != 0 || int(ry)%2 != 0 {
 		return 0, 0, false
 	}
 	return int(rx), int(ry), true
@@ -287,8 +287,13 @@ func PlanOverlayPreview(data []byte, start, end int64) (OverlayPreviewPlan, erro
 	m := s.one("media")
 	v := m.one("video")
 	f := v.one("format")
-	if !m.shape("video audio", "", "") || !v.shape("format", "track", "") || !f.shape("samplecharacteristics", "", "") || !orect(f.one("samplecharacteristics"), true) {
-		return bad("expected progressive square-pixel 1280x720 video at 24 fps")
+	sc := f.one("samplecharacteristics")
+	width, height := 1280, 720
+	if sc.val("width") == "1920" && sc.val("height") == "1080" {
+		width, height = 1920, 1080
+	}
+	if !m.shape("video audio", "", "") || !v.shape("format", "track", "") || !f.shape("samplecharacteristics", "", "") || !orect(sc, true, width, height) {
+		return bad("expected progressive square-pixel 720p or 1080p video at 24 fps")
 	}
 	if audio := m.one("audio"); audio != nil {
 		if !audio.shape("numOutputChannels format outputs", "track", "") {
@@ -370,7 +375,7 @@ func PlanOverlayPreview(data []byte, start, end int64) (OverlayPreviewPlan, erro
 				return bad("nonenabled clip in active span")
 			}
 			lo, hi := max(start, ts), min(end, te)
-			src, ok := previewSource(defs, n, ts, te, lo, hi)
+			src, ok := previewSource(defs, n, ts, te, lo, hi, width, height)
 			if !ok {
 				return bad("invalid local source or non-unit timing")
 			}
@@ -384,8 +389,8 @@ func PlanOverlayPreview(data []byte, start, end int64) (OverlayPreviewPlan, erro
 				if upper || ts > start || te < end || n.val("compositemode") != "texturize" {
 					return bad("one upper Overlay clip must cover the entire requested window")
 				}
-				x, y, ok := otranslation(n.list("filter"))
-				if !ok || x != 0 || y < -360 || y > 360 {
+				x, y, ok := otranslation(n.list("filter"), width, height)
+				if !ok || x != 0 || y < -height/2 || y > height/2 {
 					return bad("unsupported upper geometry or opacity")
 				}
 				plan.OffsetX, plan.OffsetY, plan.Upper = x, y, src
@@ -410,11 +415,11 @@ func PlanOverlayPreview(data []byte, start, end int64) (OverlayPreviewPlan, erro
 	if at != end {
 		return bad("lower pictures leave an uncovered tail")
 	}
-	plan.Width, plan.Height, plan.FPS = 1280, 720, 24
+	plan.Width, plan.Height, plan.FPS = width, height, 24
 	return plan, nil
 }
 
-func previewSource(defs map[string]*overlayNode, c *overlayNode, ts, te, lo, hi int64) (OverlayPreviewSource, bool) {
+func previewSource(defs map[string]*overlayNode, c *overlayNode, ts, te, lo, hi int64, width, height int) (OverlayPreviewSource, bool) {
 	var none OverlayPreviewSource
 	i, a := oi(c.val("in"))
 	o, b := oi(c.val("out"))
@@ -449,7 +454,7 @@ func previewSource(defs map[string]*overlayNode, c *overlayNode, ts, te, lo, hi 
 	}
 	m := f.one("media")
 	v := m.one("video")
-	if !m.shape("video audio", "", "") || !v.shape("samplecharacteristics", "", "") || !orect(v.one("samplecharacteristics"), false) {
+	if !m.shape("video audio", "", "") || !v.shape("samplecharacteristics", "", "") || !orect(v.one("samplecharacteristics"), false, width, height) {
 		return none, false
 	}
 	if !overlaySourceAudioMetadata(m.one("audio")) {

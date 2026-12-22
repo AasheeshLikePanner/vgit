@@ -55,3 +55,28 @@ func TestOverlayPreviewKeepsExactFrameBoundaryAndExposedBase(t *testing.T) {
 		t.Fatalf("tagged input accepted: %v", err)
 	}
 }
+
+// A correct duration is not enough: both sources must advance on every frame,
+// even when a lower edit contributes only one frame to the requested window.
+func TestOverlayOneFrameLowerCutDoesNotHoldMovingUpper(t *testing.T) {
+	need(t)
+	d := t.TempDir()
+	lower, upper := filepath.Join(d, "gray.mp4"), filepath.Join(d, "blinks.mp4")
+	makeInput := func(path, filter string) {
+		t.Helper()
+		ff(t, "-f", "lavfi", "-i", filter, "-frames:v", "3", "-c:v", "libx264", "-threads", "1", "-pix_fmt", "yuv420p", path)
+	}
+	makeInput(lower, "color=c=gray:s=1280x720:r=24")
+	makeInput(upper, "color=c=black:s=1280x720:r=24,drawbox=c=white:t=fill:enable='eq(n,1)'")
+	path := filepath.Join(d, "out.mp4")
+	err := RenderPremiereOverlayPreview(context.Background(), path,
+		[]OverlayPreviewInput{{File: lower, In: 0, Out: 1, FileFrames: 3}, {File: lower, In: 1, Out: 3, FileFrames: 3}},
+		OverlayPreviewInput{File: upper, In: 0, Out: 3, FileFrames: 3}, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := exec.Command("ffmpeg", "-v", "error", "-threads", "1", "-i", path, "-vf", "crop=2:2:100:100,scale=1:1", "-pix_fmt", "gray", "-threads", "1", "-f", "rawvideo", "-").Output()
+	if err != nil || len(data) != 3 || data[0] > 20 || data[1] < 230 || data[2] > 20 {
+		t.Fatalf("upper blink should be black/white/black across lower cut, got %v (%v)", data, err)
+	}
+}

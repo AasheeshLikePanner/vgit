@@ -78,3 +78,32 @@ func TestSequenceReviewRealProducer(t *testing.T) {
 		})
 	}
 }
+
+func TestSequencePreviewRasterAgreement(t *testing.T) {
+	data, err := os.ReadFile("testdata/workflow-showcase/premiere-synthetic.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub := strings.NewReplacer("<width>1280</width>", "<width>1920</width>", "<height>720</height>", "<height>1080</height>")
+	doc := sub.Replace(string(data))
+	plan, err := PlanSequenceReview([]byte(doc))
+	if err != nil || plan.Overlay.Width != 1920 || plan.Overlay.Height != 1080 || plan.Overlay.OffsetY != -114 {
+		t.Fatalf("1080p: %+v / %v", plan, err)
+	}
+	// Leave the sequence format alone: even an inactive source declaration
+	// may not contradict the selected raster.
+	i := strings.LastIndex(doc, "<height>1080</height>")
+	if i < 0 {
+		t.Fatal("missing source raster")
+	}
+	for _, bad := range []string{
+		doc[:i] + strings.Replace(doc[i:], "<height>1080</height>", "<height>720</height>", 1),
+		strings.Replace(doc, "<vert>-0.105556</vert>", "<vert>-0.104630</vert>", 1),
+		strings.ReplaceAll(doc, "<timebase>24</timebase>", "<timebase>30</timebase>"),
+		strings.Replace(doc, "<ntsc>FALSE</ntsc>", "<ntsc>TRUE</ntsc>", 1),
+	} {
+		if _, e := PlanSequenceReview([]byte(bad)); e == nil {
+			t.Fatal("preview admitted mismatched raster, position or frame clock")
+		}
+	}
+}
