@@ -178,3 +178,22 @@ XML may differ. An unchanged axis retains its original numeric spelling. Tests
 exercise five real static edits across three creator projects plus animated,
 unexpected suffix/tangent, precision/range and wrong-parameter checks. The
 native UI result, coordinate conversion and final pixels are still unverified.
+
+### Discover supported offline scratch edits without guessing IDs
+`python3 scripts/premiere-list-scratch-controls.py "/path/to/project.prproj"`
+only reads the saved file. JSON lists the owning sequence UID/name, track UID
+and index, clip/chain/component/parameter IDs, and raw saved value for controls
+that pass their existing writer's checks. Coverage: bounded Motion Scale,
+Rotation, Position, Anchor Point; characterized static Opacity; the *exact*
+single Exposure and mono Level fixtures supported by their separate experiments.
+An unlisted control is not necessarily broken; it is not offered by this scanner.
+An empty list is valid. Large scans refuse rather than returning a partial list.
+
+Inspect the file/target and confirm the compressed project SHA-256 independently.
+Rerunning with `--reviewed-sha256 DIGEST` adds one **argument array template**
+per candidate, not shell code. Replace the scratch filename and desired value
+placeholders deliberately. For the pinned Exposure model only +1 to 0 is available.
+For mono, values are raw saved scalars, not dB. A stale reviewed hash refuses.
+Listing never executes the proposed command, writes a project, or uses Adobe.
+The edit operation and independent verification remain separate steps. Testing:
+`python3 scripts/test-premiere-list-scratch-controls.py CREATOR_ROOT MODEL_ROOT WORKSPACE_SCRATCH`.

@@ -663,6 +663,16 @@ func (r *Renderer) source(id tl.MediaID, video bool, at, dur float64) source {
 
 func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }
 
+// With multiple segment renders active, an automatic thread pool for each
+// original 1080p H.264 input can do more work than the requested single JPEG.
+// Keep FFmpeg's normal decoder for solo scrubs and unmeasured paths. The slot
+// count is only a load hint; nothing waits or changes ownership here.
+func (r *Renderer) useBusyScrubDecoder(frameOnly bool, sc source, pr *media.Probe) bool {
+	return frameOnly && runtime.GOOS == "linux" && cap(r.sem) >= 3 && len(r.sem) >= 2 &&
+		pr != nil && pr.VCodec == "h264" && pr.Width == 1920 && pr.Height == 1080 &&
+		pr.PixFmt == "yuv420p" && pr.Field == "progressive" && sc.OK && !sc.Proxy && !media.IsURL(sc.Path)
+}
+
 // args builds the ffmpeg command and identifies any substituted or muted inputs.
 func (r *Renderer) args(p *Piece, out string, frameOnly, indexedSeek bool, probes map[tl.MediaID]*media.Probe) ([]string, string, *h264Seek) {
 	rate := fmt.Sprintf("%d/%d", p.Rate.N, p.Rate.D)
@@ -727,6 +737,9 @@ func (r *Renderer) args(p *Piece, out string, frameOnly, indexedSeek bool, probe
 						seek = &h264Seek{path: path, at: start, firstArg: len(a), probe: pr}
 					}
 					a = append(a, "-nofind_stream_info")
+				}
+				if r.useBusyScrubDecoder(frameOnly, sc, pr) {
+					a = append(a, "-threads:v", "2")
 				}
 				a = append(a, "-ss", start, "-t", fmt.Sprintf("%.6f", needDur), "-i", path)
 				if seek != nil {
