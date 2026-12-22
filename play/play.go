@@ -1266,7 +1266,10 @@ func (r *Renderer) Peaks(ctx context.Context, t *tl.Timeline, id tl.ItemID, n in
 	if !(dur > 0) {
 		return nil, fmt.Errorf("item %s is empty", id)
 	}
-	sum := sha256.Sum256([]byte(fmt.Sprintf("pk1|%s|%.6f|%.6f|%d", path, start, dur, n)))
+	// Re-recording into the same filename changes its media ID, not its
+	// path. A waveform from the previous recording must not win the cache.
+	// Keep the path as well: original and proxy samples can differ.
+	sum := sha256.Sum256([]byte(fmt.Sprintf("pk2|%q|%q|%.6f|%.6f|%d", it.Media, path, start, dur, n)))
 	cache := filepath.Join(r.Dir, hex.EncodeToString(sum[:8])+".pk")
 	if b, err := os.ReadFile(cache); err == nil && len(b) == n {
 		touch(cache)

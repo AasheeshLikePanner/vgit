@@ -1,0 +1,3 @@
+# Pinned Premiere XML
+
+Unmodified MIT-licensed producer export from [ch5p/workflow-showcase @ b273c0df763c91b02d4b53d20601ae4504af0fed](https://github.com/ch5p/workflow-showcase/tree/b273c0df763c91b02d4b53d20601ae4504af0fed/fixtures/premiere-export-kit). [Source notes](https://github.com/ch5p/workflow-showcase/blob/b273c0df763c91b02d4b53d20601ae4504af0fed/fixtures/premiere-export-kit/public-fixture/SOURCE_NOTES.md) confirm this XML and the public final came from the same 1280×720/24 sequence in Premiere Pro 26.2.2 build 3. Local paths and UUID were sanitized. Only the XML and its license are included here, not the MP4s.

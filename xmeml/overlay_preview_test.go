@@ -9,7 +9,7 @@ import (
 func TestOverlayPreviewPublishedFixture(t *testing.T) {
 	path := os.Getenv("VGIT_EXACT_OVERLAY_FIXTURE")
 	if path == "" {
-		t.Skip("set VGIT_EXACT_OVERLAY_FIXTURE to the pinned producer fixture")
+		path = "testdata/workflow-showcase/premiere-synthetic.xml"
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -71,5 +71,45 @@ func TestOverlayOnlyAdmitsStaticSourceAudioMetadata(t *testing.T) {
 		if got := overlaySourceAudioMetadata(root.one("audio")); got != tc.want {
 			t.Errorf("%s: got %v, want %v", tc.xml, got, tc.want)
 		}
+	}
+}
+
+func TestOverlayReviewWindowsFromPublishedPremiere(t *testing.T) {
+	data, e := os.ReadFile("testdata/workflow-showcase/premiere-synthetic.xml")
+	if e != nil {
+		t.Fatal(e)
+	}
+	for _, tc := range []struct {
+		lo, hi int64
+		lower  [][2]int64
+		upper  [2]int64
+	}{
+		{48, 49, [][2]int64{{48, 49}}, [2]int64{0, 1}},
+		{70, 75, [][2]int64{{70, 72}, {0, 3}}, [2]int64{22, 27}},
+		{92, 103, [][2]int64{{20, 31}}, [2]int64{44, 55}},
+		{119, 120, [][2]int64{{47, 48}}, [2]int64{71, 72}},
+	} {
+		p, e := PlanOverlayPreview(data, tc.lo, tc.hi)
+		if e != nil {
+			t.Fatal(tc, e)
+		}
+		if p.OffsetX != 0 || p.OffsetY != -76 || p.Upper.In != tc.upper[0] || p.Upper.Out != tc.upper[1] || len(p.Base) != len(tc.lower) {
+			t.Fatal(tc, p)
+		}
+		for i, v := range p.Base {
+			if v.In != tc.lower[i][0] || v.Out != tc.lower[i][1] {
+				t.Fatal(tc, p)
+			}
+		}
+	}
+	for _, tc := range [][2]int64{{47, 49}, {119, 121}, {120, 121}, {71, 71}} {
+		if _, e := PlanOverlayPreview(data, tc[0], tc[1]); e == nil {
+			t.Fatal("unsupported edge", tc)
+		}
+	}
+	s := string(data)
+	wrong := strings.Replace(s, "<horiz>0</horiz>", "<horiz>0.125</horiz>", 1)
+	if _, e := PlanOverlayPreview([]byte(wrong), 70, 75); wrong == s || e == nil {
+		t.Fatal("planner admitted unsupported horizontal transform")
 	}
 }

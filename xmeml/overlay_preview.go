@@ -427,11 +427,11 @@ func PlanOverlayPreview(data []byte, start, end int64) (OverlayPreviewPlan, erro
 				}
 				base = append(base, part{lo, hi, src})
 			case 1:
-				if upper || ts != start || te != end || n.val("compositemode") != "texturize" {
-					return bad("expected one exact upper Overlay span")
+				if upper || ts > start || te < end || n.val("compositemode") != "texturize" {
+					return bad("one upper Overlay clip must cover the entire requested window")
 				}
 				x, y, ok := otranslation(n.list("filter"))
-				if !ok {
+				if !ok || x != 0 || y < -360 || y > 360 {
 					return bad("unsupported upper geometry or opacity")
 				}
 				plan.OffsetX, plan.OffsetY, plan.Upper = x, y, src
