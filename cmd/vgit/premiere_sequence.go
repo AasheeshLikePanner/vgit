@@ -100,7 +100,7 @@ func cmdPremiereSequenceReview(args []string) error {
 				return err
 			}
 		case "overlay":
-			p.Input = play.OverlayPreviewInput{File: overlay, Out: s.Frames}
+			p.Input = play.OverlayPreviewInput{File: overlay, Out: s.Frames, FileFrames: s.Frames}
 		}
 		steps = append(steps, p)
 	}

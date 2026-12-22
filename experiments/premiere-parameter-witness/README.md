@@ -100,3 +100,20 @@ AE.ADBE Text record is a MogrtText host object. This diagnostic does not invoke
 a setter, synthesize a native edit, or interpret unavailable run/layout metadata.
 Run `VGIT_TEXT_PROJECT=/path/to/fade-in.prproj python3 test-text-layers.py -v`
 to exercise the actual public source against independently changed scratch copies.
+
+### Disposable static Exposure edit on one characterized project (offline)
+From the repository root, use the [pinned +1 Exposure project by Pouf](https://github.com/Pouf/py-premiere/blob/fa267d0e381dd6394f7030e5b813871afbcd2a91/samples/models/minimal/67_lumetri_exposure.prproj)
+and deliberately choose a **new** scratch filename in the same directory:
+```sh
+python3 scripts/premiere-exposure-scratch.py edit /path/to/67_lumetri_exposure.prproj --scratch /path/to/VGit-scratch-neutral.prproj --expect 1 --set 0
+python3 scripts/premiere-exposure-scratch.py verify /path/to/67_lumetri_exposure.prproj --scratch /path/to/VGit-scratch-neutral.prproj --expect 1 --set 0
+VGIT_LUMETRI_FIXTURE=/path/to/67_lumetri_exposure.prproj python3 scripts/test-premiere-exposure-scratch.py -v
+```
+The pinned clip (98) owns the chain (122), Lumetri effect (150) and static
+Exposure (slot 19, object 190, parameter ID 11). Only +1 → 0 is supported.
+The verifier independently reopens the compressed files and compares the decompressed
+XML. Exactly one ASCII digit changes; the **178,113 unchanged bytes** include all 24 arbitrary parameter records and the
+128-byte private grade payload. No generic parameter search, in-place write,
+overwriting existing outputs, or merge/render claim. Atomic no-overwrite creation
+uses the existing static Opacity helper. Native Premiere may reconcile private
+state on open, and Adobe rendering and editable save/reopen remain unverified.

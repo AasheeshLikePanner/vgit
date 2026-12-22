@@ -15,7 +15,7 @@ vgit premiere preview-overlay cut.xml -media-dir ./media \
 The file must not already exist. Provide every used source by its exported
 MP4 basename inside the specified directory. Original XML paths are not
 opened. Sources are copied to bounded private staging. This preview requires
-matching 1280×720, 24fps, untagged, progressive, square-pixel,
+matching full XML source frame counts and 1280×720, 24fps, untagged, progressive, square-pixel,
 SDR video inputs. Embedded source audio is ignored; a timeline with an
 authored audio edit is still unsupported and the output never contains audio. Only a static even-pixel vertical translation with
 unit scale, no crop or rotation, and 100% opacity is accepted. A grade,

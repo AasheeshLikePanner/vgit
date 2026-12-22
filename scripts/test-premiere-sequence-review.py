@@ -95,6 +95,16 @@ def main():
         swap=temp/"swap";shutil.copytree(kit/"media",swap);shutil.copyfile(swap/"clip-a.mp4",swap/"clip-c.mp4")
         bad=temp/"wrong-source.mp4";render(doc,bad,swap);source=scores(bad,ref)
         check(max(source[216:288])<.98 and min(source[:216]+source[288:])>=.991,"wrong source not independently discriminated")
+        # Unlike a same-duration swap, a 96-frame substitute is distinguishable
+        # from the claimed 144-frame file even though the edit only needs 72 frames.
+        swap_c=swap/"clip-c.mp4"
+        swap_c.unlink()
+        run("ffmpeg","-nostdin","-v","error","-threads","1","-i",str(swap/"clip-a.mp4"),"-map","0:v:0",
+            "-an","-frames:v","96","-c:v","libx264","-threads:v","1","-pix_fmt","yuv420p","-preset","fast",str(swap_c))
+        refused=temp/"relinked-short-source.mp4"
+        diagnostic=render(doc,refused,swap,refuse=True)
+        check(b"source has 96 frames; declared duration is 144" in diagnostic and not refused.exists(),
+              "different-length relink accepted, published, or refused for the wrong reason")
         # Embedded source sound is NOT timeline-authored sound. A loud AAC
         # source track must not leak into a review whose timeline has no edits.
         shutil.copyfile(c,swap/"clip-c.mp4")

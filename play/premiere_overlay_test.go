@@ -28,8 +28,8 @@ func TestOverlayPreviewKeepsExactFrameBoundaryAndExposedBase(t *testing.T) {
 	white := makeVideo("white", "white", false)
 	const dy = -76
 	output := filepath.Join(d, "preview.mp4")
-	base := []OverlayPreviewInput{{File: red, In: 2, Out: 8}, {File: blue, In: 3, Out: 9}}
-	top := OverlayPreviewInput{File: white, In: 0, Out: 12}
+	base := []OverlayPreviewInput{{File: red, In: 2, Out: 8, FileFrames: 24}, {File: blue, In: 3, Out: 9, FileFrames: 24}}
+	top := OverlayPreviewInput{File: white, In: 0, Out: 12, FileFrames: 24}
 	if err := RenderPremiereOverlayPreview(context.Background(), output, base, top, 0, dy); err != nil {
 		t.Fatal(err)
 	}
@@ -42,6 +42,12 @@ func TestOverlayPreviewKeepsExactFrameBoundaryAndExposedBase(t *testing.T) {
 		if n < 6 && (r < 220 || g > 20 || blue > 20) || n >= 6 && (blue < 220 || r > 20 || g > 20) {
 			t.Fatalf("wrong exposed base color on frame %d: %d,%d,%d", n, r, g, blue)
 		}
+	}
+	// A source may cover the requested trim yet contradict the XML file duration.
+	// Use the same already-probed file on the top track to exercise the cache path.
+	mismatched := OverlayPreviewInput{File: red, Out: 12, FileFrames: 25}
+	if err := RenderPremiereOverlayPreview(context.Background(), filepath.Join(d, "mismatch.mp4"), base, mismatched, 0, dy); err == nil || !strings.Contains(err.Error(), "source has 24 frames; declared duration is 25") {
+		t.Fatalf("conflicting duration accepted for reused source: %v", err)
 	}
 	tagged := makeVideo("tagged", "white", true)
 	top.File = tagged

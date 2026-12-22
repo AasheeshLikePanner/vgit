@@ -21,8 +21,9 @@ type OverlayPreviewPlan struct {
 }
 
 type OverlayPreviewSource struct {
-	Path    string // Original local file URL; callers must resolve it explicitly.
-	In, Out int64
+	Path       string // Original local file URL; callers must resolve it explicitly.
+	In, Out    int64
+	FileFrames int64 // Declared full source duration, not the timeline edit length.
 }
 
 // A source file may describe its audio stream even when no corresponding
@@ -459,5 +460,5 @@ func previewSource(defs map[string]*overlayNode, c *overlayNode, ts, te, lo, hi 
 	if e != nil || u.Scheme != "file" || (u.Host != "" && u.Host != "localhost") || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Opaque != "" || !strings.HasPrefix(u.Path, "/") || strings.ContainsAny(u.Path, "\\\x00\r\n") {
 		return none, false
 	}
-	return OverlayPreviewSource{p, i + lo - ts, i + hi - ts}, true
+	return OverlayPreviewSource{Path: p, In: i + lo - ts, Out: i + hi - ts, FileFrames: fd}, true
 }

@@ -27,8 +27,9 @@ It accepts only this combination:
   those outside the Overlay interval**.
 
 Supply the correct local media directory. The XML names do not contain content
-digests: a wrong but technically compatible same-name source can render a wrong
-picture. The command rejects ambiguous filenames, snapshots used inputs into
+digests. The decoded length of every used file must match the XML file duration,
+not just cover the trim. A wrong same-name source with the same length and
+supported format can still render a wrong picture. The command rejects ambiguous filenames, snapshots used inputs into
 private staging, checks source timing, verifies all result frame timestamps
 and stereo audio coverage/silence, then publishes a new file without overwriting.
 Cross Dissolves and other separately supported VGit shapes are not covered by

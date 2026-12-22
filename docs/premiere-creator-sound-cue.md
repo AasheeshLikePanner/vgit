@@ -58,3 +58,37 @@ and uses a temporary directory for all VGit operations. The output explicitly
 sets `producer_sample_alignment_matches` and `native_render_gate_passed` to
 false. A successful process exit reproduces the discrepancy; it does not pass
 an Adobe audio parity test.
+
+### Where the 2,276 samples come from: observed contributions, not a fix
+
+Append `--timing-diagnosis` to the command above to reproduce two local decoder
+experiments. Neither changes the source, the production renderer, or the
+fixed-time result. The conclusions apply only to the pinned inputs.
+
+* **Source MP3.** After a 10-byte ID3v2.3 header and 2,048-byte tag payload, the first
+  MPEG-1 Layer III frame contains a CBR `Info` header declaring 20 audio
+  frames. Its encoder string is `SIT4.50.0`, not `LAME`. The three bytes at
+  the [LAME-compatible delay/padding position](https://developer.chrome.com/blog/media-source-extensions-for-audio/)
+  read `24 06 91` (576/1,681 if interpreted in that layout). Those are not
+  observed applied skip counts: FFmpeg 7.1.6 decoded exactly 20 × 1,152
+  samples/channel at 44.1 kHz. Masking **only** the Info marker on a scratch
+  copy makes it decode 21 × 1,152 samples, exactly the saved native source
+  duration. The same cue waveform then moves +1,254 samples at 48 kHz.
+* **Output AAC.** Both MP4 audio streams have edit lists. Producer audio has
+  media time **0**; VGit's audio has media time **1,024** at 48 kHz. Ignoring
+  the edit lists leaves the producer cue unchanged (only the tail grows), but
+  moves VGit's cue +1,024 on both channels. With *both* edit lists ignored
+  the measured separation is **1,252 samples**, not 2,276.
+* **Residual.** 1,252 measured versus 1,254 from counting the extra source
+  frame leaves **−2 samples**. Neither duration arithmetic nor AAC packet
+  size proves which decode path Premiere used. The native item has source
+  in=0 and its saved source out equals the 12-frame placement duration;
+  there is no hidden nonzero source trim in that item. The producer movie's
+  longer range is a further reason not to assume the exact saved revision.
+
+**Discriminating reference:** From the *same saved project revision* export
+the isolated cue to 48 kHz stereo PCM WAV and AAC, with identical range.
+Then replace the MP3 with a duration-matched 44.1 kHz PCM test source with a
+known impulse and repeat. That separates the source importer from the output
+encoder and tests a known, independent time origin. Do not ship a +2,276,
++1,254, or −2 sample compensation based on this single compressed pair.

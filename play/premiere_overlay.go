@@ -14,8 +14,18 @@ import (
 
 // OverlayPreviewInput describes a half-open frame range of a private local source snapshot.
 type OverlayPreviewInput struct {
-	File    string
-	In, Out int64
+	File       string
+	In, Out    int64
+	FileFrames int64
+}
+
+// XML-backed preview sources use the source clock, not the edit's trimmed span.
+// A short substitute can cover the whole edit but still contradict the source declaration.
+func (s OverlayPreviewInput) checkFrameCount(actual int64) error {
+	if s.FileFrames != actual {
+		return fmt.Errorf("source has %d frames; declared duration is %d", actual, s.FileFrames)
+	}
+	return nil
 }
 
 // RenderPremiereOverlayPreview is a narrow picture-only renderer, not Premiere.
@@ -50,6 +60,9 @@ func RenderPremiereOverlayPreview(ctx context.Context, output string, base []Ove
 				return fmt.Errorf("preview source %d: %w", i+1, err)
 			}
 			checked[s.File] = n
+		}
+		if err := s.checkFrameCount(n); err != nil {
+			return fmt.Errorf("preview source %d: %w", i+1, err)
 		}
 		if s.Out > n {
 			return fmt.Errorf("preview source %d is shorter than frame %d", i+1, s.Out)

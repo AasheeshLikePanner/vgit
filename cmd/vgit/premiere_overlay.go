@@ -159,6 +159,6 @@ func previewSnapshotter(root *os.Root, stage string) func(xmeml.OverlayPreviewSo
 			total += used
 			files[k] = target
 		}
-		return play.OverlayPreviewInput{File: target, In: s.In, Out: s.Out}, nil
+		return play.OverlayPreviewInput{File: target, In: s.In, Out: s.Out, FileFrames: s.FileFrames}, nil
 	}
 }

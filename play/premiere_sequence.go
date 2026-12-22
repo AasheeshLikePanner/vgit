@@ -81,6 +81,9 @@ func RenderPremiereSequenceReview(ctx context.Context, output string, steps []Se
 				}
 				checked[s.File] = bound
 			}
+			if err := s.checkFrameCount(bound); err != nil {
+				return err
+			}
 			if s.Out > bound {
 				return errors.New("source does not cover requested frames")
 			}
