@@ -199,3 +199,31 @@ save. Forward animation transfer is deliberately unsupported: the keyed
 parameter has a session timestamp, and neither a new timestamp nor a curve
 is inferred. No audio render, re-open, interpolation law, or general
 animation editing has been validated here.
+
+### Roll a cut between two video items, keeping the audio cut fixed
+
+`scripts/premiere-rolling-cut-pair.py` uses only the pinned
+[35_razor and 52_roll source projects](https://github.com/Pouf/py-premiere/tree/fa267d0e381dd6394f7030e5b813871afbcd2a91/samples/models/minimal).
+In Seq B the two adjacent nested video items meet at frame 60 or 70; both
+source ranges meet at the same frame. The video still starts at 0 and ends
+at 178. Each item stays linked to its own audio item; the audio cut remains
+at 60. This is a rolling video edit, not an insert, overwrite or ripple.
+
+The two native saves use different numeric object IDs for the second video
+and audio items. The experiment resolves their original track UIDs, stable
+ClipIDs, nested source sequence and links. It copies **four numeric timing
+values only**, preserves every serialized reference in the starting file,
+and compares all 16 item, source clip, subclip and effect-chain records for
+the four media items using the reviewed identity mapping. The link records
+are checked for the correct actual members; donor link ordering is not copied.
+
+```sh
+python3 scripts/premiere-rolling-cut-pair.py edit 35_razor.prproj \
+  --reference 52_roll.prproj --scratch VGit-scratch-roll.prproj \
+  --reviewed-sha256 61ebd1630caad319d498b638e272238ef645789b58c1480f4b1fd0a7408e54a3 --expect-cut-frame 60
+```
+
+Repeat with `verify` for a read-only check. For the reverse test use the 52
+file as source, SHA-256
+`14fe04999b79430011f39853225d8f465fe39fb13a45b94fda9c659ef26c9e67`,
+and `--expect-cut-frame 70`. No Adobe playback, reopening, or export is verified.

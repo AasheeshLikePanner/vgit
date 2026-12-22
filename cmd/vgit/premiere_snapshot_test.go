@@ -461,3 +461,46 @@ func TestPremiereRestoreMovedParentCleansOriginalDirectory(t *testing.T) {
 		t.Fatalf("restored wrong bytes: %v", e)
 	}
 }
+
+func TestPremiereDuplicateCaptureDoesNotStageOrTrustMalformedLegacy(t *testing.T) {
+	d := t.TempDir()
+	dir := filepath.Join(d, "native-premiere")
+	if e := os.Mkdir(dir, 0700); e != nil {
+		t.Fatal(e)
+	}
+	src, binding := filepath.Join(d, "source.prproj"), filepath.Join(dir, "saved.snapshot")
+	makeSnapshotProject(t, src, "<PremiereData><A/></PremiereData>")
+	ctx := context.Background()
+	expected, err := capturePremiereProject(ctx, src, binding, snapshotTestRev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	staged := false
+	probe := snapshotCheckpoint{ctx, func() {
+		paths, e := filepath.Glob(filepath.Join(dir, ".capture-*"))
+		if e != nil {
+			t.Fatal(e)
+		}
+		if len(paths) != 0 {
+			staged = true
+		}
+	}}
+	got, e := capturePremiereProject(probe, src, binding, snapshotTestRev)
+	if e != nil || got != expected || staged {
+		t.Fatalf("idempotent retry: staged=%v, got=%v, err=%v", staged, got, e)
+	}
+	// Legacy binding with a self-consistent digest but truncated project XML.
+	invalid := makeSnapshotProject(t, src, "<PremiereData><Clip>")
+	hash := sha256.Sum256(invalid)
+	header := fmt.Appendf(nil, "%s%s%x", snapshotMagic, snapshotTestRev, hash)
+	header = binary.BigEndian.AppendUint64(header, uint64(len(invalid)))
+	if e := os.WriteFile(binding, append(header, invalid...), 0600); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := capturePremiereProject(probe, src, binding, snapshotTestRev); e == nil || !strings.Contains(e.Error(), "invalid Premiere project XML") {
+		t.Fatalf("malformed legacy retry: %v", e)
+	}
+	if staged {
+		t.Fatal("tried to rewrite or replace existing binding")
+	}
+}

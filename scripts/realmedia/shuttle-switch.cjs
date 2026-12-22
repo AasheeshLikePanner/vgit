@@ -24,6 +24,14 @@ async function main() {
   await new Promise(r => probe.close(r));
   const base = "http://127.0.0.1:"+port;
   const child = spawn(path.resolve(bin),["serve","-addr","127.0.0.1:"+port],{cwd:repo,stdio:"ignore"});
+  let failPath, failureCount=0;
+  const failHTTP = http.createServer((req,res)=>{
+    failureCount++;
+    res.writeHead(503,{"Content-Type":"application/json"});
+    res.end(JSON.stringify({error:"Original render unavailable (controlled 503)"}));
+  });
+  await new Promise(r=>failHTTP.listen(0,"127.0.0.1",r));
+  const failURL="http://127.0.0.1:"+failHTTP.address().port;
   const timers = new Set();
   try {
     await until(async () => {try { return (await fetch(base+"/api/status")).ok; } catch {return false;}}, "server unavailable");
@@ -40,7 +48,7 @@ async function main() {
       clientWidth=1000; scrollLeft=0; classList={toggle(){}, add(){}, remove(){}};
       getBoundingClientRect(){return {left:0};} setPointerCapture(){}
       async decode(){await (await fetch(this.src)).arrayBuffer();}
-      setAttribute(){} append(){} replaceChildren(){} observe(){} removeAttribute(){}
+      setAttribute(k,v){this[k]=v;} append(...kids){this.children.push(...kids);} replaceChildren(){} observe(){} removeAttribute(){}
       pause(){this.paused=true;} play(){this.paused=false;return Promise.resolve();}
     }
     class SourceBuffer extends EventTarget {
@@ -70,13 +78,14 @@ async function main() {
       return nodes.get(key);
     };
     let metadataGate;
-    const scope = vm.createContext({document:doc, Event, MediaSource, URL:LocalURL, Image:Node,
+    const scope = vm.createContext({document:doc, Event, CustomEvent, MediaSource, URL:LocalURL, Image:Node,
       HTMLMediaElement:{HAVE_CURRENT_DATA:2}, URLSearchParams, ResizeObserver:Node,
       requestAnimationFrame:()=>1, AbortSignal, AbortController, setTimeout, clearTimeout,
       setInterval:(fn,ms)=>{const t=setInterval(fn,ms);timers.add(t);return t;}, clearInterval,
       location:new URL(base),fetch:async(u,o)=>{
-        const response=await fetch(new URL(u,base),o);
-        if (metadataGate && u===(metadataGate.path || "/api/timeline?rev="+metadataGate.revision)) {
+        const response=await fetch(new URL(u,failPath && u.startsWith(failPath) ? failURL : base),o);
+        if (metadataGate && (metadataGate.prefix ? u.startsWith(metadataGate.prefix) :
+            u===(metadataGate.path || "/api/timeline?rev="+metadataGate.revision))) {
           const gate=metadataGate; metadataGate=null;
           gate.held=true;
           await gate.released;
@@ -230,9 +239,60 @@ async function main() {
     assert.equal(run("state.tl.commit"),b);
     assert(Math.abs(at()-24/run("state.rate"))<1e-6 && ready(b));
     console.log(JSON.stringify({lateSourceOpenFromCompareIgnored:true}));
+    // Only the before-side segment fails. The original reviewed version and its
+    // fragments remain healthy: restoring B must not erase the audition error.
+    let notice;
+    scope.comparisonRow={
+      querySelector:()=>notice,
+      append:el=>{notice=el;el.remove=()=>{if(notice===el)notice=null;};}
+    };
+    const compareIntoRow=()=>run("playChange("+JSON.stringify(diff)+","+JSON.stringify(region)+",comparisonRow)");
+    failPath="/api/play/"+a+"/0.mp4?";
+    await compareIntoRow();
+    await until(()=>ready(b) && !run("player.busy"),"failed before side did not restore B");
+    const contextual=notice?.children?.join("") || "";
+    const general=doc.querySelector("#msg").textContent;
+    console.log(JSON.stringify({received503:failureCount,reviewRestoredExact:ready(b),
+      visibleFailure:contextual || general || ""}));
+    assert(failureCount>0 && /before/i.test(contextual) && /controlled 503/.test(contextual),
+      "failed before render silently vanished after source restoration");
+    assert.equal(notice.role,"alert");
+    failPath=null;
+    const retry=compareIntoRow();
+    await until(()=>ready(a) && !run("video.paused"),"healthy before retry never played");
+    advance();
+    await until(()=>ready(b) && !run("video.paused"),"healthy after retry never played");
+    advance();await retry;
+    assert(!notice,"successful retry left stale error visible");
+    console.log(JSON.stringify({retryClearsContextualAlert:true}));
+    // A cancelled audition cannot report a delayed 503 in the current selection.
+    failPath="/api/play/"+a+"/0.mp4?";
+    const obsoleteResponse=metadataGate={prefix:failPath};
+    obsoleteResponse.released=new Promise(r=>{obsoleteResponse.release=r;});
+    const obsoleteCompare=compareIntoRow();
+    await until(()=>obsoleteResponse.held,"obsolete 503 was not held");
+    await run("pickCommit("+JSON.stringify(b)+",20,true)");
+    await until(()=>ready(b) && !run("player.busy"),"independent selection did not play B");
+    obsoleteResponse.release();await obsoleteCompare;
+    assert(!notice && !/controlled 503/.test(doc.querySelector("#msg").textContent || ""),
+      "obsolete compare error leaked into winning revision");
+    // If the second side fails instead of the first, name the side correctly.
+    failPath="/api/play/"+b+"/0.mp4?";
+    const badAfter=compareIntoRow();
+    await until(()=>ready(a) && !run("video.paused"),"before side did not play before after-side failure");
+    advance();await badAfter;
+    assert(/after/i.test(notice?.children.join("") || "") && /controlled 503/.test(notice.children.join("")));
+    await until(()=>!run("player.busy") && run("video.paused"),"failed after side left transport busy or playing");
+    failPath=null;
+    const repaired=compareIntoRow();
+    await until(()=>ready(a) && !run("video.paused"),"before did not play after repair");
+    advance();await until(()=>ready(b) && !run("video.paused"),"repaired after side still unavailable");
+    advance();await repaired;
+    assert(!notice);
+    console.log(JSON.stringify({obsolete503Silent:true,failedAfterLabeled:true,repairedAfterExact:true}));
   } finally {
     for (const t of timers) clearInterval(t);
-    child.kill("SIGINT");
+    failHTTP.closeAllConnections(); failHTTP.close(); child.kill("SIGINT");
   }
 }
 main().catch(e=>{console.error(e.message);process.exitCode=1;});

@@ -256,8 +256,8 @@ class Player {
           return;
         }
         showMsg(`Playback: ${e.message}`);
+        this.v.dispatchEvent(new CustomEvent("pieceerror", { detail: e.message }));
         this.v.pause();
-        this.v.dispatchEvent(new Event("pieceerror"));
       }
     } finally {
       if (gen === this.gen) this.busy = false;
@@ -288,7 +288,7 @@ class Player {
 
   // Resolve on the target, end of media or interruption, including a pause
   // before the browser has emitted its first timeupdate.
-  async range(commit, from, to) {
+  async range(commit, from, to, reportError) {
     // A reversed or empty mark must not orphan a range that is already playing.
     if (Math.max(0, from) >= (this.sb && this.commit === commit ? Math.min(to, this.duration) : to)) return false;
     // Same-revision ranges reuse the source buffer, so a new range must retire
@@ -309,7 +309,11 @@ class Player {
         v.addEventListener("pause", () => { if (v.paused) finish(v.ended); }, options);
         v.addEventListener("ended", () => finish(true), options);
         v.addEventListener("error", () => finish(false), options);
-        v.addEventListener("pieceerror", () => finish(false), options);
+        v.addEventListener("pieceerror", (event) => {
+          // A stale-manifest retry or ordinary interruption has no render error.
+          if (event.detail) reportError?.(event.detail);
+          finish(false);
+        }, options);
         v.addEventListener("timeupdate", () => {
           if (v.currentTime >= to) { finish(true); v.pause(); }
         }, options);
@@ -950,7 +954,7 @@ function changeSection(commit, previous) {
       const batch = regions.slice(shown, shown + 100);
       list.append(...batch.map((r) => el("li", {},
         el("span", { class: "what" }, r.what),
-        r.before || r.after ? el("button", { type: "button", class: "ghost", onclick: () => playChange(diff, r) }, "▶ Play change") : null)));
+        r.before || r.after ? el("button", { type: "button", class: "ghost", onclick: (event) => playChange(diff, r, event.currentTarget.closest("li")) }, "▶ Play change") : null)));
       shown += batch.length;
       more.hidden = shown === regions.length;
       more.textContent = `Show more changes (${regions.length - shown} left)`;
@@ -1009,23 +1013,31 @@ function showTimeline(timeline, item = null) {
 
 // before, then after: the same moment in both versions, with a little context
 let comparison = 0;
-async function playChange(diff, r) {
+async function playChange(diff, r, row) {
   const run = ++comparison;
+  let side = "comparison";
+  row?.querySelector(".err")?.remove();
+  const failed = (reason) => {
+    if (run !== comparison) return;
+    const text = `Couldn’t play ${side}: ${reason}`;
+    if (row) alertIn(row, text); else showMsg(text);
+  };
   const own = state.reviewTimeline, returnAt = player.commit === own.commit ? video.currentTime : 0;
   setShuttle(0);
   const pad = 1.5, cap = 8; // a long clip plays its first 8 s, not all of it
   try {
     for (const [revision, span, label] of [[diff.a, r.before, "BEFORE"], [diff.b, r.after, "AFTER"]]) {
       if (!span) continue;
+      side = label.toLowerCase();
       const timeline = revision === own.commit ? own : await api(`/api/timeline?rev=${revision}`);
       if (run !== comparison) return;
       showTimeline(timeline, r.item);
       tag(label);
       const start = Math.max(0, span.start - pad);
-      if (!await player.range(revision, start, Math.min(span.end + pad, start + cap))) break;
+      if (!await player.range(revision, start, Math.min(span.end + pad, start + cap), failed)) break;
     }
   } catch (err) {
-    if (run === comparison) showMsg(`Playback: ${err.message}`);
+    failed(err.message);
   } finally {
     if (run === comparison) {
       tag("");

@@ -13,8 +13,9 @@ Restore holds the selected output directory while verifying the copy. If that
 directory has moved when VGit checks before publishing, it refuses and cleans
 its staging file from the original directory. Pick the current folder and retry.
 This does not lock the directory against later moves.
-Each revision can have one local snapshot. Repeating an identical capture is
-safe. A different project cannot replace a snapshot already attached to
+Each revision can have one local snapshot. Repeating an identical capture
+reads and validates the existing project and compares the source bytes without
+writing another temporary copy, even if the snapshot directory is read-only. A different project cannot replace a snapshot already attached to
 that revision. Restoring checks the stored digest and writes the exact original
 project container bytes, including whatever native records were already saved.
 Verify compares a saved project to the checked snapshot without writing a

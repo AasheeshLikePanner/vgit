@@ -111,6 +111,37 @@ func capturePremiereProject(ctx context.Context, project, binding, rev string) (
 	if !source.Mode().IsRegular() {
 		return zero, errors.New("the source project must be a regular file, not a symlink")
 	}
+	// Immutable existing binding: validate its contents and compare the source
+	// without staging or syncing another copy of the very same project.
+	if bound, err := os.Lstat(binding); err == nil {
+		existing, err := consumePremiereSnapshot(ctx, binding, rev, func(r io.Reader) error {
+			return verifyProjectContainer(ctx, r)
+		})
+		if err != nil {
+			return zero, err
+		}
+		actual, err := copyRenderInput(ctx, project, io.Discard, maxPremiereSnapshot)
+		if err != nil {
+			return zero, err
+		}
+		still, err := os.Lstat(project)
+		if err != nil || !still.Mode().IsRegular() || !sameRenderFile(source, still) {
+			return zero, errors.New("saved Premiere project changed while checking the existing snapshot; retry after saving")
+		}
+		current, err := os.Lstat(binding)
+		if err != nil || !current.Mode().IsRegular() || !sameRenderFile(bound, current) {
+			return zero, errors.New("local Premiere snapshot changed while checking an existing binding; retry")
+		}
+		if actual != existing {
+			return zero, errors.New("this revision already has a different native project snapshot")
+		}
+		if err := ctx.Err(); err != nil {
+			return zero, err
+		}
+		return existing, nil
+	} else if !os.IsNotExist(err) {
+		return zero, err
+	}
 	f, err := os.CreateTemp(filepath.Dir(binding), ".capture-*")
 	if err != nil {
 		return zero, err
@@ -272,6 +303,15 @@ func verifyProjectContainer(ctx context.Context, r io.Reader) error {
 }
 
 func readPremiereSnapshot(ctx context.Context, binding, rev string, dest io.Writer) (renderDigest, error) {
+	return consumePremiereSnapshot(ctx, binding, rev, func(r io.Reader) error {
+		_, err := io.Copy(dest, r)
+		return err
+	})
+}
+
+// Let the caller copy or parse the stored bytes without bypassing the common
+// revision, size and digest checks. A callback must consume the entire payload.
+func consumePremiereSnapshot(ctx context.Context, binding, rev string, consume func(io.Reader) error) (renderDigest, error) {
 	var zero renderDigest
 	info, err := os.Lstat(binding)
 	if err != nil {
@@ -303,10 +343,11 @@ func readPremiereSnapshot(ctx context.Context, binding, rev string, dest io.Writ
 		return zero, errors.New("invalid local Premiere snapshot header")
 	}
 	hasher := sha256.New()
-	copied, err := io.Copy(io.MultiWriter(dest, hasher), renderReader{ctx: ctx, r: io.LimitReader(f, int64(n)+1)})
-	if err != nil {
+	body := &io.LimitedReader{R: renderReader{ctx: ctx, r: f}, N: int64(n) + 1}
+	if err := consume(io.TeeReader(body, hasher)); err != nil {
 		return zero, err
 	}
+	copied := int64(n) + 1 - body.N
 	if copied != int64(n) || hex.EncodeToString(hasher.Sum(nil)) != digest {
 		return zero, errors.New("local Premiere snapshot bytes do not match their recorded digest")
 	}
