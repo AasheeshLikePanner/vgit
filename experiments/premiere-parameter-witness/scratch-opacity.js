@@ -60,7 +60,7 @@ function createScratchExercise(ppro,onChange=()=>{},read=capture, targetName="op
       if(sourceEvent(e) && state==="closeSource"){cycle++;set("scratch");return;}
       if(wanted(e) && (state==="close" || state==="reread")){cycle++;set("open");}};
     const opened=e=>{
-      if(spec===targets.opacity && sourceEvent(e) && ["scratch","edit","close","open","reread"].includes(state)){
+      if(sourceEvent(e) && ["scratch","edit","close","open","reread"].includes(state)){
         cycle++;set("invalid");return;
       }
       if(wanted(e) && state==="open"){cycle++;set("reread");}};
@@ -79,7 +79,8 @@ function createScratchExercise(ppro,onChange=()=>{},read=capture, targetName="op
       if(stage==="source") {
         insist(pos.value!==0 && !/(^|[\\/])vgit-scratch-/i.test(snap.path),"Start on a nonzero "+spec.title+" in the original, not in the scratch copy.");
         source=snap;sourceValue=pos.value;
-        if(spec===targets.opacity){listen();set("closeSource");}else{set("scratch");}
+        try {listen();} catch (error) {source=sourceValue=undefined;throw error;}
+        set("closeSource");
       } else if(stage==="scratch") {
         insist(snap.path!==source.path && /(^|[\\/])vgit-scratch-[^\\/]+\.prproj$/i.test(snap.path),"Choose a separately named VGit-scratch-….prproj.");
         matchClip(source,snap);insist(same(source.components,snap.components),"Scratch baseline differs from source observations.");
@@ -88,7 +89,7 @@ function createScratchExercise(ppro,onChange=()=>{},read=capture, targetName="op
         sameFile(scratch,snap);const base=targetSlot(scratch,spec);
         insist(pos.value===0 && pos.i===base.i && pos.j===base.j && same(remainder(scratch,base),remainder(snap,pos)),
           "Need exactly the static "+spec.title+" change to zero; another observable changed or the edit is absent.");
-        if(spec!==targets.opacity)listen();edited=snap;set("close");
+        edited=snap;set("close");
       } else if(stage==="reread") {
         sameFile(edited,snap);insist(same(edited.components,snap.components),"Reopened scratch does not retain the observed edit.");
         epoch++;detach();set("original");

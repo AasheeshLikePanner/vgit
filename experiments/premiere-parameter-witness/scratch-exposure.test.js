@@ -18,7 +18,7 @@ function host(verified={parameter_refs:130,light_group_slots_18_24:shape,exposur
  const listeners=new Map();const ppro={Project:{getActiveProject:()=>proj},ClipProjectItem:{},Constants:{TrackItemType:{CLIP:1},ProjectEvent:{CLOSED:"C",OPENED:"O"}},
  EventManager:{addGlobalEventListener:(type,cb)=>listeners.set(type,cb),removeGlobalEventListener:type=>listeners.delete(type)}};
  const e=createScratchExercise(ppro,()=>{},undefined,"exposure");return {cfg,slots,fx,chain,ppro,e,listeners,
-  begin:async()=>{await e.next();cfg.path=scratch;await e.next();},cycle:()=>{listeners.get("C")({id,path:scratch});listeners.get("O")({id,path:scratch});}};
+  begin:async()=>{await e.next();listeners.get("C")({id,path:original});cfg.path=scratch;await e.next();},cycle:()=>{listeners.get("C")({id,path:scratch});listeners.get("O")({id,path:scratch});}};
 }
 async function full(h){
  await h.begin();h.cfg.value=0;await h.e.next();h.cycle();await h.e.next();h.cfg.path=original;h.cfg.value=1;
@@ -35,7 +35,7 @@ test("escaping the 130-slot Light block, a second Exposure or a second Lumetri a
 });
 test("non-scalar and out-of-calibration raw values cannot start; negative exposures can",async()=>{
  for(const val of [null,false,0,11,Infinity,"1"]){const h=host();h.cfg.value=val;await assert.rejects(h.e.next());}
- const h=host();h.cfg.value=-2;assert.equal((await h.e.next()).state,"scratch");
+ const h=host();h.cfg.value=-2;assert.equal((await h.e.next()).state,"closeSource");
 });
 test("changed Contrast is not an Exposure-only edit; changes at reopen refuse",async()=>{
  const h=host();await h.begin();h.cfg.value=0;h.cfg.contrast=.5;await assert.rejects(h.e.next(),/another observable/);
@@ -54,4 +54,38 @@ test("actual pinned saved-model layout and exposure through the host-read adapte
  assert.equal(verified.unnamed_saved_records,52);assert.equal(verified.saved_parameter_record_types.ArbVideoComponentParam,24);
  assert.equal(verified.component_private_bytes,128);assert.equal(verified.exposure_slot,19);
  await full(host(verified));
+});
+
+test("Exposure requires the matching source close before any scratch observation",async()=>{
+ const h=host();assert.equal((await h.e.next()).state,"closeSource");assert.equal(h.e.view().waiting,true);
+ h.cfg.path=scratch;
+ for(const evt of [{id,path:scratch},{id:"other-project",path:original}]){
+  h.listeners.get("C")(evt);assert.equal(h.e.view().state,"closeSource");
+ }
+ await assert.rejects(h.e.next(),/native events/);
+ h.listeners.get("C")({id,path:original});
+ assert.equal((await h.e.next()).state,"edit");
+});
+test("Exposure source reopen invalidates scratch exercise at every pre-reread stage",async()=>{
+ for(const stage of ["scratch","edit","close","open","reread"]){
+  const h=host();await h.e.next();h.listeners.get("C")({id,path:original});
+  if(stage!=="scratch"){h.cfg.path=scratch;await h.e.next();}
+  if(["close","open","reread"].includes(stage)){h.cfg.value=0;await h.e.next();}
+  if(["open","reread"].includes(stage))h.listeners.get("C")({id,path:scratch});
+  if(stage==="reread")h.listeners.get("O")({id,path:scratch});
+  assert.equal(h.e.view().state,stage);
+  h.listeners.get("O")({id:"other-project",path:original});assert.equal(h.e.view().state,stage);
+  h.listeners.get("O")({id,path:original});assert.equal(h.e.view().state,"invalid");
+  await assert.rejects(h.e.next(),/native events/);
+  h.e.reset();assert.equal(h.listeners.size,0);assert.equal(h.e.view().state,"source");
+ }
+});
+test("Exposure refuses missing or failed original lifecycle registrations",async()=>{
+ const h=host();delete h.ppro.Constants.ProjectEvent.OPENED;
+ await assert.rejects(h.e.next(),/unavailable/);assert.equal(h.e.view().state,"source");
+ h.ppro.Constants.ProjectEvent.OPENED="O";
+ const register=h.ppro.EventManager.addGlobalEventListener;
+ h.ppro.EventManager.addGlobalEventListener=(name,cb)=>{if(name==="O")throw Error("host refused");register(name,cb);};
+ await assert.rejects(h.e.next(),/refused/);assert.equal(h.listeners.size,0);
+ assert.equal(h.e.view().state,"source");
 });
