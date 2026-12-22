@@ -569,9 +569,10 @@ type Renderer struct {
 	Proxies    *media.Proxies
 	Reg        *media.Registry
 
-	mu       sync.Mutex
-	inflight map[string]*flight
-	sem      chan struct{}
+	mu          sync.Mutex
+	inflight    map[string]*flight
+	checkedJPEG [64]jpegReceipt // protected by mu; bounded independently of the number of scrub frames
+	sem         chan struct{}
 }
 
 type flight struct {
@@ -1047,7 +1048,7 @@ func (r *Renderer) PreparedFrame(ctx context.Context, ps []*Piece, at tl.Rat) []
 	img, _, _ := r.sharedFrame(ctx, cache, func(ctx context.Context) ([]byte, bool, error) {
 		data, err := exec.CommandContext(ctx, "ffmpeg", "-hide_banner", "-loglevel", "error", "-i", path,
 			"-an", "-vf", fmt.Sprintf("select=eq(n\\,%d)", frame), "-frames:v", "1", "-q:v", "4", "-f", "mjpeg", "-").Output()
-		if err != nil || len(data) == 0 {
+		if err != nil {
 			return nil, false, err
 		}
 		touch(path)
@@ -1129,12 +1130,16 @@ func (r *Renderer) decodeFrame(ctx context.Context, pc *Piece) ([]byte, bool, er
 }
 
 func (r *Renderer) sharedFrame(ctx context.Context, cache string, decode func(context.Context) ([]byte, bool, error)) ([]byte, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
 	read := func() ([]byte, bool) {
-		data, err := os.ReadFile(cache)
-		if err == nil {
-			touch(cache)
+		data := r.readScrubJPEG(cache)
+		if data == nil {
+			return nil, false
 		}
-		return data, err == nil
+		touch(cache)
+		return data, true
 	}
 	if b, ok := read(); ok {
 		return b, true, nil
@@ -1148,10 +1153,19 @@ func (r *Renderer) sharedFrame(ctx context.Context, cache string, decode func(co
 		}
 		var e error
 		f.image, f.complete, e = decode(ctx)
-		if e == nil && f.complete {
+		if e != nil {
+			return e
+		}
+		if err := r.validateScrubJPEG(f.image); err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if f.complete {
 			cacheFrame(cache, f.image)
 		}
-		return e
+		return nil
 	})
 	if err != nil {
 		return nil, false, err

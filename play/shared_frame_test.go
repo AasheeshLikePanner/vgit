@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"image"
+	"image/jpeg"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -20,6 +22,10 @@ func TestSharedFrameOneViewerCancels(t *testing.T) {
 	r := NewRenderer(t.TempDir(), nil, nil)
 	path := filepath.Join(r.Dir, "partial.jpg")
 	var starts atomic.Int32
+	var partial bytes.Buffer
+	if err := jpeg.Encode(&partial, image.NewGray(image.Rect(0, 0, W, H)), nil); err != nil {
+		t.Fatal(err)
+	}
 	release := make(chan struct{})
 	decoder := func(ctx context.Context) ([]byte, bool, error) {
 		starts.Add(1)
@@ -27,7 +33,7 @@ func TestSharedFrameOneViewerCancels(t *testing.T) {
 		case <-ctx.Done():
 			return nil, false, ctx.Err()
 		case <-release:
-			return []byte("partial picture"), false, nil
+			return partial.Bytes(), false, nil
 		}
 	}
 	type result struct {
@@ -67,7 +73,7 @@ func TestSharedFrameOneViewerCancels(t *testing.T) {
 		t.Fatalf("incorrectly shared frame: %v %v started %d", a, b, starts.Load())
 	}
 	a.b[0] = 'x'
-	if string(b.b) != "partial picture" {
+	if !bytes.Equal(b.b, partial.Bytes()) {
 		t.Fatal("shared mutable result")
 	}
 	if _, e := os.Stat(path); !os.IsNotExist(e) {
