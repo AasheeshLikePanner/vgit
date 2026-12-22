@@ -58,3 +58,26 @@ func TestPremiereStaticStereoAudioLevel(t *testing.T) {
 		})
 	}
 }
+
+func TestAnimatedLevelNeverFallsBackToScalar(t *testing.T) {
+	raw, err := os.ReadFile("testdata/static-stereo-level.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Controlled FCP7 mutations, not the native producer export. Fractional
+	// and trimmed-out keys are still authored automation, not static gain.
+	keys := `<keyframe><when>30.00</when><value>0.20000000298</value></keyframe><keyframe><when>60.25</when><value>0.800000011921</value></keyframe>`
+	for _, rest := range []string{"", "<value>0.35</value>"} {
+		data := bytes.Replace(raw, []byte("<value>0.5306540</value>"), []byte(rest+keys), 1)
+		rep, e := Inspect(data)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if rep.Compatible || len(rep.Blockers) != 1 || !strings.Contains(rep.Blockers[0].Detail, "animated Audio Levels (2 keyframes)") {
+			t.Fatalf("diagnostic %+v", rep.Blockers)
+		}
+		if _, e := Import(data, nil, nil); e == nil || !strings.Contains(e.Error(), "automation curve is not applied") {
+			t.Fatalf("save %v", e)
+		}
+	}
+}

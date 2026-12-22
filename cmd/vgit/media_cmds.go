@@ -262,6 +262,11 @@ func cmdRender(r *repo.Repo, fs *flag.FlagSet, args []string) error {
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("joining pieces: %v: %s", err, strings.TrimSpace(stderr.String()))
 	}
+	if *from == "" && *to == "" {
+		if err := play.CheckFullExportPictureCount(context.Background(), tmp, ps); err != nil {
+			return err
+		}
+	}
 	if err := os.Rename(tmp, out); err != nil {
 		return fmt.Errorf("publish final export: %w", err)
 	}

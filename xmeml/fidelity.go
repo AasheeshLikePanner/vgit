@@ -195,6 +195,9 @@ func (a *featureAudit) element(where, kind string, e opaque) {
 		if detail == "" {
 			detail = fx.Name
 		}
+		if kind == "audio" && fx.ID == "audiolevels" && fx.Keyframes > 0 {
+			detail = fmt.Sprintf("animated Audio Levels (%d keyframes): only static clip gain is rendered; the automation curve is not applied", fx.Keyframes)
+		}
 		a.add(where, tag, category, blocked, detail, &fx)
 	case "sequence":
 		var n struct {

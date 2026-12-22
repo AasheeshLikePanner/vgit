@@ -52,3 +52,30 @@ The read-only panel recognizes the characterized seven-slot English signature: P
 Adobe’s PointKeyframe reference does not expose spatial tangent getters or a guaranteed temporal interpolation getter for this point type. No point-mode meaning or between-key path is inferred. Even when all observed coordinates match, the whole animated Motion path is **inconclusive**. This work does not apply Motion edits, establish coordinate units, evaluate mask or effect ordering, or render pixels.
 
 Use `python3 check-motion-position.py /path/to/震動效果.prproj` for the pinned file inspection. For fixture-assisted tests, set `VGIT_MOTION_FIXTURE` to that file and `VGIT_LUMETRI_FIXTURE` to the existing grade fixture before running `node --test *.test.js`. Tests feed the saved values into UXP-shaped mocks; they do not represent a Premiere invocation. No creator assets are redistributed.
+
+### Saved creator title records (read-only offline diagnostic)
+Run `python3 check-text-layers.py REFERENCE CANDIDATE` from this directory. Use the
+unmodified [creator fade-in exercise](https://github.com/louis70109/Premiere_materials/blob/057aeee4907ce02216aa3682f096e7ba1f80e092/%E9%96%8B%E5%A0%B4%E6%BB%91%E5%85%A5%E7%89%B9%E6%95%88/fade-in.prproj)
+as REFERENCE (SHA-256 `948c4c874dba0ca4553f8d508a5fbf5b2c536ea061707c229b12aca9ffb29aa7`).
+It contains three static Source Text payloads: two filled titles and an empty one.
+These particular payloads have an eight-byte little-endian length followed by
+UTF-16LE JSON. Their saved data includes exact Unicode strings, per-run styles
+(including fonts and sizes), default runs, alignment, textbox dimensions, and
+shadow settings. Comparing layer names alone misses changes in all of those.
+The report compares complete payload bytes, identifies categories of changed
+fields, and separately flags changes elsewhere in parsed XML. It emits no text
+contents. Object IDs and parameter references must still pair. Other encodings
+are not guessed, including binary payloads in this same creator's mask exercise.
+An ID change or unsupported data is inconclusive (exit 2); detected saved-state
+drift (exit 1) is not necessarily a visual regression. Exit 0 is a saved-record
+comparison, not a native gate. An exact payload cannot attest to actual installed
+fonts, glyph substitution, shaping, host layout, or compositing. XML is parsed,
+not a byte-exact XML comparison; gzip serialization is intentionally ignored.
+
+[Adobe MogrtText](https://developer.adobe.com/premiere/uxp/ppro-reference/classes/mogrttext)
+(27.0+) exposes text and a limited set of style getters for a uniform run; some
+styles throw on mixed runs, and setText collapses multiple runs. Not every
+AE.ADBE Text record is a MogrtText host object. This diagnostic does not invoke
+a setter, synthesize a native edit, or interpret unavailable run/layout metadata.
+Run `VGIT_TEXT_PROJECT=/path/to/fade-in.prproj python3 test-text-layers.py -v`
+to exercise the actual public source against independently changed scratch copies.

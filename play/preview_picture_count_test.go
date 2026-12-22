@@ -129,11 +129,11 @@ func TestPreviewFrameCountDoesNotRoundDurations(t *testing.T) {
 	}{
 		{"fractional FPS integral count", tl.I(47).Div(rate), []Layer{{Video: true}}, 47, true},
 		{"half frame tail", tl.R(1, 2).Div(rate), []Layer{{Video: true}}, 0, false},
-		{"mixed audio", tl.I(1).Div(rate), []Layer{{Video: true}, {Audio: true}}, 0, false},
+		{"mixed audio", tl.I(1).Div(rate), []Layer{{Video: true}, {Audio: true}}, 1, true},
 		{"empty", tl.I(1).Div(rate), nil, 0, false},
 		{"unrepresentable frame count", tl.I(math.MaxInt64), []Layer{{Video: true}}, 0, false},
 	} {
-		n, ok := exactPictureOnlyFrames(&Piece{Dur: c.dur, Rate: rate, Layers: c.layers})
+		n, ok := exactPictureFrames(&Piece{Dur: c.dur, Rate: rate, Layers: c.layers})
 		if ok != c.exact || ok && n != c.want {
 			t.Errorf("%s: %d,%t", c.name, n, ok)
 		}
@@ -153,6 +153,17 @@ func BenchmarkPicturePreviewPacketCheck(b *testing.B) {
 	for b.Loop() {
 		if err := checkPreviewPictureCount(context.Background(), piece, 12); err != nil {
 			b.Fatal(err)
+		}
+	}
+}
+
+func TestFullExportCountSkipsUnprovenTimelines(t *testing.T) {
+	r := tl.R(24000, 1001)
+	p := func(d, rate tl.Rat, layer Layer) *Piece { return &Piece{Dur: d, Rate: rate, Layers: []Layer{layer}} }
+	picture := Layer{Video: true, Audio: true}
+	for _, pieces := range [][]*Piece{nil, {p(tl.R(3, 2).Div(r), r, picture)}, {p(tl.I(1).Div(r), r, picture), p(tl.R(1, 25), tl.I(25), picture)}, {p(tl.I(1), r, Layer{Audio: true})}} {
+		if err := CheckFullExportPictureCount(context.Background(), filepath.Join(t.TempDir(), "does-not-exist.mp4"), pieces); err != nil {
+			t.Fatalf("unproven time grid should not trigger a probed count: %v", err)
 		}
 	}
 }

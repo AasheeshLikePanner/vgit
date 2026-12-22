@@ -173,6 +173,16 @@ func previewTrackIDs(moov []byte) (video, audio uint32) {
 			if audio != 0 {
 				return false
 			}
+			sd := previewChild(previewChild(previewChild(md, "minf"), "stbl"), "stsd")
+			if len(sd) < 16 || mp4u(sd[4:]) != 1 {
+				return false
+			}
+			entry := previewChild(sd[8:], "mp4a")
+			// The owned stereo AAC writer emits a version-zero MP4 audio
+			// sample entry. Ask ffprobe about any other soundtrack shape.
+			if len(entry) < 28 || binary.BigEndian.Uint16(entry[8:]) != 0 || binary.BigEndian.Uint16(entry[16:]) != 2 || mp4u(entry[24:]) != 48000<<16 {
+				return false
+			}
 			audio = id
 		default:
 			return false

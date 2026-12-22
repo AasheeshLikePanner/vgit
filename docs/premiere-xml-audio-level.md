@@ -10,3 +10,29 @@ The XML test control is authored, not a native Adobe export. To exercise its can
 The [FCP7 XML interchange DTD](https://developer.apple.com/library/archive/documentation/AppleApplications/Reference/FinalCutPro_XML/DTD/DTD.html) admits filters in an audio container. A filter inside a referenced file's `<media><audio>` is not the one supported clip-level filter. VGit refuses source audio filters, effects and transitions rather than playing the underlying file unprocessed. Inspect identifies the source and records the effect ID and direct keyframe count. Repeated definitions of the same file ID cannot hide processing; unreferenced media bins are not grounds to reject a supported cut. Older cuts may retain unsafe filters in otherwise opaque metadata: VGit refuses to export or render those without native processing. Raw native project backups are not modified.
 
 Regression coverage uses the project structure from the [upstream Premiere export fixtures](../xmeml/testdata/otio-fcp-adapter/README.md) and a **controlled** source-level automation insertion. The public [FCP7 Audio Levels example](https://video.stackexchange.com/questions/20059/how-should-i-understand-audio-levels-in-fcp7-xml) illustrates fractional keyframe positions, not the native sound of our fixture. With actual [Adobe lesson music](https://www.adobe.com/learn/premiere-pro/web/professional-audio-mix), the old CLI produced identical decoded audio for the plain and modified files, despite three distinct volume values. This proves the old pipeline ignored the input, not what an Adobe export should sound like.
+
+### Two clip keys do not establish a fade
+
+The public [producer-saved project and in-Premiere scripting dump](https://github.com/Pouf/py-premiere/tree/fa267d0e381dd6394f7030e5b813871afbcd2a91/samples/models/minimal)
+(`63_audio_keyframes.prproj` and its matching JSON) provide an instructive
+negative control. On Seq A's first audio track, the same mono clip Level has
+two authored values, 0.2 at 1 s and 0.8 at 2 s. Its separately reported current
+scalar is 0.35, **not** an alternate gain for the whole clip. The source trim
+ends at 0.967633 s and the timeline clip begins at 4.971633 s. Neither the
+source-relative nor sequence-relative interpretation places those keys inside
+the audible clip. The producer files contain no isolated rendered ramp; they
+cannot establish the sound between the keys or the application's interpolation
+or time convention. A meaningful audio reference needs both keys inside the
+audible trim, a known dry stem, and an aligned uncompressed Premiere export
+of that same isolated clip. A track/composite mix or unrelated music is not
+that reference.
+
+Run the read-only dual-source check from the repository root (download the two
+actual files, not Git LFS pointers):
+
+    python3 -B experiments/premiere-parameter-witness/check-audio-keys.py 63_audio_keyframes.prproj 63_audio_keyframes.json
+
+The check follows the sequence, track, clip, effect and parameter ownership
+links before comparing the two independent representations. It reports tick
+positions and trim, not a rendered result. FCP7 clip-level automation remains
+blocked even if the XML retains a static value alongside the keys.
